@@ -1,0 +1,330 @@
+import { type ComponentProps, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
+import { SettingRow } from '@/components/setting-row'
+import {
+  healthProbeQueryOptions,
+  runHealthProbe,
+  type HealthSnapshotView,
+} from '@/features/settings/queries'
+import { API_CHANNEL_ONLY_NOTE } from './api-channel-note'
+import { settleInt, typingInt } from './int-input'
+
+type Obj = Record<string, unknown>
+
+type HealthPaneProps = {
+  title: string
+  healthProbe: Obj | undefined
+  compatibility: Obj
+  onHealthProbeChange: (next: Obj) => void
+  onCompatibilityChange: (next: Obj) => void
+}
+
+function obj(value: unknown): Obj {
+  return value && typeof value === 'object' ? (value as Obj) : {}
+}
+
+/**
+ * 输入时不限范围（否则键入「120」第一个键就被拉成 30），失焦时再限到 [min, max]。
+ * 未失焦直接保存时由网关按同样范围收口。
+ */
+function DeferredIntInput({
+  value,
+  min,
+  max,
+  fallback,
+  onCommit,
+  ...props
+}: Omit<ComponentProps<typeof Input>, 'value' | 'onChange' | 'onBlur'> & {
+  value: number
+  min: number
+  max: number
+  fallback: number
+  onCommit: (next: number) => void
+}) {
+  const [text, setText] = useState<string | null>(null)
+  return (
+    <Input
+      {...props}
+      type='number'
+      min={min}
+      max={max}
+      value={text ?? String(value)}
+      onChange={(event) => {
+        setText(event.target.value)
+        const n = typingInt(event.target.value)
+        if (n !== null) onCommit(n)
+      }}
+      onBlur={() => {
+        if (text === null) return
+        const settled = settleInt(text, min, max, fallback)
+        setText(null)
+        if (settled !== value) onCommit(settled)
+      }}
+    />
+  )
+}
+
+export function HealthPane(props: HealthPaneProps) {
+  const {
+    title,
+    healthProbe,
+    compatibility,
+    onHealthProbeChange,
+    onCompatibilityChange,
+  } = props
+  const probe = obj(healthProbe)
+  const real = obj(probe.real)
+  const minTokens = obj(compatibility.min_max_tokens)
+  const setProbe = (patch: Obj) => onHealthProbeChange({ ...probe, ...patch })
+  const setReal = (patch: Obj) => setProbe({ real: { ...real, ...patch } })
+  const minTokensMode = String(minTokens.mode ?? minTokens.tier ?? '').trim()
+  const explicitFloor = ['floor', 'default', 'raise'].includes(minTokensMode)
+  // Match the backend: an explicit mode takes precedence over legacy flags.
+  const preserveCaller =
+    ['不改', 'preserve', 'unchanged'].includes(minTokensMode) ||
+    (!explicitFloor &&
+      (minTokens.no_raise === true || minTokens.raise === false))
+  const setMinTokens = (patch: Obj) =>
+    onCompatibilityChange({
+      ...compatibility,
+      min_max_tokens: {
+        enabled: true,
+        value: 128,
+        mode: 'floor',
+        ...minTokens,
+        ...patch,
+      },
+    })
+
+  return (
+    <>
+      <Card>
+        <CardHeader>
+          <CardTitle>{title}</CardTitle>
+          <p className='text-xs text-muted-foreground'>
+            探测和测试请求在进入调度前就地应答，不占并发、会话席位和粘性。
+          </p>
+        </CardHeader>
+        <CardContent className='divide-y'>
+          <SettingRow
+            label='拦截预热请求'
+            desc='仅 Claude 模型的 /v1/messages。Claude Code 的 Warmup、标题生成、SUGGESTION MODE、haiku max_tokens=1 连通性检查直接返回模拟响应，不打上游。'
+          >
+            <Switch
+              checked={probe.intercept_warmup === true}
+              onCheckedChange={(checked) =>
+                setProbe({ intercept_warmup: checked })
+              }
+              aria-label='拦截预热请求'
+            />
+          </SettingRow>
+          <SettingRow
+            label='thinking 合法间隔'
+            desc={
+              <>
+                <span className='block'>{API_CHANNEL_ONLY_NOTE}</span>
+                未写 max_tokens 时用模型目录
+                max_tokens_default。写了且低于此值时，「默认抬升」模式会抬到该值，「不改」模式则保留原值；当开启
+                thinking 且 budget_tokens 不小于 max_tokens
+                时补足合法间隔。关闭右侧总开关后，将同时停用缺失默认抬升与
+                budget_tokens 间隔补齐。
+              </>
+            }
+          >
+            <div className='flex flex-col items-end gap-3 sm:flex-row sm:flex-wrap sm:items-center'>
+              <DeferredIntInput
+                className='w-24'
+                min={1}
+                max={4096}
+                fallback={128}
+                disabled={minTokens.enabled === false}
+                value={Number(minTokens.value ?? 128)}
+                onCommit={(next) => setMinTokens({ value: next })}
+                aria-label='thinking 合法间隔'
+              />
+              <div
+                className='flex flex-wrap gap-2'
+                role='group'
+                aria-label='max_tokens 抬升模式'
+              >
+                <Button
+                  type='button'
+                  size='sm'
+                  variant={preserveCaller ? 'outline' : 'default'}
+                  className='min-h-11'
+                  aria-pressed={!preserveCaller}
+                  disabled={minTokens.enabled === false}
+                  onClick={() =>
+                    setMinTokens({
+                      mode: 'floor',
+                      no_raise: false,
+                      raise: true,
+                    })
+                  }
+                >
+                  默认抬升
+                </Button>
+                <Button
+                  type='button'
+                  size='sm'
+                  variant={preserveCaller ? 'default' : 'outline'}
+                  className='min-h-11'
+                  aria-pressed={preserveCaller}
+                  disabled={minTokens.enabled === false}
+                  onClick={() =>
+                    setMinTokens({ mode: '不改', no_raise: true, raise: false })
+                  }
+                >
+                  不改
+                </Button>
+              </div>
+              <label className='flex items-center gap-2 text-xs text-muted-foreground'>
+                <Switch
+                  checked={minTokens.enabled !== false}
+                  onCheckedChange={(checked) =>
+                    setMinTokens({ enabled: checked })
+                  }
+                  aria-label='启用 thinking 合法间隔'
+                />
+                <span>启用默认抬升与间隔补齐</span>
+              </label>
+            </div>
+          </SettingRow>
+        </CardContent>
+      </Card>
+      <HealthCacheCard
+        probe={probe}
+        real={real}
+        onProbeChange={setProbe}
+        onRealChange={setReal}
+      />
+    </>
+  )
+}
+
+function HealthCacheCard({
+  probe,
+  real,
+  onProbeChange,
+  onRealChange,
+}: {
+  probe: Obj
+  real: Obj
+  onProbeChange: (patch: Obj) => void
+  onRealChange: (patch: Obj) => void
+}) {
+  const queryClient = useQueryClient()
+  const status = useQuery(healthProbeQueryOptions())
+  const probeNow = useMutation({
+    mutationFn: () => runHealthProbe(),
+    onSuccess: (data) => {
+      queryClient.setQueryData(['panel', 'health-probe'], data)
+    },
+  })
+  const snaps = status.data?.snapshots
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>健康缓存</CardTitle>
+        <p className='text-xs text-muted-foreground'>
+          定时用真实槽位跑一次对话并缓存结果。渠道或账号测试发出的简短 hi / ping
+          探测请求直接回放缓存，覆盖 Messages、Chat、Responses 的流式和非流式。
+        </p>
+      </CardHeader>
+      <CardContent className='divide-y'>
+        <SettingRow label='启用' desc='关闭时探测请求照常进入调度'>
+          <Switch
+            checked={probe.enabled === true}
+            onCheckedChange={(checked) => onProbeChange({ enabled: checked })}
+            aria-label='启用健康缓存'
+          />
+        </SettingRow>
+        <SettingRow label='探测间隔' desc='秒，30–86400'>
+          <DeferredIntInput
+            className='w-28'
+            min={30}
+            max={86400}
+            fallback={600}
+            value={Number(probe.interval_sec ?? 600)}
+            onCommit={(next) => onProbeChange({ interval_sec: next })}
+            aria-label='探测间隔'
+          />
+        </SettingRow>
+        <SettingRow
+          label='全号轮询'
+          desc='每个间隔对所有可调度槽按顺序逐个各探一次（严格串行、不并发，受工作时段、冷却与凭证排除约束）。列表中首个成功的结果仍写入健康缓存；关闭时探测到第一个可用槽即停止。'
+        >
+          <Switch
+            checked={probe.probe_all_slots === true}
+            onCheckedChange={(checked) =>
+              onProbeChange({ probe_all_slots: checked })
+            }
+            aria-label='全号轮询'
+          />
+        </SettingRow>
+        <SettingRow label='缓存有效期' desc='秒，过期后探测请求照常进入调度'>
+          <DeferredIntInput
+            className='w-28'
+            min={30}
+            max={172800}
+            fallback={900}
+            value={Number(probe.cache_ttl_sec ?? 900)}
+            onCommit={(next) => onProbeChange({ cache_ttl_sec: next })}
+            aria-label='缓存有效期'
+          />
+        </SettingRow>
+        <SettingRow label='Claude 探测模型' desc='在 Claude 槽上跑真实探测'>
+          <Input
+            className='w-56'
+            value={String(real.model ?? 'claude-haiku-4-5')}
+            onChange={(event) => onRealChange({ model: event.target.value })}
+            aria-label='Claude 探测模型'
+          />
+        </SettingRow>
+        <SettingRow label='最近快照'>
+          <div className='flex flex-col items-end gap-1.5 text-xs'>
+            <SnapshotLine label='Claude' snap={snaps?.anthropic} />
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              disabled={probeNow.isPending}
+              onClick={() => probeNow.mutate()}
+            >
+              {probeNow.isPending ? '探测中…' : '立即探测'}
+            </Button>
+          </div>
+        </SettingRow>
+      </CardContent>
+    </Card>
+  )
+}
+
+function SnapshotLine({
+  label,
+  snap,
+}: {
+  label: string
+  snap: HealthSnapshotView | undefined
+}) {
+  if (!snap?.at) {
+    return <span className='text-muted-foreground'>{label}：暂无</span>
+  }
+  const tone = snap.ok ? 'default' : snap.error ? 'destructive' : 'secondary'
+  const text = snap.ok ? '可用' : snap.error ? '失败' : '已过期'
+  return (
+    <span className='flex items-center gap-2'>
+      <span className='text-muted-foreground'>
+        {label} · {snap.vm_id || '—'} · {snap.model || '—'}
+      </span>
+      <Badge variant={tone} title={snap.error || undefined}>
+        {text}
+      </Badge>
+    </span>
+  )
+}

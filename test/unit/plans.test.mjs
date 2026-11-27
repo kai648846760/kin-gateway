@@ -1,0 +1,417 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import os from 'node:os'
+import path from 'node:path'
+import fs from 'node:fs'
+import { createDatabase } from '../../src/lib/db/database.mjs'
+import { bestCapEstimate } from '../../src/lib/admin/plan-calibration.mjs'
+import {
+  PlanStore,
+  accountWindowEstimate,
+  assertPlanAvailable,
+  isFableModel,
+  makePlanGateErrorBody,
+  planWindowStatus,
+} from '../../src/lib/admin/plans.mjs'
+
+function store(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-plans-'))
+  const db = createDatabase({ dbPath: path.join(dir, 'plans.db') })
+  t.after(() => db.close?.())
+  return new PlanStore({ db })
+}
+
+const FIXED = { name: '基础', mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 100 }
+
+function usageRepo({ user5h = 0, user7d = 0, vm = 0 } = {}) {
+  return {
+    sumUserCost: (userId, since) => (since.length > 0 && String(since) > new Date(Date.now() - 6 * 3600e3).toISOString() ? user5h : user7d),
+    sumVmCost: () => vm,
+  }
+}
+
+test('创建:名称必填且唯一,固定额度必须 >0,自动必须选账号', (t) => {
+  const s = store(t)
+  const p = s.create(FIXED)
+  assert.equal(p.mode_5h, 'fixed')
+  assert.equal(p.limit_7d, 100)
+  assert.throws(() => s.create({ ...FIXED }), /套餐名称已存在/)
+  assert.throws(() => s.create({ name: '', limit_5h: 1, mode_7d: 'fixed', limit_7d: 1 }), /套餐名称/)
+  assert.throws(() => s.create({ ...FIXED, name: '零额度', limit_5h: 0 }), /大于 0/)
+  assert.throws(() => s.create({ name: 'a', mode_5h: 'auto', account_id_5h: '', mode_7d: 'fixed', limit_7d: 1 }), /选择账号/)
+  const auto = s.create({ name: '自动', mode_5h: 'auto', account_id_5h: 'acc-1', mode_7d: 'auto', account_id_7d: 'acc-1' })
+  assert.equal(auto.mode_5h, 'auto')
+  const listed = s.list().map((x) => x.name).sort()
+  assert.deepEqual(listed, ['基础', '自动'])
+})
+
+test('更新:改名、切换模式、不存在返回 null', (t) => {
+  const s = store(t)
+  const p = s.create(FIXED)
+  const renamed = s.update(p.id, { name: '高级', mode_5h: 'auto', account_id_5h: 'acc-9' })
+  assert.equal(renamed.name, '高级')
+  assert.equal(renamed.mode_5h, 'auto')
+  assert.equal(renamed.account_id_5h, 'acc-9')
+  assert.throws(() => s.update(p.id, { mode_7d: 'auto', account_id_7d: '' }), /选择账号/)
+  assert.equal(s.update('missing', { name: 'x' }), null)
+})
+
+test('fixed 窗口:5h 或 7d 任一剩余不足 1% 即拒绝,错误码 plan_quota_exhausted', (t) => {
+  const s = store(t)
+  const p = s.create(FIXED)
+  const ok = assertPlanAvailable(p, 'u1', { usageRepo: usageRepo({ user5h: 5, user7d: 50 }) })
+  assert.equal(ok.ok, true)
+  const deny5h = assertPlanAvailable(p, 'u1', { usageRepo: usageRepo({ user5h: 9.95, user7d: 1 }) })
+  assert.equal(deny5h.ok, false)
+  assert.equal(deny5h.limit_type, 'plan_5h')
+  assert.equal(deny5h.message, '当前额度不足')
+  const deny7d = assertPlanAvailable(p, 'u1', { usageRepo: usageRepo({ user5h: 1, user7d: 99.9 }) })
+  assert.equal(deny7d.ok, false)
+  assert.equal(deny7d.limit_type, 'plan_7d')
+  const err = makePlanGateErrorBody(deny5h)
+  assert.equal(err.status, 402)
+  assert.equal(err.body.error.code, 'plan_quota_exhausted')
+  assert.equal(err.body.error.message, '当前额度不足')
+})
+
+const H = 3600e3
+const MIN = 60e3
+
+test('阶段反推:你的例子——网关花 $10、账号显示 20% → 正好 $50', () => {
+  const ws = 1_000_000_000_000
+  const rows = [{ start: ws + 10 * MIN, end: ws + 11 * MIN, cost: 10 }]
+  const { solid, provisional } = bestCapEstimate([{ u: 0.2, first: ws + 30 * MIN, last: ws + 30 * MIN }], rows, { windowStart: ws })
+  assert.ok(Math.abs(solid.cap - 50) < 1e-9, JSON.stringify(solid))
+  assert.equal(provisional, null)
+})
+
+test('阶段反推:网关外的基线用量被抵消(旧算法会把总额算成十分之一)', () => {
+  const ws = 1_000_000_000_000
+  // 网关接入时账号已被直接使用到 34%(网关只记录到 $2);之后网关花 $10,账号涨到 44%。
+  const rows = [
+    { start: ws + 1 * H, end: ws + 1 * H + MIN, cost: 2 },
+    { start: ws + 3 * H, end: ws + 3 * H + 5 * MIN, cost: 10 },
+  ]
+  const points = [
+    { u: 0.34, first: ws + 2 * H, last: ws + 2.5 * H },
+    { u: 0.44, first: ws + 4 * H, last: ws + 4.5 * H },
+  ]
+  const { solid } = bestCapEstimate(points, rows, { windowStart: ws })
+  // 旧算法:12 / 0.44 = $27;阶段 34%→44%:10 / 0.10 = $100。
+  assert.ok(Math.abs(solid.cap - 100) < 1e-9, JSON.stringify(solid))
+  assert.equal(solid.from, ws + 2 * H, '起点取该比例最早出现的时刻')
+})
+
+test('阶段反推回归(temp 被误判打满):读数紧跟在请求之后,刚结束的请求必须计入', () => {
+  // 线上 19:45 读数 0%;temp 19:49:48 起连发请求共 $0.071 在 19:50:13 前结束;19:50:13 读数 2%。
+  const ws = Date.parse('2026-11-27T19:20:00Z')
+  const at = (hms) => Date.parse(`2026-11-27T${hms}Z`)
+  const rows = [
+    { start: at('19:23:49'), end: at('19:23:53'), cost: 0.00047 },
+    { start: at('19:49:48'), end: at('19:50:10'), cost: 0.071 },
+    { start: at('19:50:15'), end: at('19:50:21'), cost: 0.026 }, // 读数之后才开始
+  ]
+  const points = [
+    { u: 0, first: at('19:24:12'), last: at('19:45:04') },
+    { u: 0.02, first: at('19:50:13'), last: at('19:50:13') },
+  ]
+  const { solid, provisional } = bestCapEstimate(points, rows, { windowStart: ws })
+  assert.equal(solid, null, '2 个百分点不够正式推算')
+  // 初步推算:窗口起点(0%)→ 2%,(0.00047 + 0.071) / (0.02 + 0.01) ≈ $2.38
+  // (上一版用 2 分钟余量排除了这 $0.071,只剩 $0.00047,得出 $0.0158)
+  assert.ok(Math.abs(provisional.cap - 0.07147 / 0.03) < 1e-6, JSON.stringify(provisional))
+})
+
+test('阶段反推:比例没涨不出样本;0.29 − 0.28 的浮点误差仍算 1 个百分点', () => {
+  const ws = 1_000_000_000_000
+  const t = ws + 2 * H
+  const rows = [{ start: ws + MIN, end: ws + 2 * MIN, cost: 4 }]
+  const none = bestCapEstimate([{ u: 0, first: t, last: t }], rows, { windowStart: ws })
+  assert.equal(none.solid, null)
+  assert.equal(none.provisional, null)
+  const step = bestCapEstimate(
+    [{ u: 0.28, first: ws + H, last: ws + H }, { u: 0.29, first: ws + 3 * H, last: ws + 3 * H }],
+    [{ start: ws + 2 * H, end: ws + 2 * H + MIN, cost: 1 }],
+    { windowStart: ws },
+  )
+  assert.ok(step.provisional && Math.abs(step.provisional.cap - 1 / 0.02) < 1e-6, JSON.stringify(step))
+})
+
+function calAccount({ u5 = 0.2, u7 = 0.1, at, reset5, reset7 } = {}) {
+  const sampled = new Date(at).toISOString()
+  return {
+    account_id: 'acc-1',
+    vm_id: 'vm-01',
+    name: 'owner@example.com',
+    unified: {
+      headers: {
+        '5h': { utilization: u5, reset: new Date(reset5).toISOString(), status: 'allowed', sampled_at: sampled },
+        '7d': { utilization: u7, reset: new Date(reset7).toISOString(), status: 'allowed', sampled_at: sampled },
+        sampled_at: sampled,
+      },
+    },
+  }
+}
+
+test('校准落库:按账号共用,读数变化时重算,只取最大下界;重新校准清零', (t) => {
+  const s = store(t)
+  const now = Date.now()
+  const reset5 = now + 1 * H // 5h 窗口起点 = now − 4h
+  const reset7 = now + 3 * 24 * H
+  const ws5 = reset5 - 5 * H
+  const rows = [
+    { start: ws5 + 10 * MIN, end: ws5 + 11 * MIN, cost: 3 },
+    { start: ws5 + 2 * H, end: ws5 + 2 * H + MIN, cost: 10 },
+  ]
+  const repo = { listVmSpendRows: (vm, since) => rows.filter((r) => r.start >= Date.parse(since)) }
+  // 第一次读数:5h 30%(此时只花了 $3,其余是网关外用量)→ 起点阶段 3/0.30 = $10
+  s.observeAccount(calAccount({ u5: 0.3, at: ws5 + 1 * H, reset5, reset7 }), { usageRepo: repo, now })
+  const first = s.getCalibration('acc-1', '5h')
+  assert.ok(Math.abs(first.cap_usd - 10) < 1e-3, JSON.stringify(first))
+  assert.equal(first.quality, 'solid')
+  // 第二次读数:网关再花 $10,账号涨到 40% → 阶段 30%→40%:10 / 0.10 = $100
+  s.observeAccount(calAccount({ u5: 0.4, at: ws5 + 3 * H, reset5, reset7 }), { usageRepo: repo, now })
+  const second = s.getCalibration('acc-1', '5h')
+  assert.ok(Math.abs(second.cap_usd - 100) < 1e-3, JSON.stringify(second))
+  assert.ok(Math.abs(second.basis_util - 0.1) < 1e-9)
+  // 同一读数重复观察不写库、不变化
+  assert.equal(s.observeAccount(calAccount({ u5: 0.4, at: ws5 + 3 * H, reset5, reset7 }), { usageRepo: repo, now }), false)
+  // 套餐状态直接用账号校准;用户花 $55 → 剩余 45%
+  const plan = s.create({ name: '对齐', mode_5h: 'auto', account_id_5h: 'acc-1', mode_7d: 'fixed', limit_7d: 1000 })
+  const st = planWindowStatus(plan, '5h', {
+    userId: 'u1',
+    accountsRepo: { get: () => calAccount({ u5: 0.4, at: ws5 + 3 * H, reset5, reset7 }) },
+    usageRepo: { sumUserCost: () => 55 },
+    plansRepo: s,
+    now,
+  })
+  assert.equal(st.state, 'ok')
+  assert.equal(st.calibration.quality, 'solid')
+  assert.ok(Math.abs(st.used_ratio - 0.55) < 1e-3, JSON.stringify(st))
+  assert.ok(Math.abs(st.remaining - 0.45) < 1e-3)
+  assert.equal(accountWindowEstimate(calAccount({ u5: 0.4, at: now, reset5, reset7 }), '5h', { plansRepo: s }).estimate, second.cap_usd)
+  s.resetCalibration('acc-1')
+  assert.equal(s.getCalibration('acc-1', '5h'), null)
+})
+
+test('auto 门控:未校准且账号已用过 → 无额度;账号窗口全新 → 放行;账号失效 → 无额度', (t) => {
+  const s = store(t)
+  const now = Date.now()
+  const plan = s.create({ name: '对齐2', mode_5h: 'auto', account_id_5h: 'acc-1', mode_7d: 'auto', account_id_7d: 'acc-1' })
+  const used = { get: () => calAccount({ u5: 0.3, u7: 0.3, at: now - MIN, reset5: now + H, reset7: now + 24 * H }) }
+  const pending = assertPlanAvailable(plan, 'u1', { accountsRepo: used, usageRepo: { sumUserCost: () => 0 }, plansRepo: s, now })
+  assert.equal(pending.ok, false)
+  assert.equal(pending.limit_type, 'plan_5h')
+  assert.equal(planWindowStatus(plan, '5h', { userId: 'u1', accountsRepo: used, usageRepo: { sumUserCost: () => 0 }, plansRepo: s, now }).state, 'pending')
+  const fresh = { get: () => calAccount({ u5: 0, u7: 0, at: now - MIN, reset5: now + H, reset7: now + 24 * H }) }
+  assert.equal(assertPlanAvailable(plan, 'u1', { accountsRepo: fresh, usageRepo: { sumUserCost: () => 999 }, plansRepo: s, now }).ok, true)
+  assert.equal(assertPlanAvailable(plan, 'u1', { accountsRepo: { get: () => null }, plansRepo: s }).ok, false)
+})
+
+test('auto 门控:打到校准总额才拒绝;402 错误体只给剩余百分比,不暴露美元总额', (t) => {
+  const s = store(t)
+  const now = Date.now()
+  const reset5 = now + H
+  const reset7 = now + 24 * H
+  const rows = [{ start: now - 3 * H, end: now - 3 * H + MIN, cost: 10.1 }]
+  const repo = { listVmSpendRows: () => rows }
+  // 5h/7d 都校准成 10.1 / 0.2 = 50.5
+  s.observeAccount(calAccount({ u5: 0.2, u7: 0.2, at: now - H, reset5, reset7 }), { usageRepo: repo, now })
+  const plan = s.create({ name: '对齐3', mode_5h: 'auto', account_id_5h: 'acc-1', mode_7d: 'auto', account_id_7d: 'acc-1' })
+  const accountsRepo = { get: () => calAccount({ u5: 0.2, u7: 0.2, at: now - H, reset5, reset7 }) }
+  assert.equal(assertPlanAvailable(plan, 'u1', { accountsRepo, usageRepo: { sumUserCost: () => 30 }, plansRepo: s, now }).ok, true)
+  const deny = assertPlanAvailable(plan, 'u1', { accountsRepo, usageRepo: { sumUserCost: () => 50.2 }, plansRepo: s, now })
+  assert.equal(deny.ok, false)
+  const err = makePlanGateErrorBody(deny)
+  assert.equal(err.status, 402)
+  assert.ok(err.body.error.remaining < 0.01)
+  assert.equal('cap_usd' in err.body.error, false)
+  assert.equal('remaining_usd' in err.body.error, false)
+})
+
+test('auto 用户花费起点:账号没有 reset 时退回滚动窗口,不会从 1970 年算起', (t) => {
+  const s = store(t)
+  const now = Date.now()
+  const plan = s.create({ name: '无reset', mode_5h: 'auto', account_id_5h: 'acc-1', mode_7d: 'fixed', limit_7d: 1000 })
+  let seenSince = null
+  const accountsRepo = { get: () => ({ account_id: 'acc-1', vm_id: 'vm-01', unified: {} }) }
+  planWindowStatus(plan, '5h', { userId: 'u1', accountsRepo, usageRepo: { sumUserCost: (u, since) => ((seenSince = since), 0) }, plansRepo: s, now })
+  assert.equal(seenSince, new Date(now - 5 * H).toISOString())
+})
+
+function userLogs(logs, clock) {
+  const visible = (since) => logs.filter((l) => l.at <= clock.now && l.at >= Date.parse(since))
+  return {
+    firstUserPlanCostMs: (u, p, since) => {
+      const hits = visible(since).filter((l) => l.cost > 0).map((l) => l.at).sort((a, b) => a - b)
+      return hits.length ? hits[0] : null
+    },
+    sumUserCost: (u, since) => visible(since).reduce((sum, l) => sum + l.cost, 0),
+  }
+}
+
+test('用户窗口按自己的使用计时:第一笔花费开窗,到期后下一笔再开,没在用时已用 0%', (t) => {
+  const s = store(t)
+  const plan = s.create({ name: '个人窗口', mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 100 })
+  const T0 = Date.parse('2026-11-27T00:00:00Z')
+  const clock = { now: T0 + 2 * H }
+  const logs = [
+    { at: T0, cost: 4 }, // 开启第一个 5h 窗口 [T0, T0+5h)
+    { at: T0 + 1 * H, cost: 3 },
+    { at: T0 + 5.5 * H, cost: 0 }, // 失败请求没有花费,不开窗
+    { at: T0 + 6 * H, cost: 2 }, // 第二个窗口 [T0+6h, T0+11h)
+  ]
+  const repo = userLogs(logs, clock)
+  const st = (key) => planWindowStatus(plan, key, { userId: 'u1', usageRepo: repo, plansRepo: s, now: clock.now })
+  let w = st('5h')
+  assert.equal(w.reset_at, new Date(T0 + 5 * H).toISOString(), '重置时间 = 用户第一笔请求 + 5h')
+  assert.equal(w.used, 7)
+  assert.ok(Math.abs(w.remaining - 0.3) < 1e-9)
+  // 窗口到期、还没有新请求:没有计时,已用 0%
+  clock.now = T0 + 5.75 * H
+  w = st('5h')
+  assert.equal(w.idle, true)
+  assert.equal(w.used, 0)
+  assert.equal(w.remaining, 1)
+  assert.equal(w.reset_at, null)
+  // 下一笔有花费的请求开启新窗口
+  clock.now = T0 + 8 * H
+  w = st('5h')
+  assert.equal(w.reset_at, new Date(T0 + 11 * H).toISOString())
+  assert.equal(w.used, 2)
+  // 7d 窗口独立:从第一笔请求起 7 天
+  const w7 = st('7d')
+  assert.equal(w7.reset_at, new Date(T0 + 7 * 24 * H).toISOString())
+  assert.equal(w7.used, 9)
+  // 不传用户(管理员看套餐)时不开计时
+  assert.equal(planWindowStatus(plan, '5h', { usageRepo: repo, plansRepo: s, now: clock.now }).reset_at, null)
+})
+
+test('用户窗口门控:窗口内打满拒绝,用户自己的窗口到期后恢复;删除套餐清掉计时', (t) => {
+  const s = store(t)
+  const plan = s.create({ name: '个人窗口2', mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 100 })
+  const T0 = Date.parse('2026-11-27T00:00:00Z')
+  const clock = { now: T0 + 3 * H }
+  const logs = [{ at: T0 + 1 * H, cost: 6 }, { at: T0 + 2 * H, cost: 3.95 }]
+  const repo = userLogs(logs, clock)
+  const deny = assertPlanAvailable(plan, 'u1', { usageRepo: repo, plansRepo: s, now: clock.now })
+  assert.equal(deny.ok, false)
+  assert.equal(deny.limit_type, 'plan_5h')
+  assert.equal(deny.reset_at, new Date(T0 + 6 * H).toISOString(), '告诉用户自己的窗口何时重置')
+  clock.now = T0 + 6 * H + MIN
+  assert.equal(assertPlanAvailable(plan, 'u1', { usageRepo: repo, plansRepo: s, now: clock.now }).ok, true)
+  s.remove(plan.id)
+  const left = s.db.prepare('SELECT COUNT(*) AS n FROM plan_user_windows WHERE plan_id = ?').get(plan.id)
+  assert.equal(Number(left.n), 0)
+})
+
+test('没有套餐或套餐已删 → 不限', (t) => {
+  const s = store(t)
+  const p = s.create(FIXED)
+  s.remove(p.id)
+  assert.equal(assertPlanAvailable(s.get(p.id), 'u1', { usageRepo: usageRepo({ user5h: 999 }) }).ok, true)
+  assert.equal(assertPlanAvailable(p, null, { usageRepo: usageRepo({ user5h: 999 }) }).ok, true)
+})
+
+// ---------- 多套餐排队 + Fable 第三窗口 ----------
+
+test('多套餐排队:前面的打满自动走后面的,全部打满才拒绝', (t) => {
+  const s = store(t)
+  const a = s.create({ name: 'A', mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 1000 })
+  const b = s.create({ name: 'B', mode_5h: 'fixed', limit_5h: 50, mode_7d: 'fixed', limit_7d: 1000 })
+  s.setUserPlans('u1', [a.id, b.id])
+  assert.deepEqual(s.listUserPlans('u1').map((p) => p.id), [a.id, b.id])
+  const usage = (cost) => ({ sumUserCost: () => cost, sumVmCost: () => 0 })
+  // 花 $30:A(10)打满 → 归属 B
+  const d1 = assertPlanAvailable(s.listUserPlans('u1'), 'u1', { usageRepo: usage(30) })
+  assert.equal(d1.ok, true)
+  assert.equal(d1.plan.id, b.id)
+  // 花 $60:两个都打满 → 拒绝,报第一个套餐的原因
+  const d2 = assertPlanAvailable(s.listUserPlans('u1'), 'u1', { usageRepo: usage(60) })
+  assert.equal(d2.ok, false)
+  assert.equal(d2.plan_id, a.id)
+  assert.equal(d2.limit_type, 'plan_5h')
+  // 只花 $5:A 有剩余,归属 A
+  const d3 = assertPlanAvailable(s.listUserPlans('u1'), 'u1', { usageRepo: usage(5) })
+  assert.equal(d3.plan.id, a.id)
+  // 删除套餐自动解绑;clearUserPlans 清空
+  s.remove(b.id)
+  assert.deepEqual(s.listUserPlans('u1').map((p) => p.id), [a.id])
+  assert.deepEqual(s.assignedUserIds(a.id), ['u1'])
+  s.clearUserPlans('u1')
+  assert.deepEqual(s.listUserPlans('u1'), [])
+  // 非法 id 忽略、重复去重、保持顺序
+  assert.deepEqual(s.setUserPlans('u2', [b.id, 'ghost', a.id, a.id]), [a.id])
+})
+
+test('fable off:fable 模型回退 5h/7d 判定', (t) => {
+  const s = store(t)
+  const plan = s.create({ name: 'off版', mode_5h: 'fixed', limit_5h: 100, mode_7d: 'fixed', limit_7d: 1000 })
+  assert.equal(plan.mode_fable, 'off')
+  assert.equal(planWindowStatus(plan, 'fable', { userId: 'u1' }).mode, 'off')
+  const repo = { sumUserCost: () => 400, sumVmCost: () => 0 }
+  const d = assertPlanAvailable(plan, 'u1', { model: 'claude-fable-5', usageRepo: repo })
+  assert.equal(d.ok, false)
+  assert.equal(d.limit_type, 'plan_5h', '未配置 fable 时 fable 模型也受 5h 约束')
+})
+
+test('isFableModel 识别 fable 家族', () => {
+  assert.equal(isFableModel('claude-fable-5'), true)
+  assert.equal(isFableModel('Claude-Fable-5-2'), true)
+  assert.equal(isFableModel('claude-opus-5-5'), false)
+  assert.equal(isFableModel(''), false)
+})
+
+test('fable fixed:fable 模型只看 Fable 窗口,fable 花费与全部花费分开统计', (t) => {
+  const s = store(t)
+  const plan = s.create({
+    name: '带fable',
+    mode_5h: 'fixed', limit_5h: 100, mode_7d: 'fixed', limit_7d: 1000,
+    mode_fable: 'fixed', limit_fable: 20,
+  })
+  // fable 用了 19.9/20(剩 0.5% <1%)→ 即便它在 5h 里也早打满,fable 模型仍拒绝
+  const repo = { sumUserCost: (uid, since, opts = {}) => (opts.fableOnly ? 19.9 : 400), sumVmCost: () => 0 }
+  const d = assertPlanAvailable(plan, 'u1', { model: 'claude-fable-5', usageRepo: repo })
+  assert.equal(d.ok, false)
+  assert.equal(d.limit_type, 'plan_fable')
+  // fable 剩一半时放行,哪怕 5h 已打满(fable 独立计)
+  const repo2 = { sumUserCost: (uid, since, opts = {}) => (opts.fableOnly ? 10 : 400), sumVmCost: () => 0 }
+  const d2 = assertPlanAvailable(plan, 'u1', { model: 'claude-fable-5', usageRepo: repo2 })
+  assert.equal(d2.ok, true)
+  // 非 fable 模型:还是被 5h 拦下,不看 fable 窗口
+  const d3 = assertPlanAvailable(plan, 'u1', { model: 'claude-opus-5-5', usageRepo: repo2 })
+  assert.equal(d3.ok, false)
+  assert.equal(d3.limit_type, 'plan_5h')
+  // 状态视图:fable fixed 的用量来自 fableOnly 花费
+  const st = planWindowStatus(plan, 'fable', { userId: 'u1', usageRepo: repo2 })
+  assert.equal(st.limit, 20)
+  assert.equal(st.used, 10)
+})
+
+test('fable auto:官方金额是美分,月度上限换算成美元即总额;没有上限时 已用÷比例;账号没开通按无额度', (t) => {
+  const s = store(t)
+  const account = (eu) => ({ account_id: 'acc-f', vm_id: 'vm-01', name: 'owner@x', unified: { extra_usage: eu } })
+  const resets_at = new Date(Date.now() + 20 * 864e5).toISOString()
+  const accountsRepo = { get: () => account({ is_enabled: true, utilization: 0.4, monthly_limit: 10000, used_credits: 4000, resets_at }) }
+  const plan = s.create({
+    name: 'fable对齐',
+    mode_5h: 'fixed', limit_5h: 100, mode_7d: 'fixed', limit_7d: 1000,
+    mode_fable: 'auto', account_id_fable: 'acc-f',
+  })
+  const repo = { sumUserCost: (uid, since, opts = {}) => (opts.fableOnly ? 40 : 0) }
+  const st = planWindowStatus(plan, 'fable', { userId: 'u1', accountsRepo, usageRepo: repo, plansRepo: s })
+  assert.equal(st.state, 'ok')
+  assert.equal(st.limit, 100, '10000 美分 = $100')
+  assert.ok(Math.abs(st.remaining - 0.6) < 1e-6)
+  // 没有月度上限:$25 已用 ÷ 25% = $100
+  const noLimit = { get: () => account({ is_enabled: true, utilization: 25, monthly_limit: null, used_credits: 2500, resets_at }) }
+  assert.equal(planWindowStatus(plan, 'fable', { userId: 'u1', accountsRepo: noLimit, usageRepo: repo, plansRepo: s }).limit, 100)
+  assert.equal(accountWindowEstimate(accountsRepo.get(), 'fable').estimate, 100)
+  // 账号没开通 extra usage → fable 请求按无额度;非 fable 请求不受影响
+  const offRepo = { get: () => account({ is_enabled: false }) }
+  const d = assertPlanAvailable(plan, 'u1', { model: 'claude-fable-5', accountsRepo: offRepo, usageRepo: repo, plansRepo: s })
+  assert.equal(d.ok, false)
+  assert.equal(d.limit_type, 'plan_fable')
+  const d2 = assertPlanAvailable(plan, 'u1', { model: 'claude-sonnet-4-5', accountsRepo: offRepo, usageRepo: repo, plansRepo: s })
+  assert.equal(d2.ok, true)
+})

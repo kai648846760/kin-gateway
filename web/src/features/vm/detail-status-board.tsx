@@ -1,0 +1,428 @@
+import type { Dashboard } from '@/types/panel-overview'
+import type {
+  Vm,
+  VmClosedWindow,
+  VmDetailPayload,
+  VmKernelSnapshot,
+  VmProxySnap,
+} from '@/types/panel-vm'
+import type { StatusTone } from '@/types/status'
+import { fmtNum, fmtUsd } from '@/lib/format'
+import {
+  type ConcurrencyInfo,
+  type RpmInfo,
+  type VmCostSummary,
+} from '@/lib/quota-time'
+import { isCodexVm } from '@/lib/vm-kind'
+import {
+  accountStatus,
+  accountUsable,
+  poolStatus,
+  proxyNamedLabel,
+  restrictionCopy,
+  restrictionUntilOf,
+  scheduleStateLabel,
+  vmRunning,
+} from '@/lib/vm-status'
+import { closedWindowHint, formatWindowSpend } from '@/lib/vm-usage'
+import {
+  kernelHopReady,
+  kernelProcessUp,
+  wrapHealthLabel,
+} from '@/lib/wrap-health'
+import { SlotIdentity } from '@/components/platform-chip'
+import { StatusMark } from '@/components/status-mark'
+import { ActiveUsageAction } from '@/features/vm/active-usage-action'
+import { CodexKernelHealthFields } from '@/features/vm/codex-kernel-health-card'
+import { kernelRouteLabel } from '@/features/vm/dataplane-contract'
+import { CircuitField } from '@/features/vm/detail-circuit-field'
+import {
+  Field,
+  Meter,
+  quotaWindowHint,
+  ResetAt,
+} from '@/features/vm/detail-section-primitives'
+import type { VmTodayCounts } from '@/features/vm/detail-today'
+import { KernelFeatTags } from '@/features/vm/kernel-feat-tags'
+import { OpenaiPlanBadge } from '@/features/vm/openai-plan-badge'
+import { OpenaiQuotaPanel } from '@/features/vm/openai-quota-panel'
+import { proxyHealthOf } from '@/features/vm/proxy-health'
+import { RuntimeChip } from '@/features/vm/runtime-chip'
+import { ClaudeQuotaObservations } from '@/features/vm/usage-windows'
+import { VmMemoryBlock } from '@/features/vm/vm-memory-block'
+import { VmSchedulingBlock } from '@/features/vm/vm-scheduling'
+import { telemetryEnabled } from './telemetry-policy'
+import { telemetryStatusLabel } from './telemetry-status'
+
+type Props = {
+  vm: Vm
+  kernel?: VmKernelSnapshot | null
+  acc: Record<string, unknown>
+  proxy: VmProxySnap
+  dash: { data: Dashboard | undefined }
+  u5: number
+  u7: number
+  now: number
+  cost: VmCostSummary
+  conc: ConcurrencyInfo
+  rpm: RpmInfo | null
+  today: VmTodayCounts
+  billing?: VmDetailPayload['billing']
+}
+
+/** 上一个 5H 窗口结束时的已用比例与花费；窗口翻转前没有记录。 */
+function PrevWindowMeter({ w }: { w: VmClosedWindow | null | undefined }) {
+  if (!w) {
+    return (
+      <div className='flex items-baseline justify-between gap-2'>
+        <span className='text-xs text-muted-foreground'>上个 5H 已用</span>
+        <span className='text-[11px] text-muted-foreground'>
+          暂无记录 · 窗口翻转后开始记录
+        </span>
+      </div>
+    )
+  }
+  return (
+    <Meter
+      label='上个 5H 已用'
+      value={w.used_ratio * 100}
+      hint={closedWindowHint(w)}
+    />
+  )
+}
+
+type Verdict = {
+  tone: StatusTone
+  notes: string[]
+}
+
+/**
+ * 可服务跟账号 `availability` / 凭证死活走。
+ * wrap `rust_health.reachable` 是 hop 就绪（process_up 且 ready_slots>=1），
+ * 不能当成槽不可用。
+ */
+function slotVerdict(
+  vm: Vm,
+  kernel: VmKernelSnapshot | null | undefined,
+  proxy: VmProxySnap
+): Verdict {
+  const acc = accountStatus(vm)
+  const proxyH = proxyHealthOf(vm, proxy)
+  const hop = kernel?.rust_health || kernel?.go_health
+  const notes: string[] = []
+  const proxyFailClosed =
+    !!vm.has_token && proxyH.score === 0 && proxyH.tone.cls === 'bad'
+
+  if (acc.cls === 'none') {
+    return {
+      tone: {
+        key: 'none',
+        text: '无凭证',
+        cls: 'none',
+        label: acc.text,
+      },
+      notes: [acc.text],
+    }
+  }
+  if (acc.cls === 'bad' || proxyFailClosed) {
+    const why = acc.cls === 'bad' ? acc.text : proxyH.tone.text
+    return {
+      tone: {
+        key: 'bad',
+        text: '不可服务',
+        cls: 'bad',
+        label: why,
+      },
+      notes: [why],
+    }
+  }
+  if (acc.cls === 'off') {
+    return {
+      tone: {
+        key: 'off',
+        text: '未调度',
+        cls: 'off',
+        label: acc.text,
+      },
+      notes: [acc.text],
+    }
+  }
+  if (acc.cls === 'warn' || acc.cls === 'caution') notes.push(acc.text)
+  if (hop && kernelProcessUp(hop) && !kernelHopReady(hop)) {
+    notes.push('CLI 未就绪')
+  }
+  return {
+    tone: {
+      key: 'ok',
+      text: accountUsable(vm) ? '可服务' : acc.text,
+      cls: acc.cls === 'ok' ? 'ok' : acc.cls,
+      label: notes.join(' · ') || '凭证有效',
+    },
+    notes,
+  }
+}
+
+function workerLabel(value: unknown) {
+  const raw = String(value || '').trim()
+  if (raw === 'go' || raw === 'rust') return 'Rust'
+  return raw || '—'
+}
+
+function topologyLabel(
+  topology: VmKernelSnapshot['process_topology'] | undefined
+) {
+  if (topology?.rust_pid1) return 'kernel PID1'
+  if (topology?.go_worker_pid1) return '旧拓扑'
+  return '未知'
+}
+
+function money(value: unknown): number {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : 0
+}
+
+export function VmStatusBoard(props: Props) {
+  const {
+    vm,
+    kernel,
+    acc,
+    proxy,
+    u5,
+    u7,
+    now,
+    cost,
+    conc,
+    rpm,
+    today,
+    billing,
+  } = props
+  const verdict = slotVerdict(vm, kernel, proxy)
+  const proxyH = proxyHealthOf(vm, proxy)
+  const reset5 = acc.reset_5h ?? vm.reset_5h
+  const reset7 = acc.reset_7d ?? vm.reset_7d
+  const cost5 = money(acc.window_5h_cost ?? vm.window_5h_cost ?? cost.w)
+  const cost7 = money(acc.window_7d_cost ?? vm.window_7d_cost)
+  const live5 = formatWindowSpend(cost5, vm.estimate_5h)
+  const proj5 = billing?.window_5h_projection
+  // 本窗口用量太低算不出时，总额度借上个窗口的「花费 ÷ 结束时已用」。
+  const spend5 =
+    proj5?.source === 'previous' &&
+    proj5.total_usd != null &&
+    proj5.remaining_usd != null
+      ? {
+          costText: `${fmtUsd(cost5, 2)} / ≈${fmtUsd(proj5.total_usd, 2)}`,
+          remainText: `余 ${fmtUsd(proj5.remaining_usd, 2)}（按上个窗口）`,
+        }
+      : live5
+  const spend7 = formatWindowSpend(cost7, vm.estimate_7d)
+  const telemetry = kernel?.telemetry
+  const topology = kernel?.process_topology
+  const route = kernelRouteLabel(vm.resolved_dataplane)
+  const rust = wrapHealthLabel(kernel?.rust_health, route)
+
+  return (
+    <section className='rounded-lg border bg-card'>
+      <div className='grid xl:grid-cols-[minmax(0,1.05fr)_minmax(0,1.15fr)_minmax(0,0.95fr)]'>
+        <div className='min-w-0 p-4 xl:pr-5'>
+          <div className='flex items-start justify-between gap-3'>
+            <div className='min-w-0'>
+              <h2 className='text-lg leading-none font-semibold'>现状</h2>
+              <p className='mt-1.5 text-xs text-muted-foreground'>
+                {verdict.notes.length
+                  ? verdict.notes.join(' · ')
+                  : '这槽现在可以接推理'}
+              </p>
+            </div>
+            <StatusMark tone={verdict.tone} variant='pill' />
+          </div>
+          <div className='mt-4 flex flex-wrap items-center gap-1.5'>
+            {isCodexVm(vm) ? <OpenaiPlanBadge vm={vm} size='sm' /> : null}
+            <StatusMark tone={accountStatus(vm)} variant='pill' />
+            <StatusMark tone={poolStatus(vm)} variant='pill' />
+            <StatusMark tone={proxyH.tone} variant='pill' />
+            <StatusMark
+              tone={{
+                key: vmRunning(vm) ? 'ok' : 'off',
+                text: vmRunning(vm) ? '运行' : '停止',
+                cls: vmRunning(vm) ? 'ok' : 'off',
+              }}
+              variant='pill'
+            />
+          </div>
+          <div className='mt-4 divide-y'>
+            <Field label='邮箱' compact>
+              <SlotIdentity
+                vm={vm}
+                email={
+                  vm.email || (typeof acc.email === 'string' ? acc.email : null)
+                }
+                compact
+              />
+            </Field>
+            {isCodexVm(vm) ? (
+              <Field label='平台' compact>
+                OpenAI / Codex
+              </Field>
+            ) : (
+              <>
+                <Field label='镜像' compact>
+                  <div className='space-y-1'>
+                    <div className='flex flex-wrap items-center gap-1.5'>
+                      <span>{String(vm.kernel || '—')}</span>
+                      <RuntimeChip vm={vm} />
+                    </div>
+                    <KernelFeatTags kernel={vm.kernel} />
+                  </div>
+                </Field>
+                <Field label='Worker' compact>
+                  {workerLabel(
+                    (vm.runtime as Record<string, unknown> | undefined)?.worker
+                  )}
+                </Field>
+              </>
+            )}
+            <Field label='调度状态' compact>
+              {scheduleStateLabel(vm)}
+            </Field>
+            <Field label='限制至' compact>
+              {restrictionUntilOf(vm) ? (
+                <ResetAt value={restrictionUntilOf(vm)} now={now} />
+              ) : (
+                '—'
+              )}
+            </Field>
+            <Field label='冷却' compact>
+              {restrictionCopy(vm)}
+            </Field>
+            <CircuitField vm={vm} now={now} />
+          </div>
+        </div>
+
+        <div className='min-w-0 border-t p-4 xl:border-t-0 xl:border-l xl:px-5'>
+          <h3 className='text-sm font-medium'>额度</h3>
+          <div className='mt-3 grid gap-3'>
+            {isCodexVm(vm) ? (
+              <>
+                <OpenaiQuotaPanel
+                  vm={vm}
+                  u5={u5}
+                  u7={u7}
+                  now={now}
+                  cost5={cost5}
+                  cost7={cost7}
+                />
+                <PrevWindowMeter w={billing?.prev_window_5h} />
+              </>
+            ) : (
+              <>
+                <Meter
+                  label='本窗口 5H 已用'
+                  value={u5}
+                  gate={
+                    vm.quota_policy ? vm.quota_policy.limit_5h * 100 : undefined
+                  }
+                  hint={[
+                    quotaWindowHint(u5, reset5, now),
+                    spend5.costText,
+                    spend5.remainText,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                />
+                <PrevWindowMeter w={billing?.prev_window_5h} />
+                <Meter
+                  label='7 天已用'
+                  value={u7}
+                  gate={
+                    vm.quota_policy ? vm.quota_policy.limit_7d * 100 : undefined
+                  }
+                  hint={[
+                    quotaWindowHint(u7, reset7, now),
+                    spend7.costText,
+                    spend7.remainText,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                />
+                <ClaudeQuotaObservations vm={vm} now={now} />
+                <ActiveUsageAction vm={vm} />
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className='min-w-0 border-t p-4 xl:border-t-0 xl:border-l xl:pl-5'>
+          <h3 className='text-sm font-medium'>运行</h3>
+          <div className='mt-3 grid grid-cols-2 gap-3'>
+            <div>
+              <div className='text-xs text-muted-foreground'>
+                今日 · 北京时间
+              </div>
+              <div className='mt-0.5 text-lg font-semibold tabular-nums'>
+                {fmtUsd(
+                  Number(acc.today_cost ?? vm.today_cost ?? cost.today),
+                  2
+                )}
+              </div>
+              <div className='text-[11px] text-muted-foreground'>
+                {fmtNum(today.requests)} req
+              </div>
+            </div>
+            <div>
+              <div className='text-xs text-muted-foreground'>5h 窗口</div>
+              <div className='mt-0.5 text-lg font-semibold tabular-nums'>
+                {fmtUsd(cost.w, 2)}
+              </div>
+              <div className='text-[11px] text-muted-foreground'>
+                {fmtNum(cost.tok)} tok
+              </div>
+            </div>
+          </div>
+          <div className='mt-3 divide-y'>
+            <Field label='代理' compact>
+              <span className='font-mono text-xs'>
+                {proxyNamedLabel(proxy)}
+              </span>
+            </Field>
+            <div className='space-y-2 py-2'>
+              <VmSchedulingBlock vm={vm} conc={conc} rpm={rpm} />
+              <VmMemoryBlock vm={vm} />
+            </div>
+            {isCodexVm(vm) ? null : (
+              <>
+                <Field label='5h 重置' compact>
+                  <ResetAt value={reset5} now={now} />
+                </Field>
+                <Field label='7d 重置' compact>
+                  <ResetAt value={reset7} now={now} />
+                </Field>
+              </>
+            )}
+            {isCodexVm(vm) ? (
+              <CodexKernelHealthFields health={kernel?.codex_health} />
+            ) : (
+              <>
+                <Field label='驱动状态' compact>
+                  {rust}
+                </Field>
+                <Field label='推理驱动' compact>
+                  {kernelRouteLabel(vm.resolved_dataplane)}
+                </Field>
+                <Field label='拓扑' compact>
+                  {topologyLabel(topology)}
+                  {topology?.go_telemetry ? ' · Go telemetry' : ''}
+                </Field>
+                <Field label='遥测' compact>
+                  {telemetryStatusLabel(
+                    telemetry,
+                    telemetryEnabled(vm.seed_policy)
+                  )}
+                </Field>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+}

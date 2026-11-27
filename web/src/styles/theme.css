@@ -1,0 +1,380 @@
+:root {
+  /* 2.0 console: neutral greys, one sky-blue brand colour, large radii and a
+     near-white sidebar under a full-width top bar (in the manner of New API). */
+  --radius: 0.75rem;
+  --header-height: 3.25rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.17 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.17 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.17 0 0);
+  --primary: oklch(0.58 0.165 252);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.965 0 0);
+  --secondary-foreground: oklch(0.42 0.14 252);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.5 0 0);
+  --accent: color-mix(in oklab, var(--primary) 10%, var(--background));
+  --accent-foreground: oklch(0.45 0.16 252);
+  --destructive: oklch(0.577 0.215 27);
+  --border: oklch(0.925 0 0);
+  --input: oklch(0.91 0 0);
+  --ring: oklch(0.65 0.15 250);
+
+  /*
+   * 语义色板。每族 5 档：1 surface · 2 muted · 3 fg · 4 solid · 5 ink。
+   * 绿 a–e 是健康基准的 5 个青绿（默认 c），不是第二套状态轴。
+   */
+  --ok-1: oklch(0.94 0.045 157);
+  --ok-2: oklch(0.78 0.07 157);
+  --ok-3: oklch(0.47 0.101 157);
+  --ok-4: oklch(0.595 0.133 157);
+  --ok-5: oklch(0.32 0.11 157);
+  --green-a: oklch(0.45 0.1 145);
+  --green-b: oklch(0.46 0.105 151);
+  --green-c: oklch(0.47 0.101 157);
+  --green-d: oklch(0.46 0.09 163);
+  --green-e: oklch(0.45 0.08 170);
+
+  --caution-1: oklch(0.955 0.055 85);
+  --caution-2: oklch(0.82 0.11 80);
+  --caution-3: oklch(0.52 0.11 76);
+  --caution-4: oklch(0.69 0.15 74);
+  --caution-5: oklch(0.38 0.09 72);
+
+  --warn-1: oklch(0.94 0.05 42);
+  --warn-2: oklch(0.78 0.09 42);
+  --warn-3: oklch(0.49 0.133 42);
+  --warn-4: oklch(0.63 0.179 42);
+  --warn-5: oklch(0.36 0.12 42);
+
+  --pink-1: oklch(0.94 0.04 16);
+  --pink-2: oklch(0.78 0.08 16);
+  --pink-3: oklch(0.495 0.178 16);
+  --pink-4: oklch(0.635 0.239 16);
+  --pink-5: oklch(0.36 0.16 16);
+
+  --red-1: oklch(0.94 0.05 27);
+  --red-2: oklch(0.76 0.1 27);
+  --red-3: oklch(0.48 0.19 27);
+  --red-4: oklch(0.58 0.22 27);
+  --red-5: oklch(0.34 0.17 27);
+
+  /* 状态轴：色盲安全（绿偏青 / 警告琥珀 / 受限橙 / 坏态玫红 / 无态中性灰）。
+     色相不变，饱和整体提了 17–38%。之前「不够艳」不是 C 给小了——在原来的
+     亮度上 C 已经用到 sRGB 上限的 92–98%，没空间了。真正的杠杆是亮度：
+     每个色相移到自己的色度峰值区，C 的天花板才抬得起来。
+     四档两两感知距离 ΔE 全部 > 0.11（caution 88→95、warn 52→42 拉开了
+     原本只有 0.09 的黄橙撞车）。 */
+  --status-ok: var(--ok-3);
+  --status-caution: var(--caution-3);
+  --status-warn: var(--warn-3);
+  --status-bad: var(--pink-3);
+  --status-none: oklch(0.47 0.016 258);
+  /* 标尺填充/图形用的实色版：比文字版更亮更艳，用在非文本处（3:1 即可）。 */
+  --status-ok-solid: var(--ok-4);
+  --status-caution-solid: var(--caution-4);
+  --status-warn-solid: var(--warn-4);
+  --status-bad-solid: var(--pink-4);
+  --status-ok-bg: var(--ok-1);
+  --status-caution-bg: var(--caution-1);
+  --status-warn-bg: var(--warn-1);
+  --status-bad-bg: var(--pink-1);
+  --status-none-bg: oklch(0.932 0.007 258);
+
+  /* 账号等级轴：与状态轴正交。蓝 = Pro，紫 = Max。
+     border 只做 1px 行首色条；fg 给数字与 badge 文字；实测最低 5.47:1。 */
+  --tier-pro-surface-hover: oklch(0.952 0.02 252);
+  --tier-pro-border: oklch(0.8 0.075 252);
+  --tier-pro-fg: oklch(0.475 0.142 252);
+  --tier-pro-badge-bg: oklch(0.93 0.03 252);
+  /* 实心身份 badge。淡底淡字的 pill 在一屏 12 张卡里根本认不出来，
+     等级是分类信息，得能被扫到。 */
+  --tier-pro-solid: oklch(0.645 0.183 252);
+  --tier-pro-solid-fg: oklch(0.16 0.03 252);
+  --tier-max-surface-hover: oklch(0.953 0.024 308);
+  --tier-max-border: oklch(0.775 0.115 308);
+  --tier-max-fg: oklch(0.47 0.175 308);
+  --tier-max-badge-bg: oklch(0.934 0.036 308);
+  --tier-max-solid: oklch(0.585 0.284 308);
+  --tier-max-solid-fg: oklch(0.99 0.005 308);
+  /* Team 青、Enterprise 石板灰：组织席位，和个人 Pro 蓝 / Max 紫分开。 */
+  --tier-team-surface-hover: oklch(0.952 0.022 195);
+  --tier-team-border: oklch(0.79 0.08 195);
+  --tier-team-solid: oklch(0.66 0.12 195);
+  --tier-team-solid-fg: oklch(0.17 0.03 195);
+  --tier-enterprise-surface-hover: oklch(0.952 0.006 258);
+  --tier-enterprise-border: oklch(0.78 0.02 258);
+  --tier-enterprise-solid: oklch(0.45 0.03 258);
+  --tier-enterprise-solid-fg: oklch(0.98 0.005 258);
+  /* GPT / Codex：绿相，和 Pro 蓝 / Max 紫正交。 */
+  --tier-codex-surface-hover: oklch(0.952 0.026 155);
+  --tier-codex-border: oklch(0.78 0.09 155);
+  --tier-codex-fg: oklch(0.42 0.12 155);
+  --tier-codex-solid: oklch(0.62 0.16 155);
+  --tier-codex-solid-fg: oklch(0.16 0.03 155);
+  /* Gemini：青蓝相，和 Pro 蓝 / Max 紫 / Codex 绿正交。 */
+  --tier-gemini-surface-hover: oklch(0.952 0.024 215);
+  --tier-gemini-border: oklch(0.76 0.095 215);
+  --tier-gemini-fg: oklch(0.42 0.13 215);
+  --tier-gemini-solid: oklch(0.58 0.145 215);
+  --tier-gemini-solid-fg: oklch(0.99 0.005 215);
+  /* 调用形式标签（类型列）。Console 用 Anthropic 品牌的陶土橙实心块——它是
+     线上绝大多数槽的形式，也是要被一眼认出来的那一类；深色字压在橙底上 6:1。
+     OAuth 复用 tier-pro 蓝；API 是白：浅色主题下白底需要描边才成立。 */
+  --lane-console-bg: oklch(0.68 0.13 41);
+  --lane-console-fg: oklch(0.2 0.03 41);
+  --lane-api-bg: oklch(1 0 0);
+  --lane-api-border: oklch(0.78 0.006 258);
+  --lane-api-fg: oklch(0.2 0.01 258);
+
+  /* 三级文字：用于「累计消耗」这类字段标签。比 muted-foreground 再退一档，
+     但仍是正文尺寸，所以照样守 4.5:1（实测 4.95）。 */
+  --text-tertiary: oklch(0.545 0.013 258);
+  /* 卡内分组线。发丝级——可见但不切割版面（实测 1.27，刻意低于常规 border）。 */
+  --hairline: oklch(0 0 0 / 10%);
+  /* 量表槽。用前景色低 alpha 叠加而非实色，这样它跟着等级底色走，
+     在中性/Pro/Max 三种卡面上都保持同样的凹陷深度。 */
+  --track: oklch(0 0 0 / 8.5%);
+
+  /* 选择轴：表单里「当前选中 / 正在进行」的冷蓝。青绿只留给提交动作，
+     Pro 等级是 252°，这里偏青到 228° 并降饱和，免得被读成等级色。 */
+  --select-surface: oklch(0.966 0.018 228);
+  --select-border: oklch(0.6 0.11 228);
+  --select-fg: oklch(0.44 0.11 228);
+  --select-solid: oklch(0.56 0.12 228);
+  --select-solid-fg: oklch(0.99 0.005 228);
+
+  /* 浏览器自带表面 */
+  --selection: oklch(0.58 0.165 252 / 20%);
+  --scrollbar-thumb: oklch(0.5 0 0 / 35%);
+
+  --chart-1: oklch(0.62 0.17 252);
+  --chart-2: oklch(0.68 0.13 205);
+  --chart-3: oklch(0.62 0.15 285);
+  --chart-4: oklch(0.66 0.18 330);
+  --chart-5: oklch(0.65 0.15 158);
+
+  --sidebar: oklch(0.988 0 0);
+  --sidebar-foreground: oklch(0.3 0 0);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: color-mix(in oklab, var(--primary) 11%, var(--background));
+  --sidebar-accent-foreground: oklch(0.5 0.17 252);
+  --sidebar-border: oklch(0.93 0 0);
+  --sidebar-ring: var(--ring);
+}
+
+.dark {
+  /* Charcoal canvas, lighter cards, the same blue brightened for contrast. */
+  --background: oklch(0.21 0 0);
+  --foreground: oklch(0.965 0 0);
+  --card: oklch(0.255 0 0);
+  --card-foreground: oklch(0.965 0 0);
+  --popover: oklch(0.28 0 0);
+  --popover-foreground: oklch(0.965 0 0);
+  --primary: oklch(0.66 0.15 250);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.31 0 0);
+  --secondary-foreground: oklch(0.88 0.06 250);
+  --muted: oklch(0.29 0 0);
+  --muted-foreground: oklch(0.74 0 0);
+  --accent: color-mix(in oklab, var(--primary) 20%, var(--background));
+  --accent-foreground: oklch(0.88 0.08 250);
+  --destructive: oklch(0.7 0.19 22);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 14%);
+  --ring: oklch(0.66 0.15 250);
+
+  --ok-1: oklch(0.28 0.048 157);
+  --ok-2: oklch(0.52 0.08 157);
+  --ok-3: oklch(0.82 0.176 157);
+  --ok-4: oklch(0.875 0.196 157);
+  --ok-5: oklch(0.92 0.14 157);
+  --green-a: oklch(0.8 0.14 145);
+  --green-b: oklch(0.81 0.16 151);
+  --green-c: oklch(0.82 0.176 157);
+  --green-d: oklch(0.84 0.15 163);
+  --green-e: oklch(0.85 0.12 170);
+
+  --caution-1: oklch(0.29 0.045 82);
+  --caution-2: oklch(0.56 0.09 82);
+  --caution-3: oklch(0.83 0.155 84);
+  --caution-4: oklch(0.85 0.17 84);
+  --caution-5: oklch(0.92 0.12 88);
+
+  --warn-1: oklch(0.28 0.06 42);
+  --warn-2: oklch(0.5 0.09 42);
+  --warn-3: oklch(0.755 0.139 42);
+  --warn-4: oklch(0.8 0.16 42);
+  --warn-5: oklch(0.86 0.14 42);
+
+  --pink-1: oklch(0.28 0.08 16);
+  --pink-2: oklch(0.5 0.1 16);
+  --pink-3: oklch(0.755 0.134 16);
+  --pink-4: oklch(0.635 0.239 16);
+  --pink-5: oklch(0.86 0.12 16);
+
+  --red-1: oklch(0.28 0.09 27);
+  --red-2: oklch(0.48 0.12 27);
+  --red-3: oklch(0.72 0.18 27);
+  --red-4: oklch(0.62 0.21 27);
+  --red-5: oklch(0.84 0.15 27);
+
+  --status-ok: var(--ok-3);
+  --status-caution: var(--caution-3);
+  --status-warn: var(--warn-3);
+  --status-bad: var(--pink-3);
+  --status-none: oklch(0.775 0.015 258);
+  /* 标尺填充/图形用的实色版。暗色端提升最大：ok +40%、bad +59% 饱和。 */
+  --status-ok-solid: var(--ok-4);
+  --status-caution-solid: var(--caution-4);
+  --status-warn-solid: var(--warn-4);
+  --status-bad-solid: var(--pink-4);
+  --status-ok-bg: var(--ok-1);
+  --status-caution-bg: var(--caution-1);
+  --status-warn-bg: var(--warn-1);
+  --status-bad-bg: var(--pink-1);
+  --status-none-bg: oklch(0.325 0.01 258);
+
+  --tier-pro-surface-hover: oklch(0.238 0.032 252);
+  --tier-pro-border: oklch(0.475 0.105 252);
+  --tier-pro-fg: oklch(0.8 0.104 252);
+  --tier-pro-badge-bg: oklch(0.315 0.052 252);
+  --tier-pro-solid: oklch(0.645 0.183 252);
+  --tier-pro-solid-fg: oklch(0.15 0.02 252);
+  --tier-max-surface-hover: oklch(0.243 0.038 308);
+  --tier-max-border: oklch(0.49 0.135 308);
+  --tier-max-fg: oklch(0.8 0.126 308);
+  --tier-max-badge-bg: oklch(0.325 0.06 308);
+  --tier-max-solid: oklch(0.585 0.284 308);
+  --tier-max-solid-fg: oklch(0.99 0.005 308);
+  --tier-team-surface-hover: oklch(0.238 0.034 195);
+  --tier-team-border: oklch(0.47 0.09 195);
+  --tier-team-solid: oklch(0.66 0.12 195);
+  --tier-team-solid-fg: oklch(0.17 0.03 195);
+  --tier-enterprise-surface-hover: oklch(0.24 0.01 258);
+  --tier-enterprise-border: oklch(0.46 0.02 258);
+  --tier-enterprise-solid: oklch(0.52 0.03 258);
+  --tier-enterprise-solid-fg: oklch(0.98 0.005 258);
+  --tier-codex-surface-hover: oklch(0.238 0.038 155);
+  --tier-codex-border: oklch(0.46 0.11 155);
+  --tier-codex-fg: oklch(0.82 0.11 155);
+  --tier-codex-solid: oklch(0.72 0.16 155);
+  --tier-codex-solid-fg: oklch(0.14 0.03 155);
+  --tier-gemini-surface-hover: oklch(0.238 0.036 215);
+  --tier-gemini-border: oklch(0.46 0.115 215);
+  --tier-gemini-fg: oklch(0.82 0.11 215);
+  --tier-gemini-solid: oklch(0.72 0.145 215);
+  --tier-gemini-solid-fg: oklch(0.14 0.03 215);
+  --lane-console-bg: oklch(0.68 0.13 41);
+  --lane-console-fg: oklch(0.16 0.03 41);
+  --lane-api-bg: oklch(1 0 0 / 12%);
+  --lane-api-border: oklch(1 0 0 / 65%);
+  --lane-api-fg: oklch(0.98 0 0);
+
+  --text-tertiary: oklch(0.655 0.011 258);
+  --hairline: oklch(1 0 0 / 11%);
+  --track: oklch(1 0 0 / 13%);
+
+  --select-surface: oklch(0.232 0.032 228);
+  --select-border: oklch(0.66 0.1 228);
+  --select-fg: oklch(0.85 0.08 228);
+  --select-solid: oklch(0.74 0.11 228);
+  --select-solid-fg: oklch(0.17 0.03 228);
+
+  --selection: oklch(0.66 0.15 250 / 28%);
+  --scrollbar-thumb: oklch(0.74 0 0 / 35%);
+
+  --chart-1: oklch(0.72 0.15 252);
+  --chart-2: oklch(0.76 0.12 205);
+  --chart-3: oklch(0.72 0.14 285);
+  --chart-4: oklch(0.74 0.15 330);
+  --chart-5: oklch(0.74 0.14 158);
+
+  --sidebar: oklch(0.225 0 0);
+  --sidebar-foreground: oklch(0.88 0 0);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: color-mix(in oklab, var(--primary) 22%, var(--sidebar));
+  --sidebar-accent-foreground: oklch(0.9 0.08 250);
+  --sidebar-border: oklch(1 0 0 / 8%);
+  --sidebar-ring: var(--ring);
+}
+
+@theme inline {
+  --font-inter: 'Inter', 'sans-serif';
+  --font-manrope: 'Manrope', 'sans-serif';
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-select-surface: var(--select-surface);
+  --color-select-border: var(--select-border);
+  --color-select-fg: var(--select-fg);
+  --color-select-solid: var(--select-solid);
+  --color-select-solid-fg: var(--select-solid-fg);
+  --color-ok-1: var(--ok-1);
+  --color-ok-2: var(--ok-2);
+  --color-ok-3: var(--ok-3);
+  --color-ok-4: var(--ok-4);
+  --color-ok-5: var(--ok-5);
+  --color-caution-1: var(--caution-1);
+  --color-caution-2: var(--caution-2);
+  --color-caution-3: var(--caution-3);
+  --color-caution-4: var(--caution-4);
+  --color-caution-5: var(--caution-5);
+  --color-warn-1: var(--warn-1);
+  --color-warn-2: var(--warn-2);
+  --color-warn-3: var(--warn-3);
+  --color-warn-4: var(--warn-4);
+  --color-warn-5: var(--warn-5);
+  --color-pink-1: var(--pink-1);
+  --color-pink-2: var(--pink-2);
+  --color-pink-3: var(--pink-3);
+  --color-pink-4: var(--pink-4);
+  --color-pink-5: var(--pink-5);
+  --color-red-1: var(--red-1);
+  --color-red-2: var(--red-2);
+  --color-red-3: var(--red-3);
+  --color-red-4: var(--red-4);
+  --color-red-5: var(--red-5);
+  --color-green-a: var(--green-a);
+  --color-green-b: var(--green-b);
+  --color-green-c: var(--green-c);
+  --color-green-d: var(--green-d);
+  --color-green-e: var(--green-e);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}

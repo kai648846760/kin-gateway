@@ -1,0 +1,39 @@
+# 推理路径
+
+## 目标
+
+kin-gateway 的 Claude 推理必须进入槽位内的真实官方 `claude` CLI。Node 控制面可以做鉴权、协议转换、模型策略、调度、重试和日志，但不能把 OAuth token 直接发送到 Anthropic Messages API，也不能模拟 Claude Code 的 HTTP 客户端。
+
+## 请求生命周期
+
+1. API key/session 鉴权和权限检查。
+2. 将 Anthropic Messages、OpenAI Chat/Responses 转换为统一内部消息结构。
+3. 按会话粘性、槽位健康、代理和并发限制选择一个槽位。
+4. 在槽位的内部 socket 发送 envelope：`body`、`request_id`、`session_id`、`stream`。
+5. `kin-worker` 查找或启动该会话的官方 CLI 进程，并写入 CLI `stream-json` stdin。
+6. CLI 的 `stream_event`、`assistant`、`result` 事件转换为 SSE/JSON 响应。
+7. 控制面记录脱敏 usage、延迟和终止原因，释放槽位租约。
+
+## 槽位隔离
+
+一个槽位只拥有自己的：
+
+- `HOME`、`CLAUDE_CONFIG_DIR` 和 `.credentials.json`；
+- `credentials.json`、内部 token、Unix socket 和会话标记；
+- worker/CLI 进程组和代理出口。
+
+worker 为每个槽位只启动一个长驻的原生 CLI 连接器，使用 `--session-id` 创建会话，重启后用 `--resume` 恢复；来自不同控制面会话的 turn 在该连接器内串行化，不会再为每个请求伪造或启动第二套 CLI。
+
+## 支持与不支持
+
+支持流式和非流式文本、图片、Anthropic/OpenAI 协议转换、取消、模型策略和池级故障转移。当前未桥接的 `count_tokens`、外部 tools、MCP/ACP、主动 OAuth usage/profile 探测会返回 `unsupported_capability`；不得通过 prompt 拼接或 HTTP 直连绕过这一边界。
+
+API key 渠道（`category=api`）仍可按管理员配置直接转发到明确授权的第三方 Anthropic/OpenAI 兼容端点；这与 Claude OAuth 槽位是两条独立路径，不能混用凭据。
+
+## 超时、取消与重试
+
+首字节和流式 idle 超时由控制面配置。请求已交给 worker 后，取消会终止对应 CLI 进程或 turn；已收到上游事件的请求不会自动重放。只有在尚未提交到 worker 前才允许换槽位重试；OAuth refresh、代理失败和 CLI 崩溃会以结构化错误返回。
+
+## 可观测性
+
+`/health` 和槽位详情展示 worker/CLI 是否运行、凭据是否存在、活动请求数和最近错误。请求日志默认不保存完整 prompt、Authorization、OAuth token 或 API key。需要调试时应使用脱敏采样，不要抓取或重放官方 CLI 的私有请求。

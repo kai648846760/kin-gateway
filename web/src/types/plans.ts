@@ -1,0 +1,113 @@
+export type PlanMode = 'fixed' | 'auto'
+/** fable 窗口的模式;off = 未配置,fable 模型回退 5h/7d 门控。 */
+export type PlanWindowMode = 'off' | 'fixed' | 'auto'
+
+export type PlanWindowKey = '5h' | '7d' | 'fable'
+
+/**
+ * 窗口状态:ok 正常 | fresh 对齐账号窗口还没开始用(按满额放行) | pending 总额还在校准(按无额度)
+ * | unset 未配置 | missing 对齐账号已失效 | fable_disabled 账号没开通 Fable 额度。
+ */
+export type PlanWindowState = 'ok' | 'fresh' | 'pending' | 'unset' | 'missing' | 'fable_disabled'
+
+export type PlanCalibrationBasis = {
+  /** solid = 账号用量增长 ≥5 个百分点的正式推算;provisional = 1–4 个百分点的初步推算。 */
+  quality?: 'solid' | 'provisional'
+  /** 校准样本里账号已用比例的增量(0..1)。 */
+  basis_util: number
+  /** 同一阶段内网关在该账号上的花费(美元)。 */
+  basis_usd: number
+  updated_at: string
+}
+
+export type PlanWindowStatus = {
+  mode: PlanWindowMode
+  state?: PlanWindowState
+  /** 用户已用比例(0..1);未知为 null。 */
+  used_ratio?: number | null
+  /** 用户在这个窗口还没开始计时(首次使用后开始),已用按 0。 */
+  idle?: boolean
+  /** 对齐账号自己的窗口重置时间(仅管理员视图参考;用户的重置看 reset_at)。 */
+  account_reset_at?: string | null
+  calibration?: PlanCalibrationBasis | null
+  used: number | null
+  limit: number | null
+  remaining: number | null
+  used_usd?: number | null
+  limit_usd?: number | null
+  remaining_usd?: number | null
+  sampled?: boolean
+  utilization?: number | null
+  /** fable 窗口未配置(mode=off)。 */
+  unset?: boolean
+  /** auto 对齐的账号没开通官方 extra usage。 */
+  fable_disabled?: boolean
+  reset_at: string | null
+  label: string
+  missing?: boolean
+  account_id?: string
+}
+
+export type PlanEstimate = {
+  utilization: number
+  reset_at: string | null
+  /** 校准出的窗口总额(美元);未校准为 null。 */
+  estimate: number | null
+  quality?: 'solid' | 'provisional' | null
+  basis_util?: number | null
+  basis_usd?: number | null
+  calibrated_at?: string | null
+  enabled?: boolean
+}
+
+export type Plan = {
+  id: string
+  name: string
+  notes: string
+  mode_5h: PlanMode
+  limit_5h: number
+  account_id_5h: string
+  mode_7d: PlanMode
+  limit_7d: number
+  account_id_7d: string
+  mode_fable?: PlanWindowMode
+  limit_fable?: number
+  account_id_fable?: string
+  created_at?: string
+  updated_at?: string
+  windows?: Record<PlanWindowKey, PlanWindowStatus>
+  estimates?: Partial<Record<PlanWindowKey, PlanEstimate | null>>
+  assigned_users?: number
+}
+
+export type PlansPayload = { items?: Plan[] }
+
+/** 租户视角的窗口:只有百分比,不含美元金额与对齐账号信息。 */
+export type MyPlanWindow = {
+  mode: PlanWindowMode
+  state?: PlanWindowState
+  used_ratio: number | null
+  remaining: number | null
+  /** 用户自己的窗口重置时间。 */
+  reset_at: string | null
+  /** 还没开始计时:首次使用后开始倒计时。 */
+  idle?: boolean
+}
+
+/** 租户视角的 GET /api/panel/plans:只有套餐名与用量百分比。 */
+export type MyPlan = {
+  id: string
+  name: string
+  windows: Record<PlanWindowKey, MyPlanWindow>
+}
+
+export type MyPlansPayload = { items?: MyPlan[] }
+
+export type PlanAccountOption = {
+  account_id: string
+  label: string
+  vm_id: string
+  windows?: Partial<Record<PlanWindowKey, PlanEstimate | null>>
+}
+
+export type PlanAccountsPayload = { items?: PlanAccountOption[] }

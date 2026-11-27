@@ -1,0 +1,16 @@
+[Unit]
+Description=kin-gateway control plane
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/kin-gateway
+EnvironmentFile=/etc/kin-gateway.env
+ExecStart=/usr/bin/node src/server.mjs
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

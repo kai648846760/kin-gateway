@@ -1,0 +1,401 @@
+import type { RuntimeType } from '@/types/panel-vm'
+
+/** `routing.compatibility.persona_preset`。PUT 严格匹配，不做别名归一化。 */
+export type PersonaPreset =
+  'official' | 'official_full' | 'zero' | 'custom' | 'official_303'
+
+/** `routing.compatibility.overlay_preset`。`off` 没有模板体。 */
+export type OverlayPreset = 'off' | 'official' | 'minimal' | 'custom'
+
+/**
+ * `routing.inference.session_idle_ttl_seconds`。
+ * kernel 原生 sticky 槽空闲秒数，不是流空闲，也不是池账号绑定 TTL。
+ */
+export const SESSION_IDLE_TTL_SECONDS_MIN = 1
+export const SESSION_IDLE_TTL_SECONDS_MAX = 86400
+export const SESSION_IDLE_TTL_SECONDS_DEFAULT = 600
+
+/**
+ * persona / overlay 模板的一个 system 块。
+ * `id` / `note` / `drop_if_empty` / `hide` 是 meta，渲染时被剥离；
+ * 只有 `type` / `text` / `cache_control` 会到达 Anthropic。
+ */
+export type PersonaBlock = {
+  id?: string
+  note?: string
+  /** persona 只能是 'text'（或缺省）；overlay 必须是 'wrapper' 或 'body'。 */
+  type?: 'text' | 'wrapper' | 'body'
+  text: string
+  /** 任一块为 true → 对调用方遮罩这部分 usage。 */
+  hide?: boolean
+  /** 渲染后 text.trim() 为空则整块丢弃。 */
+  drop_if_empty?: boolean
+  cache_control?: { type?: string; ttl?: string; [key: string]: unknown }
+  [key: string]: unknown
+}
+export type BackupDbEngine = 'postgres' | 'sqlite'
+
+export type BackupIncludes = {
+  db?: boolean
+  engine?: BackupDbEngine
+  format?: string
+  vms?: number
+  config?: number
+}
+
+export type BackupItem = {
+  id: string
+  created_at?: string
+  kind?: string
+  status?: string
+  file_name?: string | null
+  size?: number
+  size_bytes?: number | null
+  file_exists?: boolean
+  includes?: BackupIncludes | null
+  error?: string | null
+  note?: string | null
+}
+
+export type BackupScheduleConfig = {
+  enabled: boolean
+  interval_hours: number
+  retention: number
+}
+
+export type BackupConfigPayload = {
+  ok?: boolean
+  config?: BackupScheduleConfig
+  next_auto_at?: string | null
+}
+/** `GET/PUT /api/panel/distill`。协议入口蒸馏拦截规则。 */
+export type DistillRules = {
+  enabled: boolean
+  skip_official: boolean
+  skip_zero: boolean
+  error: {
+    status: number
+    type: string
+    code: string
+    message: string
+  }
+  structure: {
+    min_max_tokens: number
+    require_no_tools: boolean
+    require_single_turn: boolean
+    /** 结构收割用的赛题正则。空字符串表示不做这项。 */
+    contest_pattern: string
+  }
+  /** 官方客户端和 0 注入也拦。面板删掉即停，不会被代码补回。 */
+  hard_needles: string[]
+  needles: string[]
+  /** Extra regexes. Built-in distillation / CoT patterns live on the hard rules. */
+  patterns: string[]
+  fingerprints: string[]
+}
+
+/** `GET/PUT /api/panel/refusal-guards`。上游 AUP 指纹缓存，独立于蒸馏拦截。 */
+export type RefusalGuardItem = {
+  fingerprint: string
+  model: string
+  first_seen_at: string
+  last_seen_at: string
+  hit_count: number
+  source_request_id: string | null
+  error_message: string | null
+  preview: string | null
+}
+
+export type RefusalDeviceBlock = {
+  device_id: string
+  first_seen_at: string
+  last_seen_at: string
+  hit_count: number
+  source_request_id: string | null
+  fingerprint: string | null
+  reason: string | null
+  subject_kind: 'device' | 'session'
+  identity_value: string
+  session_id: string | null
+  violations: number
+  expires_at: string | null
+}
+
+export type RiskAuditPolicy = {
+  ban_steps: number[]
+  blocked_tools: { name: string; message: string }[]
+  block_system_prompt_rewrite: boolean
+  upstream_policy_phrases: string[]
+  downgrade_pool: string
+  downgrade_endpoint: string
+  downgrade_model: string
+  route_margin: number
+  model_margin: number
+}
+
+export type RefusalSessionBlock = {
+  session_id: string
+  first_seen_at: string
+  last_seen_at: string
+  hit_count: number
+  source_request_id: string | null
+  account_id: string | null
+  model: string | null
+  preview: string | null
+  reason: string | null
+}
+
+export type RefusalGuardConfig = {
+  enabled: boolean
+  similarity_enabled: boolean
+  /** 80、85、90 或 95。 */
+  similarity: number
+  device_block_enabled: boolean
+  risk_audit: RiskAuditPolicy
+  /** 独立于 enabled：上游拒答过的会话永久停止转发。 */
+  session_block_enabled: boolean
+  count: number
+  items: RefusalGuardItem[]
+  device_count: number
+  devices: RefusalDeviceBlock[]
+  session_count: number
+  sessions: RefusalSessionBlock[]
+}
+
+export type PolicyQuestion = {
+  id: string
+  label: string
+  summary: string
+  instructions: string
+  enabled: boolean
+  builtin?: boolean
+}
+
+export type PolicyRule = {
+  category: string
+  source: string
+  enabled: boolean
+}
+
+/** 账号范围里的一个可选项：`3` 是当前槽位数，`none` 表示「没有该字段」。 */
+export type JevScopeOption = {
+  id: string
+  label: string
+  count: number
+}
+
+/** 面板用来算「当前范围命中几个槽位」的槽位清单（`GET /api/panel/jev-intercept`）。 */
+export type JevScopeAccount = {
+  id: string
+  email: string | null
+  name: string | null
+  platform: string | null
+  plan_type: string | null
+  account_tier?: string | null
+  /** `claude:max` / `gpt:plus`. The chip id. */
+  scope_key?: string
+  type?: string
+  schedulable: boolean
+}
+
+export type JevScopeInventory = {
+  account_platform_plan_options?: JevScopeOption[]
+  account_type_options?: JevScopeOption[]
+  account_plan_type_options?: JevScopeOption[]
+  accounts_total: number
+  accounts: JevScopeAccount[]
+}
+
+export type JevEndpointKey = {
+  number: number
+  masked_key: string
+  key_fingerprint: string
+  retired: boolean
+  status?: string
+  last_http_status?: number | null
+}
+
+export type JevEndpoint = {
+  base_url: string
+  keys: JevEndpointKey[]
+}
+
+/** `GET/PUT /api/panel/jev-intercept`。决策模型与硬正则。密钥只回 api_key_set。 */
+export type JevInterceptConfig = {
+  enabled: boolean
+  hard_regex_enabled: boolean
+  /** GPT / Codex 请求是否过拦截关卡，默认 false。 */
+  openai_platform_enabled: boolean
+  /** 账号范围。空 = 所有账号都进关卡。平台+套餐与指定账号取并集。 */
+  account_platform_plans: string[]
+  account_types: string[]
+  account_plan_types: string[]
+  account_ids: string[]
+  account_scope?: JevScopeInventory
+  provider: 'jev' | 'laya' | 'modernbert'
+  providers?: {
+    id: string
+    label: string
+    default_model: string
+    default_base_url?: string
+  }[]
+  defaults?: {
+    safety_instruction: string
+    question_ids: string[]
+    safety_threshold: number
+    block_if_below: boolean
+    fail_open: boolean
+    dedup_sec: number
+    max_state_chars: number
+    expand_base64: boolean
+    strip_reminders: boolean
+    openai_platform_enabled: boolean
+    timeout_ms: number
+  }
+  base_url: string
+  model: string
+  timeout_ms: number
+  api_key_set: boolean
+  api_key_count: number
+  endpoints?: JevEndpoint[]
+  safety_instruction: string
+  question_ids: string[]
+  question_bank?: PolicyQuestion[]
+  builtin_questions?: PolicyQuestion[]
+  safety_threshold: number
+  block_if_below: boolean
+  fail_open: boolean
+  dedup_sec: number
+  max_state_chars: number
+  expand_base64: boolean
+  strip_reminders: boolean
+  categories: string[]
+  builtin_patterns: string[]
+  builtin_rules?: PolicyRule[]
+  rules?: PolicyRule[]
+  rules_customized?: boolean
+  patterns: string[]
+}
+
+export type NotifyEvents = {
+  pool_empty: boolean
+  pool_low: boolean
+  pool_recovered: boolean
+  digest: boolean
+  revoked: boolean
+  invalid: boolean
+  account_down: boolean
+  account_up: boolean
+  vm_down: boolean
+}
+
+export type NotifyTelegramConfig = {
+  enabled: boolean
+  /** GET 永远为空；保存后只通过 bot_token_set 表示已配置，禁止回显。 */
+  bot_token: string
+  bot_token_set?: boolean
+  chat_id: string
+}
+
+export type NotifyWecomConfig = {
+  enabled: boolean
+  /** 企业微信群机器人 webhook 地址或 key；GET 永远为空，仅以 webhook_set 表示已配置。 */
+  webhook: string
+  webhook_set?: boolean
+  mention_all: boolean
+}
+
+export type NotifyFeishuConfig = {
+  enabled: boolean
+  webhook: string
+  webhook_set?: boolean
+  secret: string
+  secret_set?: boolean
+  clear_secret?: boolean
+}
+
+export type NotifyEmailConfig = {
+  enabled: boolean
+  host: string
+  port: number
+  secure: boolean
+  user: string
+  /** GET 永远为空；保存后只通过 pass_set 表示已配置，禁止回显。 */
+  pass: string
+  pass_set?: boolean
+  from: string
+  to: string[]
+}
+
+/** `GET /routing -> notify` 与 `GET /notify -> config` 的脱敏通知配置。 */
+export type NotifyConfig = {
+  enabled: boolean
+  interval_sec: number
+  cooldown_sec: number
+  digest_sec: number
+  min_available: number
+  run_on_start: boolean
+  console_url: string
+  events: NotifyEvents
+  telegram: NotifyTelegramConfig
+  wecom: NotifyWecomConfig
+  feishu: NotifyFeishuConfig
+  email?: NotifyEmailConfig
+}
+
+export type NotifyStatus = {
+  config: NotifyConfig
+  snapshot?: Record<string, unknown> | null
+  last_events?: { type?: string; title?: string }[]
+  last_error?: string | null
+  last_run_at?: string | null
+  channels?: {
+    email?: boolean
+    telegram?: boolean
+    wecom?: boolean
+    feishu?: boolean
+    any?: boolean
+  }
+}
+
+export type BackupsPayload = {
+  engine?: BackupDbEngine
+  items?: BackupItem[]
+}
+
+/** `routing.vm`：槽位默认形态与机器规格。创建时覆盖 memory/vcpus/disk_gb 后固化到槽。 */
+export type VmRoutingSmbios = {
+  manufacturer: string
+  product: string
+  version: string
+  family: string
+}
+
+export type VmRoutingConfig = {
+  default_runtime: RuntimeType
+  memory: string
+  vcpus: number
+  disk_gb: number
+  cpu_model: string
+  smbios: VmRoutingSmbios
+  mac_oui: string
+  allow_tcg: boolean
+}
+
+/** `routing.websocket`：全局推理 WebSocket 总闸，不影响终端/集群 WS。 */
+export type RoutingWebsocketConfig = {
+  enabled: boolean
+}
+
+/** `routing.codex.upstream_transport`。任一 WS 闸关闭时实际强制 HTTP。 */
+export type CodexUpstreamTransport = 'prefer_websocket' | 'http'
+
+/** `routing.codex.client_features`：安装 UUID / client_metadata，默认关。 */
+export type CodexClientFeatures = {
+  enabled: boolean
+}
+
+/** `routing.codex.analytics`：官方 analytics-events，默认关。 */
+export type CodexAnalyticsConfig = {
+  enabled: boolean
+}

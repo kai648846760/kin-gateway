@@ -1,0 +1,364 @@
+package driver
+
+// The turn loop for one Claude Code conversation, with parked tool calls.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/kai648846760/kin-gateway/worker/internal/mcpbridge"
+)
+
+// turnState follows one API turn through the CLI's stream so it can stop at a
+// tool call and later go on from it.
+type turnState struct {
+	stream bool
+	emit   func(map[string]any) error
+
+	// What the caller has been shown of the current Anthropic message.
+	started       bool
+	message       map[string]any // the message_start message, for the non-stream reply
+	blocks        []any          // finished content blocks, in index order
+	openBlocks    map[int]map[string]any
+	toolInputs    map[int]*strings.Builder
+	toolOrder     []string // tool_use ids the model asked for, in order
+	stopReason    string
+	usage         map[string]any
+	lastAssistant map[string]any
+	names         map[string]string // MCP tool name → the caller's tool name
+}
+
+func newTurnState(stream bool, emit func(map[string]any) error, names map[string]string) *turnState {
+	return &turnState{stream: stream, emit: emit, openBlocks: map[int]map[string]any{}, toolInputs: map[int]*strings.Builder{}, names: names}
+}
+
+// callerToolName maps Claude Code's mcp__kin__<name> back to the name the
+// caller declared.
+func (t *turnState) callerToolName(name string) string {
+	bare := strings.TrimPrefix(name, mcpbridge.ToolPrefix)
+	if original := t.names[bare]; original != "" {
+		return original
+	}
+	return bare
+}
+
+func (t *turnState) send(event map[string]any) error {
+	if t.stream && t.emit != nil {
+		return t.emit(event)
+	}
+	return nil
+}
+
+// observe takes one CLI stream_event. Each Anthropic message the CLI makes
+// inside the turn (the reply, or the reply after a tool returned) arrives as
+// its own message_start … message_stop; to the caller the turn is one message,
+// so only the first message_start and the last message_stop are passed on, and
+// block indexes are renumbered to stay increasing.
+func (t *turnState) observe(event map[string]any) error {
+	kind := stringValue(event["type"])
+	switch kind {
+	case "message_start":
+		message, _ := event["message"].(map[string]any)
+		if !t.started {
+			t.started = true
+			t.message = message
+			return t.send(event)
+		}
+		return nil
+	case "content_block_start":
+		block, _ := event["content_block"].(map[string]any)
+		index := len(t.blocks) + len(t.openBlocks)
+		copied := cloneMap(block)
+		if stringValue(copied["type"]) == "tool_use" {
+			copied["name"] = t.callerToolName(stringValue(copied["name"]))
+			delete(copied, "caller")
+			t.toolInputs[index] = &strings.Builder{}
+		}
+		t.openBlocks[index] = copied
+		event = cloneMap(event)
+		event["index"] = index
+		event["content_block"] = copied
+		return t.send(event)
+	case "content_block_delta":
+		index := t.currentIndex()
+		delta, _ := event["delta"].(map[string]any)
+		block := t.openBlocks[index]
+		if block != nil {
+			switch stringValue(delta["type"]) {
+			case "text_delta":
+				block["text"] = stringValue(block["text"]) + stringValue(delta["text"])
+			case "thinking_delta":
+				block["thinking"] = stringValue(block["thinking"]) + stringValue(delta["thinking"])
+			case "signature_delta":
+				block["signature"] = stringValue(delta["signature"])
+			case "input_json_delta":
+				if builder := t.toolInputs[index]; builder != nil {
+					builder.WriteString(stringValue(delta["partial_json"]))
+				}
+			}
+		}
+		event = cloneMap(event)
+		event["index"] = index
+		return t.send(event)
+	case "content_block_stop":
+		index := t.currentIndex()
+		block := t.openBlocks[index]
+		delete(t.openBlocks, index)
+		if block != nil {
+			if builder := t.toolInputs[index]; builder != nil {
+				input := map[string]any{}
+				if text := strings.TrimSpace(builder.String()); text != "" {
+					_ = json.Unmarshal([]byte(text), &input)
+				}
+				block["input"] = input
+				t.toolOrder = append(t.toolOrder, stringValue(block["id"]))
+			}
+			t.blocks = append(t.blocks, block)
+		}
+		event = cloneMap(event)
+		event["index"] = index
+		return t.send(event)
+	case "message_delta":
+		if delta, ok := event["delta"].(map[string]any); ok {
+			if reason := stringValue(delta["stop_reason"]); reason != "" {
+				t.stopReason = reason
+			}
+		}
+		if usage, ok := event["usage"].(map[string]any); ok {
+			t.usage = usage
+		}
+		return nil
+	case "message_stop":
+		return nil
+	}
+	return nil
+}
+
+// currentIndex is the block a delta or stop refers to: the CLI emits one block
+// at a time, so it is the one open.
+func (t *turnState) currentIndex() int {
+	for index := range t.openBlocks {
+		return index
+	}
+	return len(t.blocks) - 1
+}
+
+// finish ends the turn for the caller with stopReason.
+func (t *turnState) finish(stopReason string) (map[string]any, error) {
+	if !t.started {
+		t.started = true
+		t.message = map[string]any{"type": "message", "role": "assistant", "content": []any{}}
+		if err := t.send(map[string]any{"type": "message_start", "message": t.message}); err != nil {
+			return nil, err
+		}
+	}
+	usage := t.usage
+	if usage == nil {
+		usage = map[string]any{"output_tokens": 0}
+	}
+	if err := t.send(map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nil}, "usage": usage}); err != nil {
+		return nil, err
+	}
+	if err := t.send(map[string]any{"type": "message_stop"}); err != nil {
+		return nil, err
+	}
+	out := cloneMap(t.message)
+	out["type"] = "message"
+	out["role"] = "assistant"
+	out["content"] = append([]any{}, t.blocks...)
+	out["stop_reason"] = stopReason
+	out["stop_sequence"] = nil
+	if t.usage != nil {
+		merged := map[string]any{}
+		if base, ok := out["usage"].(map[string]any); ok {
+			for key, value := range base {
+				merged[key] = value
+			}
+		}
+		for key, value := range t.usage {
+			merged[key] = value
+		}
+		out["usage"] = merged
+	}
+	return out, nil
+}
+
+// turn writes input (nil when the turn goes on from answered tool calls) and
+// reads the CLI until the turn ends or the model is waiting on caller tools.
+// effort, when set and not the session's, is applied before the input.
+func (s *cliSession) turn(ctx context.Context, input any, effort string, stream bool, emit func(map[string]any) error) (map[string]any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case <-s.done:
+		return nil, s.processError()
+	default:
+	}
+	if input != nil && effort != "" && effort != s.effort {
+		if err := s.setEffort(effort); err != nil {
+			return nil, err
+		}
+	}
+	if input != nil {
+		line, err := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": input}, "parent_tool_use_id": nil, "session_id": s.nativeID})
+		if err != nil {
+			return nil, err
+		}
+		if _, err = s.stdin.Write(append(line, '\n')); err != nil {
+			return nil, fmt.Errorf("write Claude CLI input: %w", err)
+		}
+	}
+	var names map[string]string
+	if s.tools != nil {
+		names = s.tools.names
+	}
+	state := newTurnState(stream, emit, names)
+	var notify chan struct{}
+	if s.tools != nil {
+		notify = s.tools.notify
+	}
+	// settle gives the model's other parallel tool calls a moment to park too,
+	// so the caller gets them in one turn.
+	var settle <-chan time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			s.stop()
+			return nil, ctx.Err()
+		case <-notify:
+			if settle == nil {
+				settle = time.After(150 * time.Millisecond)
+			}
+		case <-settle:
+			// The message stopped at its tool calls and Claude Code is running
+			// them: hand every tool_use of the message to the caller. Claude
+			// Code calls MCP tools one at a time, so waiting for all of them to
+			// park would wait forever (deliver answers the rest later).
+			if len(s.tools.waiting()) > 0 && state.stopReason == "tool_use" && len(state.openBlocks) == 0 && len(state.toolOrder) > 0 {
+				s.awaitingTools = true
+				return state.finish("tool_use")
+			}
+			settle = time.After(150 * time.Millisecond)
+		case record, ok := <-s.events:
+			if !ok {
+				return nil, s.processError()
+			}
+			value := record.value
+			switch stringValue(value["type"]) {
+			case "stream_event":
+				event, ok := value["event"].(map[string]any)
+				if !ok {
+					continue
+				}
+				if err := state.observe(event); err != nil {
+					return nil, err
+				}
+			case "assistant":
+				if message, ok := value["message"].(map[string]any); ok {
+					state.lastAssistant = message
+				}
+			case "rate_limit_event":
+				// Claude Code reports the account's live 5h / 7d usage after a
+				// request; hand it to the control plane as the Anthropic
+				// rate-limit headers it reads (a stream gets a response_headers
+				// event the control plane strips before the caller sees it).
+				if headers := rateLimitHeaders(value["rate_limit_info"]); len(headers) > 0 {
+					s.setRateHeaders(headers)
+					if err := state.send(map[string]any{"type": "response_headers", "headers": headers}); err != nil {
+						return nil, err
+					}
+				}
+			case "result":
+				if boolValue(value["is_error"]) {
+					return nil, s.cliResultError(value)
+				}
+				s.markReady()
+				s.awaitingTools = false
+				if len(state.blocks) == 0 && state.lastAssistant != nil {
+					// The CLI printed the reply without partial events (an old
+					// binary): fall back to the whole message.
+					return normalizeMessage(state.lastAssistant, value), nil
+				}
+				if len(state.blocks) == 0 {
+					if message := messageFromResult(value); message != nil {
+						return message, nil
+					}
+					return nil, errors.New("Claude CLI returned no assistant message")
+				}
+				reason := state.stopReason
+				if reason == "" || reason == "tool_use" {
+					reason = "end_turn"
+				}
+				return state.finish(reason)
+			}
+		}
+	}
+}
+
+// setEffort tells a live Claude Code the level its next turn thinks at, as
+// the SDK's apply_flag_settings does: the conversation stays in the process
+// and in the prompt cache, where a restart would be told it in one message.
+func (s *cliSession) setEffort(effort string) error {
+	line, err := json.Marshal(map[string]any{"type": "control_request", "request_id": "effort-" + randomHex(6),
+		"request": map[string]any{"subtype": "apply_flag_settings", "settings": map[string]any{"effortLevel": effort}}})
+	if err != nil {
+		return err
+	}
+	if _, err := s.stdin.Write(append(line, '\n')); err != nil {
+		return fmt.Errorf("tell Claude CLI the effort: %w", err)
+	}
+	s.effort = effort
+	return nil
+}
+
+func cloneMap(value map[string]any) map[string]any {
+	out := make(map[string]any, len(value))
+	for key, item := range value {
+		out[key] = item
+	}
+	return out
+}
+
+// rateLimitHeaders turns Claude Code's rate_limit_info into the
+// anthropic-ratelimit-unified-* headers the control plane already parses.
+func rateLimitHeaders(raw any) map[string]string {
+	info, ok := raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := map[string]string{}
+	put := func(name string, value any) {
+		switch v := value.(type) {
+		case string:
+			if v != "" {
+				out[name] = v
+			}
+		case float64:
+			out[name] = strconv.FormatFloat(v, 'f', -1, 64)
+		case bool:
+			out[name] = strconv.FormatBool(v)
+		}
+	}
+	put("anthropic-ratelimit-unified-status", info["status"])
+	put("anthropic-ratelimit-unified-reset", info["resetsAt"])
+	put("anthropic-ratelimit-unified-representative-claim", info["rateLimitType"])
+	put("anthropic-ratelimit-unified-overage-status", info["overageStatus"])
+	put("anthropic-ratelimit-unified-overage-disabled-reason", info["overageDisabledReason"])
+	if windows, ok := info["unifiedWindows"].(map[string]any); ok {
+		for name, prefix := range map[string]string{"five_hour": "5h", "seven_day": "7d"} {
+			window, ok := windows[name].(map[string]any)
+			if !ok {
+				continue
+			}
+			put("anthropic-ratelimit-unified-"+prefix+"-utilization", window["utilization"])
+			put("anthropic-ratelimit-unified-"+prefix+"-reset", window["resetsAt"])
+			put("anthropic-ratelimit-unified-"+prefix+"-status", window["status"])
+		}
+	}
+	return out
+}

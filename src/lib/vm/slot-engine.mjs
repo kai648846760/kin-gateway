@@ -1,0 +1,296 @@
+/**
+ * Slot data-plane engine + native Claude Code connector.
+ *
+ * Every Claude slot resolves to the native `claude` executable. `kin-worker`
+ * remains only as the open connector/control socket and OAuth helper. Prompt
+ * and persona presets are intentionally unsupported: the native CLI owns the
+ * complete system prompt and transport identity.
+ */
+import { isCodexVm } from './vm-kind.mjs'
+
+export const INFERENCE_ENGINES = Object.freeze(['open'])
+export const SLOT_PERSONA_PRESETS = Object.freeze(['native'])
+export const KERNEL_DATAPLANES = Object.freeze(['open'])
+export const CONTAINER_CLI_NODE_BIN = '/usr/local/bin/claude'
+export const CONTAINER_CC_NODE_BIN = '/usr/local/bin/claude'
+// Image copies under /opt/kin stay for old containers. New commands and the
+// CLI path use the slot-bin mount, so a kernel pull updates bytes without a
+// new image. The wrapper is replaced by rename, never unlinked first.
+export const REMOTE_KIN_DIR = '/opt/kin'
+export const REMOTE_LIVE_DIR = '/opt/kin-live'
+export const REMOTE_KERNEL_ENTRY = `${REMOTE_LIVE_DIR}/kin-worker`
+export const REMOTE_CLI_NODE_BIN = `${REMOTE_LIVE_DIR}/claude`
+export const REMOTE_CC_NODE_BIN = `${REMOTE_LIVE_DIR}/claude`
+
+export const KERNEL_NATIVE_SLOT_COUNT = 20
+export const SESSION_SLOT_MIN = 1
+export const SESSION_SLOT_MAX = KERNEL_NATIVE_SLOT_COUNT
+export const SESSION_IDLE_TTL_MIN = 1
+export const SESSION_IDLE_TTL_MAX = 86400
+export const SESSION_IDLE_TTL_DEFAULT = 600
+
+export function normalizeSessionIdleTtlSeconds(value, fallback = SESSION_IDLE_TTL_DEFAULT) {
+  const fallbackValue = Number(fallback)
+  const safeFallback =
+    Number.isInteger(fallbackValue) && fallbackValue >= SESSION_IDLE_TTL_MIN && fallbackValue <= SESSION_IDLE_TTL_MAX
+      ? fallbackValue
+      : SESSION_IDLE_TTL_DEFAULT
+  if (value == null || value === '') return safeFallback
+  const n = value
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < SESSION_IDLE_TTL_MIN || n > SESSION_IDLE_TTL_MAX)
+    return safeFallback
+  return n
+}
+
+export function normalizeSessionSlots(value, fallback = SESSION_SLOT_MAX) {
+  const fallbackValue = Number(fallback)
+  const safeFallback =
+    Number.isFinite(fallbackValue) && fallbackValue >= SESSION_SLOT_MIN && fallbackValue <= SESSION_SLOT_MAX
+      ? Math.round(fallbackValue)
+      : SESSION_SLOT_MAX
+  if (value == null || value === '') return safeFallback
+  const n = Number(value)
+  if (!Number.isFinite(n)) return safeFallback
+  return Math.min(SESSION_SLOT_MAX, Math.max(SESSION_SLOT_MIN, Math.round(n)))
+}
+
+export function resolveSessionSlots(vm, routing = {}) {
+  return normalizeSessionSlots(vm?.policy?.sessionSlots ?? vm?.session_slots, routing?.inference?.session_slots)
+}
+
+export function normalizeInferenceEngine(value, { inherit = false } = {}) {
+  const raw = String(value ?? '')
+    .trim()
+    .toLowerCase()
+  if (!raw) return inherit ? '' : 'open'
+  if (['open', 'open-source', 'messages', 'anthropic-messages'].includes(raw)) return 'open'
+  return inherit ? '' : 'open'
+}
+
+export function normalizeSlotPersonaPreset(value, { inherit = false } = {}) {
+  const raw = String(value ?? '')
+    .trim()
+    .toLowerCase()
+  if (!raw || raw === 'inherit' || raw === 'global' || raw === 'default') {
+    return inherit ? '' : null
+  }
+  if (raw === 'native' || raw === 'native-cli' || raw === 'native_connector') return 'native'
+  return inherit ? '' : null
+}
+
+function optionalBool(value, fallback) {
+  if (value == null || value === '') return fallback
+  return value === true
+}
+
+function optionalTtlMs(value, fallback = 2000) {
+  if (value == null || value === '') return fallback
+  const n = Number(value)
+  if (!Number.isFinite(n) || n < 0) return fallback
+  return n
+}
+
+export function normalizeInferenceConfig(raw = {}) {
+  return {
+    engine: normalizeInferenceEngine(raw.engine),
+    fallback_to_go: false,
+    strict: raw.strict === true,
+    eager_start: optionalBool(raw.eager_start, true),
+    health_ttl_ms: optionalTtlMs(raw.health_ttl_ms, 2000),
+    // Consumed by rustHealthTimeoutMs (gateway dial budget); without this entry
+    // the key is stripped on save and can never be configured from the panel.
+    health_timeout_ms: optionalTtlMs(raw.health_timeout_ms, 800),
+    // Consumed by rustDownReprobeMs (kernel-router.mjs); 0 turns the local-slot
+    // re-probe off, so 0 must survive normalisation like any other value.
+    kernel_down_reprobe_ms: Math.min(10_000, Math.round(optionalTtlMs(raw.kernel_down_reprobe_ms, 2500))),
+    tcp_nodelay: optionalBool(raw.tcp_nodelay, true),
+    session_slots: normalizeSessionSlots(raw.session_slots),
+    prewarm_enabled: raw.prewarm_enabled === true,
+    session_idle_ttl_seconds: normalizeSessionIdleTtlSeconds(raw.session_idle_ttl_seconds),
+    dataplane: normalizeKernelDataplane(raw.dataplane),
+  }
+}
+
+export function resolveInferenceEngine(vm, routing = {}) {
+  if (isCodexVm(vm)) return null
+  const fromVm = normalizeInferenceEngine(vm?.inference_engine, { inherit: true })
+  if (fromVm) return fromVm
+  return normalizeInferenceEngine(routing?.inference?.engine)
+}
+
+export function normalizeKernelDataplane(value, { inherit = false } = {}) {
+  const raw = String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replaceAll('_', '-')
+  if (!raw || raw === 'inherit' || raw === 'global' || raw === 'default' || raw === 'auto') {
+    return inherit ? '' : 'open'
+  }
+  if (['open', 'open-source', 'messages', 'anthropic-messages'].includes(raw)) return 'open'
+  return inherit ? '' : 'open'
+}
+
+export function resolveKernelDataplane(vm, routing = {}) {
+  if (isCodexVm(vm)) return null
+  const fromVm = normalizeKernelDataplane(vm?.dataplane, { inherit: true })
+  if (fromVm) return fromVm
+  return normalizeKernelDataplane(routing?.inference?.dataplane)
+}
+
+/** Resolve the official CLI that serves inference; native OAuth is independent. */
+export function resolveSlotClaude(vm, routing = {}, host = {}) {
+  return { bin: host.bins?.claude || CONTAINER_CLI_NODE_BIN, native: true, open_source: false }
+}
+
+export function parseKernelDataplanePatch(value) {
+  if (value == null || value === '') return { ok: true, value: '' }
+  const raw = String(value).trim().toLowerCase()
+  if (!raw || raw === 'inherit' || raw === 'global' || raw === 'default') return { ok: true, value: '' }
+  if (raw !== 'open' && raw !== 'open-source' && raw !== 'messages' && raw !== 'anthropic-messages') {
+    return { ok: false, error: 'dataplane must be open' }
+  }
+  return { ok: true, value: 'open' }
+}
+
+export function resolveSlotPersonaPreset(vm, routing = {}) {
+  if (isCodexVm(vm)) return null
+  // Keep the field observable for old panel clients, but it can no longer
+  // select a gateway-owned prompt implementation.
+  void routing
+  return 'native'
+}
+
+export function personaModeFromPreset(preset) {
+  void preset
+  return null
+}
+
+/** Native CLI owns system layout; no gateway persona mode is selected. */
+export function resolveCliSystemLayout(vm, routing = {}) {
+  void vm
+  void routing
+  return 'native'
+}
+
+/** Explicit hop mode when the VM overrides global protocol. Null = inherit. */
+export function slotPersonaModeOverride(vm) {
+  return personaModeFromPreset(normalizeSlotPersonaPreset(vm?.persona_preset, { inherit: true }))
+}
+
+export function parseInferenceEnginePatch(value) {
+  if (value == null) return { ok: true, value: '' }
+  const raw = String(value).trim().toLowerCase()
+  if (!raw || raw === 'inherit' || raw === 'global' || raw === 'default') {
+    return { ok: true, value: '' }
+  }
+  if (['open', 'open-source', 'messages', 'anthropic-messages'].includes(raw)) {
+    return { ok: true, value: 'open' }
+  }
+  return { ok: false, error: 'inference_engine must be open or empty' }
+}
+
+export function parseSlotPersonaPresetPatch(value) {
+  if (value == null) return { ok: true, value: '' }
+  const raw = String(value).trim().toLowerCase()
+  if (!raw || raw === 'inherit' || raw === 'global' || raw === 'default') {
+    return { ok: true, value: '' }
+  }
+  const preset = normalizeSlotPersonaPreset(raw)
+  if (preset === 'native') return { ok: true, value: preset }
+  return { ok: false, error: 'persona_preset is disabled; native Claude Code owns the prompt' }
+}
+
+export function parseSlotEnginePolicyPatch(body = {}) {
+  const hasEngine = Object.prototype.hasOwnProperty.call(body, 'inference_engine')
+  const hasPersona = Object.prototype.hasOwnProperty.call(body, 'persona_preset')
+  const hasDataplane = Object.prototype.hasOwnProperty.call(body, 'dataplane')
+  if (!hasEngine && !hasPersona && !hasDataplane) {
+    return { ok: false, error: 'inference_engine, persona_preset or dataplane required' }
+  }
+  const patch = {}
+  if (hasEngine) {
+    const parsed = parseInferenceEnginePatch(body.inference_engine)
+    if (!parsed.ok) return parsed
+    patch.inference_engine = parsed.value
+  }
+  if (hasPersona) {
+    const parsed = parseSlotPersonaPresetPatch(body.persona_preset)
+    if (!parsed.ok) return parsed
+    patch.persona_preset = parsed.value
+  }
+  if (hasDataplane) {
+    const parsed = parseKernelDataplanePatch(body.dataplane)
+    if (!parsed.ok) return parsed
+    patch.dataplane = parsed.value
+  }
+  return { ok: true, patch }
+}
+
+export function parseSlotPolicyTargets(body = {}) {
+  if (body.all === true) return { ok: true, all: true, ids: [] }
+  if (!Array.isArray(body.ids)) {
+    return { ok: false, error: 'ids or all required' }
+  }
+  const ids = [...new Set(body.ids.map((id) => String(id || '').trim()).filter(Boolean))]
+  if (!ids.length) return { ok: false, error: 'ids required' }
+  return { ok: true, all: false, ids }
+}
+
+export function validateInferenceRoutingPatch(body = {}) {
+  if (!body || typeof body !== 'object' || body.inference == null) return []
+  if (typeof body.inference !== 'object' || Array.isArray(body.inference)) {
+    return ['inference 必须是对象']
+  }
+  const errors = []
+  if (Object.prototype.hasOwnProperty.call(body.inference, 'engine')) {
+    const parsed = parseInferenceEnginePatch(body.inference.engine)
+    if (!parsed.ok) errors.push(parsed.error)
+    else if (!parsed.value) errors.push('inference.engine 必须是 open')
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(body.inference, 'fallback_to_go') &&
+    typeof body.inference.fallback_to_go !== 'boolean'
+  ) {
+    errors.push('inference.fallback_to_go 必须是布尔值')
+  }
+  if (Object.prototype.hasOwnProperty.call(body.inference, 'strict') && typeof body.inference.strict !== 'boolean') {
+    errors.push('inference.strict 必须是布尔值')
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(body.inference, 'eager_start') &&
+    typeof body.inference.eager_start !== 'boolean'
+  ) {
+    errors.push('inference.eager_start 必须是布尔值')
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(body.inference, 'tcp_nodelay') &&
+    typeof body.inference.tcp_nodelay !== 'boolean'
+  ) {
+    errors.push('inference.tcp_nodelay 必须是布尔值')
+  }
+  if (Object.prototype.hasOwnProperty.call(body.inference, 'session_slots')) {
+    const n = Number(body.inference.session_slots)
+    if (!Number.isInteger(n) || n < SESSION_SLOT_MIN || n > SESSION_SLOT_MAX) {
+      errors.push(`inference.session_slots 必须是 ${SESSION_SLOT_MIN}–${SESSION_SLOT_MAX} 的整数`)
+    }
+  }
+  if (Object.hasOwn(body.inference, 'prewarm_enabled') && typeof body.inference.prewarm_enabled !== 'boolean') {
+    errors.push('inference.prewarm_enabled 必须是布尔值')
+  }
+  if (Object.prototype.hasOwnProperty.call(body.inference, 'session_idle_ttl_seconds')) {
+    const n = body.inference.session_idle_ttl_seconds
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < SESSION_IDLE_TTL_MIN || n > SESSION_IDLE_TTL_MAX) {
+      errors.push(`inference.session_idle_ttl_seconds 必须是 ${SESSION_IDLE_TTL_MIN}–${SESSION_IDLE_TTL_MAX} 的整数`)
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(body.inference, 'health_ttl_ms')) {
+    const n = Number(body.inference.health_ttl_ms)
+    if (!Number.isFinite(n) || n < 0) errors.push('inference.health_ttl_ms 必须是 >= 0 的数字')
+  }
+  if (Object.prototype.hasOwnProperty.call(body.inference, 'dataplane')) {
+    const parsed = parseKernelDataplanePatch(body.inference.dataplane)
+    if (!parsed.ok) errors.push(parsed.error)
+    else if (!parsed.value) errors.push('inference.dataplane 必须是 open')
+  }
+  return errors
+}

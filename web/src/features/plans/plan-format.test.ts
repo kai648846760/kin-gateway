@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest'
+import { pct, remainingPctText, usd, usedRatio, windowCellParts, windowNote, windowSummary } from './plan-format'
+import type { MyPlanWindow, PlanWindowStatus } from '@/types/plans'
+
+describe('plan-format', () => {
+  it('formats currency and percent', () => {
+    expect(usd(25)).toBe('US$25.00')
+    expect(usd(0.0001)).toBe('US$0.0001')
+    expect(pct(0.42)).toBe('42%')
+    expect(pct(null)).toBe('--')
+  })
+
+  it('tenant windows are percentages only', () => {
+    const ok: MyPlanWindow = { mode: 'auto', state: 'ok', used_ratio: 0.23, remaining: 0.77, reset_at: null }
+    expect(usedRatio(ok)).toBeCloseTo(0.23)
+    expect(remainingPctText(ok)).toBe('剩 77%')
+    // 全新窗口:已用 0%、剩余 100%
+    const fresh: MyPlanWindow = { mode: 'auto', state: 'fresh', used_ratio: 0, remaining: null, reset_at: null }
+    expect(remainingPctText(fresh)).toBe('剩 100%')
+    // 校准中 / 未配置 / 不可用 都不给数字
+    expect(remainingPctText({ ...ok, state: 'pending', used_ratio: null, remaining: 0 })).toBe('额度校准中')
+    expect(windowNote({ ...ok, mode: 'off', state: 'unset' })).toBe('未配置')
+    expect(windowNote({ ...ok, state: 'fable_disabled' })).toBe('暂不可用')
+    // 旧响应(无 state / used_ratio)按 remaining 推
+    expect(remainingPctText({ mode: 'fixed', used_ratio: null, remaining: 0.4, reset_at: null })).toBe('剩 40%')
+  })
+
+  it('summarizes fixed and auto windows for admins', () => {
+    const fixed = { mode: 'fixed', state: 'ok', used: 3, limit: 25, remaining: 0.88, reset_at: null, label: '' } satisfies PlanWindowStatus
+    expect(windowSummary(fixed)).toBe('固定 US$25.00')
+    const auto = {
+      mode: 'auto',
+      state: 'ok',
+      used: 3.2,
+      limit: 90.91,
+      remaining: 0.96,
+      sampled: true,
+      utilization: 0.44,
+      reset_at: null,
+      label: 'owner@example.com',
+      calibration: { basis_util: 0.1, basis_usd: 10, updated_at: '2026-11-27T00:00:00Z' },
+    } satisfies PlanWindowStatus
+    expect(windowSummary(auto)).toBe(
+      '对齐 owner@example.com · 推算总额 US$90.91(依据:账号用量 +10% 期间网关花费 US$10.00) · 账号已用 44%',
+    )
+    const pending = { mode: 'auto', state: 'pending', used: 0, limit: 0, remaining: 0, utilization: 0.38, reset_at: null, label: 'owner@example.com' } satisfies PlanWindowStatus
+    expect(windowSummary(pending)).toBe('对齐 owner@example.com · 总额校准中,暂按无额度 · 账号已用 38%')
+    const fresh = { ...pending, state: 'fresh', limit: null, remaining: null, utilization: 0 } satisfies PlanWindowStatus
+    expect(windowSummary(fresh)).toBe('对齐 owner@example.com · 账号窗口未开始使用,按满额放行')
+    expect(windowSummary({ ...auto, state: 'missing' })).toBe('对齐账号已失效(按无额度)')
+  })
+
+  it('splits admin cells into total / account line / basis', () => {
+    const auto = {
+      mode: 'auto',
+      state: 'ok',
+      used: 0,
+      limit: 6.83,
+      remaining: 1,
+      utilization: 0.38,
+      reset_at: null,
+      label: 'owner@example.com',
+      calibration: { basis_util: 0.38, basis_usd: 2.66, updated_at: '' },
+    } satisfies PlanWindowStatus
+    expect(windowCellParts(auto)).toEqual({
+      main: 'US$6.83',
+      sub: '对齐 owner@example.com · 账号已用 38%',
+      hint: '依据:账号 +38% 期间网关花 US$2.66',
+    })
+    const prov = { ...auto, limit: 2.38, calibration: { quality: 'provisional' as const, basis_util: 0.02, basis_usd: 0.07, updated_at: '' } }
+    expect(windowCellParts(prov).main).toBe('US$2.38(初步)')
+    expect(windowCellParts(prov).hint).toBe('初步推算:账号 +2% 期间网关花 US$0.07,用量再涨会更准')
+    expect(windowCellParts({ ...auto, state: 'pending' }).main).toBe('校准中')
+    expect(windowCellParts({ ...auto, state: 'fresh' }).main).toBe('满额放行')
+    expect(windowCellParts({ ...auto, mode: 'off', state: 'unset' })).toEqual({ main: '未配置', muted: true })
+    expect(windowCellParts({ mode: 'fixed', state: 'ok', used: 0, limit: 25, remaining: 1, reset_at: null, label: '' }).main).toBe('US$25.00')
+  })
+})

@@ -1,0 +1,1029 @@
+/**
+ * OAuth credential normalization + metadata persistence.
+ *
+ * The slot worker owns refresh and writes slot credentials.json.
+ * Slot kernel/CLI read AT; vm.json / SQLite / panel keep metadata only.
+ *
+ * persistOauthToVm writes presence flags + expiry/identity, then strips
+ * access_token / refresh_token / session_key from the VM record.
+ */
+
+import fs from 'node:fs'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { atomicWriteJson } from '../vm/vm-file.mjs'
+import { applyClearUnschedulable, applyUnschedulable, migrateScheduleRecord } from '../pool/schedule-state.mjs'
+import {
+  credentialModeFromOauth,
+  isApiKeyMode,
+  isAnySetupTokenMode,
+  isOfficialSetupTokenMode,
+  isSetupTokenMode,
+} from './credential-mode.mjs'
+import { resolveAuthScheme } from './auth-scheme.mjs'
+import { PLAN_DETAIL_FIELDS, flattenOauthIdentity } from './oauth-identity.mjs'
+
+export const REFRESH_SKEW_MS = 5 * 60 * 1000
+
+/**
+ * Scheduled refresh lead. The official CLI inside the slot refreshes on its own
+ * once a grant is within 5 minutes of expiry (same as REFRESH_SKEW_MS) and takes
+ * a different lock than the host. Refreshing 15 minutes ahead (monitor ticks
+ * every 5) means the CLI never sees an expiring grant, so only one party ever
+ * spends a refresh token.
+ */
+export const PROACTIVE_REFRESH_SKEW_MS = 15 * 60 * 1000
+
+export const SENSITIVE_CREDENTIAL_KEYS = [
+  'access_token',
+  'refresh_token',
+  'session_key',
+  'accessToken',
+  'refreshToken',
+  'sessionKey',
+  'id_token',
+  'idToken',
+  'api_key',
+  'apiKey',
+]
+
+export function expiresAtToMs(expiresAt) {
+  const n = Number(expiresAt) || 0
+  if (!n) return 0
+  return n < 10_000_000_000 ? n * 1000 : n
+}
+
+export function needsRefresh(expiresAt, now = Date.now(), skewMs = REFRESH_SKEW_MS) {
+  const ms = expiresAtToMs(expiresAt)
+  if (!ms) return true
+  return ms - now <= skewMs
+}
+
+export function isFullyExpired(expiresAt, now = Date.now()) {
+  const ms = expiresAtToMs(expiresAt)
+  if (!ms) return true
+  return ms <= now
+}
+
+export function normalizeOauth(cred = {}) {
+  const access = cred.access_token || cred.accessToken || ''
+  const refresh = cred.refresh_token || cred.refreshToken || ''
+  let exp = cred.expires_at || cred.expiresAt || 0
+  if (exp && exp > 10_000_000_000) exp = Math.floor(exp / 1000)
+  if (!exp && cred.expires_in) exp = Math.floor(Date.now() / 1000) + Number(cred.expires_in)
+  const scopes = Array.isArray(cred.scopes) ? cred.scopes.filter(Boolean) : []
+  const identity = flattenOauthIdentity(cred)
+  return {
+    access_token: access,
+    refresh_token: refresh,
+    expires_at: exp || null,
+    email: identity.email,
+    account_uuid: identity.account_uuid,
+    org_uuid: identity.org_uuid,
+    account_tier: identity.account_tier,
+    account_tier_source: identity.account_tier_source,
+    scope: cred.scope || (scopes.length ? scopes.join(' ') : null),
+    source: cred.source || null,
+    session_key: cred.session_key || cred.sessionKey || null,
+    _token_version: cred._token_version || cred.token_version || cred.kinGeneration || cred.kin_generation || null,
+  }
+}
+
+export function hasAccessPresence(claude = {}) {
+  return !!(
+    claude.has_access ||
+    claude.has_api_key ||
+    claude.access_token ||
+    claude.accessToken ||
+    claude.api_key ||
+    claude.apiKey
+  )
+}
+
+export function hasRefreshPresence(claude = {}) {
+  return !!(claude.has_refresh || claude.refresh_token || claude.refreshToken)
+}
+
+export function hasCredentialPresence(claude = {}) {
+  return hasAccessPresence(claude) || hasRefreshPresence(claude)
+}
+
+export function stripCredentialSecrets(claude = {}) {
+  const out = { ...claude }
+  for (const key of SENSITIVE_CREDENTIAL_KEYS) delete out[key]
+  return out
+}
+
+/** Metadata-only apply. Never copies live tokens onto cfg. */
+export function applyOauthToCfg(cfg, cred) {
+  if (!cfg?.vm) return cfg
+  const n = normalizeOauth(cred)
+  if (n.expires_at) cfg.vm.expires_at = n.expires_at
+  if (n.email) cfg.vm.email = n.email
+  if (n.account_uuid) cfg.vm.account_uuid = n.account_uuid
+  if (n.org_uuid) cfg.vm.org_uuid = n.org_uuid
+  if (n.account_tier) cfg.vm.account_tier = n.account_tier
+  if (n.account_tier_source) cfg.vm.account_tier_source = n.account_tier_source
+  cfg.vm.has_access = !!(n.access_token || cred.has_access || cfg.vm.has_access)
+  cfg.vm.has_refresh = !!(n.refresh_token || cred.has_refresh || cfg.vm.has_refresh)
+  cfg.vm.refresh_error = null
+  delete cfg.vm.access_token
+  delete cfg.vm.refresh_token
+  delete cfg.vm.session_key
+  return cfg
+}
+
+/** The Go worker's only credential file. Official CLI name is `.credentials.json`. */
+export function slotWorkerCredentialPath(homeDir) {
+  if (!homeDir) return null
+  return path.join(homeDir, '.claude', 'credentials.json')
+}
+
+const SLOT_CREDENTIAL_EMAIL_KEYS = ['email', 'emailAddress', 'email_address']
+
+function deleteSlotCredentialEmailKeys(target) {
+  if (!target || typeof target !== 'object' || Array.isArray(target)) return false
+  let removed = false
+  for (const key of SLOT_CREDENTIAL_EMAIL_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(target, key)) {
+      delete target[key]
+      removed = true
+    }
+  }
+  return removed
+}
+
+/** Strip email attributes from an Anthropic slot credentials.json document so the VM never sees them. */
+export function stripSlotCredentialEmail(doc) {
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return { changed: false, doc }
+  let changed = deleteSlotCredentialEmailKeys(doc)
+  if (deleteSlotCredentialEmailKeys(doc.claudeAiOauth)) changed = true
+  if (deleteSlotCredentialEmailKeys(doc.anthropicApiKey)) changed = true
+  return { changed, doc }
+}
+
+/** Strip email attributes from raw credentials.json bytes; clean or non-JSON input returns the original buffer. */
+export function stripSlotCredentialEmailBytes(raw) {
+  const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw ?? ''), 'utf8')
+  let parsed
+  try {
+    parsed = JSON.parse(buf.toString('utf8'))
+  } catch {
+    return { changed: false, data: buf }
+  }
+  const { changed, doc } = stripSlotCredentialEmail(parsed)
+  if (!changed) return { changed: false, data: buf }
+  return { changed: true, data: Buffer.from(`${JSON.stringify(doc, null, 2)}\n`, 'utf8') }
+}
+
+/** Remove legacy email fields from an existing slot credentials.json in place without rewriting clean files. */
+export function stripWorkerCredentialEmail(homeDir, { uid, gid } = {}) {
+  const file = slotWorkerCredentialPath(homeDir)
+  if (!file) return { changed: false }
+  let raw
+  let prevMode = 0o600
+  try {
+    const st = fs.lstatSync(file)
+    if (!st.isFile()) return { changed: false }
+    prevMode = st.mode & 0o777
+    raw = fs.readFileSync(file)
+  } catch {
+    return { changed: false }
+  }
+  const cleaned = stripSlotCredentialEmailBytes(raw)
+  if (!cleaned.changed) return { changed: false }
+  try {
+    fs.chmodSync(file, 0o600)
+  } catch {}
+  atomicWriteJson(file, cleaned.data.toString('utf8'), { mode: 0o600 })
+  if (uid != null && gid != null) {
+    try {
+      fs.chownSync(file, uid, gid)
+    } catch {}
+  } else {
+    chownSlotCredentialFile(homeDir, file)
+  }
+  try {
+    fs.chmodSync(file, prevMode || 0o444)
+  } catch {}
+  return { changed: true, path: file }
+}
+
+function regularOauthGrant(file) {
+  let st
+  try {
+    st = fs.lstatSync(file)
+  } catch {
+    return null
+  }
+  if (!st.isFile()) return null
+  try {
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'))
+    const oauth = doc?.claudeAiOauth && typeof doc.claudeAiOauth === 'object' ? doc.claudeAiOauth : doc
+    if (!oauth || typeof oauth !== 'object') return null
+    return {
+      refresh: String(oauth.refreshToken || oauth.refresh_token || '').trim(),
+      expires: Number(oauth.expiresAt || oauth.expires_at || 0) || 0,
+      account: String(oauth.accountUuid || oauth.account_uuid || '').trim(),
+      mtimeMs: Number(st.mtimeMs) || 0,
+    }
+  } catch {
+    return null
+  }
+}
+
+/** A different refresh token in the official file wins only when it is the later grant. */
+function officialGrantWins(official, worker) {
+  if (!official?.refresh) return false
+  if (!worker?.refresh) return true
+  if (official.refresh === worker.refresh) return false
+  // Another account's grant is a leftover login, never a rotation of this slot's grant.
+  if (official.account && worker.account && official.account !== worker.account) return false
+  if (official.expires !== worker.expires) {
+    if (!worker.expires) return true
+    if (!official.expires) return false
+    return official.expires > worker.expires
+  }
+  return official.mtimeMs > worker.mtimeMs
+}
+
+/**
+ * Official CLI reads ~/.claude/.credentials.json. One store: symlink
+ * that name onto host-owned credentials.json so the two names cannot
+ * hold two refresh tokens. A regular `.credentials.json` with a later
+ * grant is copied onto the worker file first. Deleting it and refreshing
+ * the older RT is what revokes the new grant.
+ */
+/**
+ * `adoptOfficial: 'rotation'` adopts only over an existing worker grant: it keeps a
+ * refresh the CLI made while the alias was a regular file, but a loose native
+ * login never seeds an empty slot.
+ */
+export function ensureOfficialCredentialLink(homeDir, { uid, gid, create = false, adoptOfficial = true } = {}) {
+  const claudeDir = path.join(homeDir || '', '.claude')
+  const workerFile = path.join(claudeDir, 'credentials.json')
+  const officialFile = path.join(claudeDir, '.credentials.json')
+  if (!homeDir) return { wrote: false, error: 'home missing' }
+  const workerGrant = regularOauthGrant(workerFile)
+  const adopt =
+    !!adoptOfficial &&
+    (adoptOfficial !== 'rotation' || !!workerGrant?.refresh) &&
+    officialGrantWins(regularOauthGrant(officialFile), workerGrant)
+  if (!fs.existsSync(workerFile)) {
+    if (!adopt && !create) return { wrote: false, error: 'worker credentials.json missing' }
+    fs.mkdirSync(claudeDir, { recursive: true, mode: 0o700 })
+    if (adopt) {
+      const adopted = stripSlotCredentialEmailBytes(fs.readFileSync(officialFile))
+      fs.writeFileSync(workerFile, adopted.data, { mode: 0o600 })
+    } else fs.writeFileSync(workerFile, '{}\n', { mode: 0o600 })
+    fs.chmodSync(workerFile, 0o600)
+    if (uid != null && gid != null) {
+      try {
+        fs.chownSync(workerFile, uid, gid)
+      } catch {}
+    }
+  } else if (adopt) {
+    const adopted = stripSlotCredentialEmailBytes(fs.readFileSync(officialFile))
+    try {
+      fs.chmodSync(workerFile, 0o600)
+    } catch {}
+    fs.writeFileSync(workerFile, adopted.data, { mode: 0o600 })
+    fs.chmodSync(workerFile, 0o600)
+    if (uid != null && gid != null) {
+      try {
+        fs.chownSync(workerFile, uid, gid)
+      } catch {}
+    }
+  } else {
+    stripWorkerCredentialEmail(homeDir, { uid, gid })
+  }
+  fs.mkdirSync(claudeDir, { recursive: true })
+  try {
+    const st = fs.lstatSync(officialFile)
+    if (st.isSymbolicLink()) {
+      // An absolute host path can resolve here but dangle inside a container or KVM guest.
+      if (fs.readlinkSync(officialFile) === 'credentials.json') {
+        return { wrote: true, path: officialFile, linked: true, adopted: adopt }
+      }
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') return { wrote: false, error: String(error.message || error).slice(0, 200) }
+  }
+  const tempLink = `${officialFile}.${randomUUID()}.tmp`
+  try {
+    fs.symlinkSync('credentials.json', tempLink)
+    if (uid != null && gid != null) {
+      try {
+        fs.lchownSync(tempLink, uid, gid)
+      } catch {}
+    }
+    fs.renameSync(tempLink, officialFile)
+  } catch (e) {
+    try {
+      fs.unlinkSync(tempLink)
+    } catch {}
+    return { wrote: false, error: String(e.message || e).slice(0, 200) }
+  }
+  return { wrote: true, path: officialFile, linked: true, adopted: adopt }
+}
+
+/** Read the slot worker credentials.json without logging secrets. */
+export function readWorkerCredentialFile(homeDir) {
+  const file = slotWorkerCredentialPath(homeDir)
+  if (!file) return null
+  try {
+    if (!fs.existsSync(file)) return null
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'))
+    const api = doc?.anthropicApiKey && typeof doc.anthropicApiKey === 'object' ? doc.anthropicApiKey : null
+    const apiKey = api?.apiKey || api?.api_key || ''
+    let profileAccount = {}
+    for (const profilePath of [path.join(homeDir, '.claude', '.claude.json'), path.join(homeDir, '.claude.json')]) {
+      try {
+        const profile = JSON.parse(fs.readFileSync(profilePath, 'utf8'))
+        if (profile?.oauthAccount && typeof profile.oauthAccount === 'object' && !Array.isArray(profile.oauthAccount)) {
+          profileAccount = { ...profileAccount, ...profile.oauthAccount }
+        }
+      } catch {}
+    }
+    const profileEmail =
+      profileAccount.emailAddress || profileAccount.email || profileAccount.email_address || profileAccount.account_email || null
+    const profileAccountUuid =
+      profileAccount.accountUuid || profileAccount.account_uuid || profileAccount.uuid || null
+    const profileOrgUuid =
+      profileAccount.organizationUuid ||
+      profileAccount.orgUuid ||
+      profileAccount.org_uuid ||
+      profileAccount.organization_uuid ||
+      null
+    const profileIdentity = flattenOauthIdentity({ oauthAccount: profileAccount })
+    const apiIdentity = flattenOauthIdentity({ ...(api || {}), oauthAccount: profileAccount })
+    const profileTier =
+      profileIdentity.account_tier ||
+      profileAccount.accountTier ||
+      profileAccount.account_tier ||
+      profileAccount.subscriptionType ||
+      profileAccount.subscription_type ||
+      profileAccount.rateLimitTier ||
+      profileAccount.rate_limit_tier ||
+      null
+    const profileTierSource = profileAccount.accountTierSource || profileAccount.account_tier_source || null
+    if (apiKey || isApiKeyMode(doc?.type)) {
+      return {
+        type: 'apikey',
+        mode: 'apikey',
+        access_token: apiKey,
+        api_key: apiKey,
+        refresh_token: '',
+        expires_at: null,
+        email: apiIdentity.email || api?.email || profileEmail,
+        account_uuid: apiIdentity.account_uuid || api?.accountUuid || api?.account_uuid || profileAccountUuid,
+        org_uuid: apiIdentity.org_uuid || api?.orgUuid || api?.org_uuid || profileOrgUuid,
+        account_tier: apiIdentity.account_tier || profileIdentity.account_tier || profileTier,
+        account_tier_source: apiIdentity.account_tier_source || profileTierSource,
+        scope: null,
+        source: 'go-slot-worker',
+        auth_scheme: resolveAuthScheme({
+          mode: 'apikey',
+          auth_scheme: doc.authScheme || doc.auth_scheme || api?.authScheme || api?.auth_scheme,
+        }),
+        _token_version: doc.kinGeneration || doc.kin_generation || null,
+      }
+    }
+    const oauth = doc?.claudeAiOauth && typeof doc.claudeAiOauth === 'object' ? doc.claudeAiOauth : doc
+    if (!oauth || typeof oauth !== 'object') return null
+    // The official profile is the most complete source, but older imports may
+    // keep account metadata directly in claudeAiOauth.  Flatten both shapes so
+    // values such as `subscriptionType: claude_max_5x` are normalized before
+    // they reach the panel and quota snapshot.
+    const oauthIdentity = flattenOauthIdentity({ ...oauth, oauthAccount: profileAccount })
+    const scope = Array.isArray(oauth.scopes) ? oauth.scopes.join(' ') : oauth.scope || null
+    const mode = credentialModeFromOauth({
+      type: doc.type || oauth.type,
+      mode: doc.mode || oauth.mode,
+      scope,
+      scopes: oauth.scopes,
+      access_token: oauth.accessToken || oauth.access_token,
+      refresh_token: oauth.refreshToken || oauth.refresh_token,
+      source: oauth.source,
+      flavor: oauth.flavor,
+    })
+
+    return {
+      type: mode,
+      mode,
+      access_token: oauth.accessToken || oauth.access_token || '',
+      refresh_token: oauth.refreshToken || oauth.refresh_token || '',
+      expires_at: oauth.expiresAt || oauth.expires_at || null,
+      email: oauthIdentity.email || oauth.email || oauth.emailAddress || oauth.email_address || profileEmail,
+      account_uuid: oauthIdentity.account_uuid || oauth.accountUuid || oauth.account_uuid || profileAccountUuid,
+      org_uuid: oauthIdentity.org_uuid || oauth.orgUuid || oauth.org_uuid || profileOrgUuid,
+      account_tier: oauthIdentity.account_tier || profileIdentity.account_tier || profileTier,
+      account_tier_source:
+        oauthIdentity.account_tier_source || oauth.accountTierSource || oauth.account_tier_source || profileTierSource,
+      scope,
+      source: 'go-slot-worker',
+      auth_scheme: resolveAuthScheme({
+        mode,
+        auth_scheme: doc.authScheme || doc.auth_scheme || oauth.authScheme || oauth.auth_scheme,
+      }),
+      _token_version: oauth.kinGeneration || oauth.kin_generation || null,
+    }
+  } catch {
+    return null
+  }
+}
+const SLOT_CLAUDE_FILES = ['credentials.json', 'credentials.json.lock', '.credentials.json']
+
+function slotIndexFromText(value) {
+  const s = String(value || '')
+  const m = s.match(/^vm-(\d+)$/i) || s.match(/^0*(\d+)$/)
+  return m ? Number(m[1]) : null
+}
+
+/** Container --user. Non-numeric ids share index 1, matching socksUidFor. */
+export function slotRuntimeOwner(vm) {
+  const n = slotIndexFromText(vm?.id) || slotIndexFromText(vm?.name) || 1
+  const base = Number(process.env.KIN_VM_UID_BASE || 10000)
+  const gid = Number(process.env.KIN_VM_GID || 987)
+  return {
+    uid: (Number.isFinite(base) ? base : 10000) + n,
+    gid: Number.isFinite(gid) ? gid : 987,
+  }
+}
+
+/** Root can hand the file to the slot user. Non-root keeps the control-plane group. */
+export function runtimeFileOwner(vm) {
+  const slot = slotRuntimeOwner(vm)
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return slot
+  return { uid: vm?.id ? slot.uid : -1, gid: process.getgid() }
+}
+
+/** Best-effort. Non-root tests cannot chown; the write must still publish. */
+export function chownSlotRuntimeFile(filePath, vm) {
+  if (!filePath || !vm?.id) return false
+  const { uid, gid } = runtimeFileOwner(vm)
+  try {
+    const st = fs.statSync(filePath)
+    if (st.uid === uid && st.gid === gid) return false
+    fs.chownSync(filePath, uid, gid)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Temp + rename drops the previous inode. chown the temp first so the
+ * published file is already readable by the slot. Root uses the slot
+ * uid:gid; non-root keeps the control-plane gid for --group-add.
+ */
+export function replaceSlotOwnedFile(filePath, body, vm) {
+  const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`
+  const { uid, gid } = runtimeFileOwner(vm)
+  try {
+    fs.writeFileSync(tempPath, body, { mode: 0o600 })
+    try {
+      fs.chownSync(tempPath, uid, gid)
+    } catch {}
+    fs.renameSync(tempPath, filePath)
+  } catch (error) {
+    try {
+      fs.rmSync(tempPath, { force: true })
+    } catch {}
+    throw error
+  }
+}
+
+export function slotUidGidFromHomeDir(homeDir) {
+  const id = String(homeDir || '')
+    .replace(/\\/g, '/')
+    .match(/\/([^/]+)\/cli-home\/?$/i)?.[1]
+  if (!id) return null
+  return slotRuntimeOwner({ id })
+}
+
+export function ensureSlotClaudeOwnership(homeDir, uid = null, gid = null) {
+  if (!homeDir) return
+  let u = uid
+  let g = gid
+  if (u == null || g == null) {
+    const parsed = slotUidGidFromHomeDir(homeDir)
+    if (!parsed) return
+    u = parsed.uid
+    g = parsed.gid
+  }
+  const user = Number(u)
+  const group = Number(g)
+  if (!Number.isFinite(user) || !Number.isFinite(group)) return
+  const claudeDir = path.join(homeDir, '.claude')
+  fs.mkdirSync(claudeDir, { recursive: true, mode: 0o700 })
+  for (const p of [homeDir, claudeDir, ...SLOT_CLAUDE_FILES.map((name) => path.join(claudeDir, name))]) {
+    try {
+      if (fs.existsSync(p)) fs.chownSync(p, user, group)
+    } catch {}
+  }
+}
+
+/**
+ * Keep the official CLI's account metadata in its isolated profile file.
+ * Claude Code reads `oauthAccount` from this file for `/usage` and account
+ * identity; a credentials.json-only import leaves the CLI signed in but makes
+ * its usage report empty and the panel show a partial account. This contains
+ * identity metadata only — never access or refresh tokens.
+ */
+function syncOfficialClaudeAccount(homeDir, identity = {}) {
+  const email = String(identity.email || identity.email_address || identity.emailAddress || '').trim()
+  const accountUuid = String(identity.account_uuid || identity.accountUuid || '').trim()
+  const orgUuid = String(identity.org_uuid || identity.orgUuid || '').trim()
+  const accountTier = String(identity.account_tier || identity.accountTier || '').trim().toLowerCase()
+  const accountTierSource = String(identity.account_tier_source || identity.accountTierSource || '').trim()
+  if (!email && !accountUuid && !orgUuid && !accountTier) return
+  const profilePaths = [path.join(homeDir, '.claude', '.claude.json'), path.join(homeDir, '.claude.json')]
+  for (const profilePath of profilePaths) {
+    let profile = {}
+    try {
+      const parsed = JSON.parse(fs.readFileSync(profilePath, 'utf8'))
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) profile = parsed
+    } catch {}
+    const previous = profile.oauthAccount && typeof profile.oauthAccount === 'object' ? profile.oauthAccount : {}
+    const account = { ...previous }
+    if (email) account.emailAddress = email
+    if (accountUuid) account.accountUuid = accountUuid
+    if (orgUuid) account.organizationUuid = orgUuid
+    if (accountTier) account.accountTier = accountTier
+    if (accountTierSource) account.accountTierSource = accountTierSource
+    atomicWriteJson(profilePath, { ...profile, oauthAccount: account }, { mode: 0o600 })
+    try {
+      chownSlotCredentialFile(homeDir, profilePath)
+    } catch {}
+  }
+}
+function chownSlotCredentialFile(homeDir, file) {
+  ensureSlotClaudeOwnership(homeDir)
+  if (!file) return
+  const parsed = slotUidGidFromHomeDir(homeDir)
+  if (!parsed) return
+  try {
+    fs.chownSync(file, parsed.uid, parsed.gid)
+  } catch {}
+}
+
+function sealSlotCredentialFile(file) {
+  if (!file) return
+  // Slot Claude must not rewrite the shared RT; that drops kinGeneration.
+  try {
+    fs.chmodSync(file, 0o444)
+  } catch {}
+}
+
+/** Write slot credentials.json for imports and worker-owned credential updates. */
+
+export function writeWorkerCredentialFile(homeDir, cred) {
+  const file = slotWorkerCredentialPath(homeDir)
+  if (!file) return null
+  const mode = credentialModeFromOauth(cred)
+  const authScheme = resolveAuthScheme({ mode, auth_scheme: cred.auth_scheme || cred.authScheme })
+  if (mode === 'apikey') {
+    const apiKey = String(cred.api_key || cred.apiKey || cred.access_token || cred.accessToken || '').trim()
+    if (!apiKey) return null
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    ensureSlotClaudeOwnership(homeDir)
+    try {
+      if (fs.existsSync(file)) fs.chmodSync(file, 0o600)
+    } catch {}
+    atomicWriteJson(
+      file,
+      {
+        type: 'apikey',
+        authScheme,
+        anthropicApiKey: {
+          apiKey,
+          baseUrl: cred.base_url || cred.baseUrl || 'https://api.anthropic.com',
+        },
+      },
+      { mode: 0o600 },
+    )
+    chownSlotCredentialFile(homeDir, file)
+    sealSlotCredentialFile(file)
+    ensureOfficialCredentialLink(homeDir, { adoptOfficial: false })
+    return file
+  }
+  const n = normalizeOauth(cred)
+  if (!n.access_token && !n.refresh_token) return null
+  let scopes = Array.isArray(cred.scopes)
+    ? cred.scopes.filter(Boolean)
+    : String(n.scope || cred.scope || '')
+        .split(/\s+/)
+        .filter(Boolean)
+  if (isOfficialSetupTokenMode(mode)) {
+    scopes = ['user:inference']
+  } else if (isSetupTokenMode(mode)) {
+    scopes = scopes.map((s) => (s === 'inference' ? 'user:inference' : s))
+    if (!scopes.includes('user:inference')) scopes = ['user:inference']
+  }
+  const expiresAtMs = expiresAtToMs(n.expires_at) || null
+  const oauth = {
+    accessToken: n.access_token || '',
+  }
+  if (n.refresh_token && !isOfficialSetupTokenMode(mode)) oauth.refreshToken = n.refresh_token
+  if (expiresAtMs) oauth.expiresAt = expiresAtMs
+  // Email stays on the control plane (vm.json / DB); never expose it inside the VM.
+  if (n.account_uuid) oauth.accountUuid = n.account_uuid
+  if (n.org_uuid) oauth.orgUuid = n.org_uuid
+  if (scopes.length) oauth.scopes = scopes
+  if (isAnySetupTokenMode(mode)) oauth.type = mode
+
+  const generation = Number(n._token_version || cred.kinGeneration || cred.kin_generation) || Date.now()
+  oauth.kinGeneration = generation
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  ensureSlotClaudeOwnership(homeDir)
+  try {
+    if (fs.existsSync(file)) fs.chmodSync(file, 0o600)
+  } catch {}
+  atomicWriteJson(file, { type: mode, authScheme, kinGeneration: generation, claudeAiOauth: oauth }, { mode: 0o600 })
+  chownSlotCredentialFile(homeDir, file)
+  sealSlotCredentialFile(file)
+  syncOfficialClaudeAccount(homeDir, n)
+  ensureOfficialCredentialLink(homeDir, { adoptOfficial: false })
+  return file
+}
+
+export function persistSlotAuthScheme(projectRoot, vmId, rawScheme) {
+  const vmPath = path.join(projectRoot, 'vms', `${vmId}.json`)
+  if (!vmPath || !fs.existsSync(vmPath)) return null
+  const vm = JSON.parse(fs.readFileSync(vmPath, 'utf8'))
+  vm.id = vm.id || vmId
+  const scheme = resolveAuthScheme({
+    mode: credentialModeFromOauth({ type: vm.claude?.mode, mode: vm.claude?.mode }),
+    auth_scheme: rawScheme,
+  })
+  vm.claude = vm.claude || {}
+  vm.claude.auth_scheme = scheme
+  vm.updated_at = new Date().toISOString()
+  atomicWriteJson(vmPath, vm, { mode: 0o600 })
+  const homeDir = path.join(projectRoot, 'vms', vmId, 'cli-home')
+  const cred = readWorkerCredentialFile(homeDir)
+  if (cred) {
+    try {
+      writeWorkerCredentialFile(homeDir, { ...cred, auth_scheme: scheme })
+    } catch {}
+  }
+  return vm
+}
+
+/** Metadata only — never tokens. Identity/scheduler must use this location. */
+export function readSlotCredentialIdentity(homeDir) {
+  const cred = readWorkerCredentialFile(homeDir)
+  if (!cred) return null
+  return {
+    account_uuid: cred.account_uuid || null,
+    org_uuid: cred.org_uuid || null,
+    email: cred.email || null,
+    account_tier: cred.account_tier || null,
+    account_tier_source: cred.account_tier_source || null,
+    has_access: !!cred.access_token,
+    has_refresh: !!cred.refresh_token,
+    expires_at: cred.expires_at || null,
+    generation: cred._token_version || null,
+    source: 'slot-credentials.json',
+  }
+}
+
+/**
+ * After the Go worker rotates tokens, mirror metadata (not secrets) into vm.json.
+ */
+export function mirrorWorkerCredentialsToVm(vmPath, homeDir, opts = {}) {
+  const cred = readWorkerCredentialFile(homeDir)
+  if (!cred?.access_token && !cred?.refresh_token) return null
+  return persistOauthToVm(vmPath, cred, opts)
+}
+
+/**
+ * An operator credential import clears 不可调度. A background refresh or
+ * worker mirror only lifts a bare no-ticket park: any other verdict
+ * waits for an operator action, so a misread grant death cannot silently
+ * come back.
+ */
+export function restoreScheduleAfterLiveCredential(vm, { operatorImport = false } = {}) {
+  if (!vm || !hasCredentialPresence(vm.claude)) return vm
+  migrateScheduleRecord(vm)
+  if (!vm.unschedulable) return vm
+  applyClearUnschedulable(vm, { by: operatorImport ? 'credential_import' : 'credential_present' })
+  if (vm.unschedulable) return vm
+  const status = String(vm.status || '').toLowerCase()
+  if (status === 'stopped' || status === 'paused' || status === 'disabled') vm.status = 'running'
+  return vm
+}
+
+export function persistOauthToVm(vmPath, cred, { acceptLiveGrant = false, operatorImport = false } = {}) {
+  if (!vmPath || !fs.existsSync(vmPath)) return null
+  const vm = JSON.parse(fs.readFileSync(vmPath, 'utf8'))
+  const prev = vm.claude || {}
+  const prevRevoked = /oauth_revoked|token has been revoked|token_revoked|invalidated oauth token/i.test(
+    String(prev.refresh_error || prev.temp_unschedulable_reason || vm.schedule_disabled_reason || ''),
+  )
+  const prevExp = expiresAtToMs(prev.expires_at)
+  const n = normalizeOauth(cred)
+  const nextExp = expiresAtToMs(n.expires_at)
+  const rotated =
+    !!(nextExp && prevExp && nextExp > prevExp + 2000) ||
+    !!(n._token_version && prev._token_version && Number(n._token_version) > Number(prev._token_version))
+  const mode = credentialModeFromOauth({ ...cred, mode: cred?.mode || cred?.type || prev.mode })
+  vm.claude = stripCredentialSecrets({ ...prev })
+  delete vm.claude.subscription_type
+  // A credential's own rate-limit tier can lag the account; the profile's is current, so keep that one.
+  if (vm.claude.account_tier_source !== 'profile') delete vm.claude.rate_limit_tier
+  if (n.access_token || cred.has_access || cred.has_api_key || cred.api_key) vm.claude.has_access = true
+  if (n.refresh_token || cred.has_refresh) vm.claude.has_refresh = true
+  if (n.expires_at) vm.claude.expires_at = n.expires_at
+  if (n.email) vm.claude.email = n.email
+  if (n.account_uuid) vm.claude.account_uuid = n.account_uuid
+  if (n.org_uuid) vm.claude.org_uuid = n.org_uuid
+  if (n.account_tier) vm.claude.account_tier = n.account_tier
+  if (n.account_tier_source) vm.claude.account_tier_source = n.account_tier_source
+  if (isOfficialSetupTokenMode(mode)) {
+    vm.claude.scope = 'user:inference'
+  } else if (n.scope) {
+    vm.claude.scope = isSetupTokenMode(mode) && n.scope === 'inference' ? 'user:inference' : n.scope
+  } else if (isSetupTokenMode(mode)) {
+    vm.claude.scope = 'user:inference'
+  }
+  if (n.source) vm.claude.source = n.source
+  vm.claude.mode = mode
+  if (operatorImport) vm.claude.oauth_registration = cred.oauth_registration === 'console' ? 'console' : 'oauth'
+  vm.claude.auth_scheme = resolveAuthScheme({
+    mode,
+    auth_scheme: cred.auth_scheme || cred.authScheme || prev.auth_scheme,
+  })
+  if (mode === 'apikey') {
+    vm.claude.has_api_key = true
+    vm.claude.has_refresh = false
+    delete vm.claude.expires_at
+    delete vm.claude.scope
+  } else if (isOfficialSetupTokenMode(mode) || (isSetupTokenMode(mode) && !n.refresh_token)) {
+    delete vm.claude.has_api_key
+    vm.claude.has_refresh = false
+  } else {
+    delete vm.claude.has_api_key
+  }
+  if (prevRevoked && !rotated && !acceptLiveGrant) {
+    vm.claude.refresh_error = prev.refresh_error || 'oauth_revoked'
+    vm.updated_at = new Date().toISOString()
+    atomicWriteJson(vmPath, vm, { mode: 0o600 })
+    return vm
+  }
+  vm.claude.refresh_error = null
+  vm.claude.refreshed_at = new Date().toISOString()
+  vm.claude._token_version = n._token_version || Date.now()
+  clearClaudeAuthCooldown(vm.claude)
+  restoreScheduleAfterLiveCredential(vm, { operatorImport })
+  vm.updated_at = new Date().toISOString()
+  atomicWriteJson(vmPath, vm, { mode: 0o600 })
+  return vm
+}
+
+/** Persist identity/package metadata observed from the official CLI profile.
+ * This deliberately does not touch expiry, refresh state, scheduling or
+ * `refreshed_at`; a usage/profile read is not a credential rotation.
+ */
+export function persistOauthIdentityToVm(vmPath, identity = {}) {
+  if (!vmPath || !fs.existsSync(vmPath) || !identity || typeof identity !== 'object') return null
+  const vm = JSON.parse(fs.readFileSync(vmPath, 'utf8'))
+  const previous = vm.claude && typeof vm.claude === 'object' ? vm.claude : {}
+  const next = { ...previous }
+  const fields = [
+    ['email', identity.email || identity.email_address || identity.emailAddress],
+    ['account_uuid', identity.account_uuid || identity.accountUuid],
+    ['org_uuid', identity.org_uuid || identity.orgUuid || identity.organization_uuid || identity.organizationUuid],
+    ['account_tier', identity.account_tier || identity.accountTier],
+    ['account_tier_source', identity.account_tier_source || identity.accountTierSource],
+    ...PLAN_DETAIL_FIELDS.map((key) => [key, identity[key]]),
+  ]
+  let changed = false
+  for (const [key, raw] of fields) {
+    const value = String(raw || '').trim()
+    if (!value || next[key] === value) continue
+    next[key] = value
+    changed = true
+  }
+  if (!changed) return vm
+  vm.claude = next
+  vm.updated_at = new Date().toISOString()
+  atomicWriteJson(vmPath, vm, { mode: 0o600 })
+  return vm
+}
+
+function isQuotaParkReason(reason) {
+  return /^quota_\d+[mhd]|account_quota_exhausted|^rate_limited$/i.test(String(reason || ''))
+}
+
+function clearClaudeAuthCooldown(claude = {}) {
+  delete claude.temp_unschedulable_until
+  delete claude.temp_unschedulable_reason
+  delete claude.oauth_401_generation
+  return claude
+}
+
+/** Quota / 429 / account cooldown: same temp_unschedulable_* store as auth park. */
+export function markVmRestriction(vmPath, { until, reason } = {}) {
+  if (!vmPath || !fs.existsSync(vmPath)) return null
+  const vm = JSON.parse(fs.readFileSync(vmPath, 'utf8'))
+  vm.claude = { ...(vm.claude || {}) }
+  const untilMs = Number(until) || 0
+  if (untilMs > Date.now()) {
+    vm.claude.temp_unschedulable_until = untilMs
+    vm.temp_unschedulable_until = untilMs
+  }
+  const why = reason || 'restricted'
+  vm.claude.temp_unschedulable_reason = why
+  vm.temp_unschedulable_reason = why
+  vm.updated_at = new Date().toISOString()
+  atomicWriteJson(vmPath, vm)
+  return vm
+}
+
+/** Drop quota/429 restriction only. Auth parks stay. */
+export function clearVmQuotaRestriction(vmPath) {
+  if (!vmPath || !fs.existsSync(vmPath)) return null
+  const vm = JSON.parse(fs.readFileSync(vmPath, 'utf8'))
+  const reason = vm.claude?.temp_unschedulable_reason || vm.temp_unschedulable_reason
+  if (!isQuotaParkReason(reason)) return vm
+  vm.claude = { ...(vm.claude || {}) }
+  delete vm.claude.temp_unschedulable_until
+  delete vm.claude.temp_unschedulable_reason
+  delete vm.temp_unschedulable_until
+  delete vm.temp_unschedulable_reason
+  vm.updated_at = new Date().toISOString()
+  atomicWriteJson(vmPath, vm)
+  return vm
+}
+
+function isRecoverableCooldownReason(reason) {
+  const text = String(reason || '')
+  if (!text) return true
+  if (
+    /oauth_revoked|oauth_invalid_grant|invalid_grant|token has been revoked|token_revoked|invalidated oauth token|credential_refresh_failed/i.test(
+      text,
+    )
+  ) {
+    return false
+  }
+  return true
+}
+
+/** Operator recovery: drop quota, RPM, and provider cooldown. Dead grants stay parked. */
+export function clearRecoverableVmCooldown(vmPath) {
+  if (!vmPath || !fs.existsSync(vmPath)) return null
+  const vm = JSON.parse(fs.readFileSync(vmPath, 'utf8'))
+  const reason = vm.claude?.temp_unschedulable_reason || vm.temp_unschedulable_reason
+  if (!isRecoverableCooldownReason(reason)) return vm
+  vm.claude = { ...(vm.claude || {}) }
+  delete vm.claude.temp_unschedulable_until
+  delete vm.claude.temp_unschedulable_reason
+  delete vm.temp_unschedulable_until
+  delete vm.temp_unschedulable_reason
+  if (vm.codex?.extra?.codex_limited_until) {
+    vm.codex = { ...vm.codex, extra: { ...vm.codex.extra } }
+    delete vm.codex.extra.codex_limited_until
+  }
+  vm.updated_at = new Date().toISOString()
+  atomicWriteJson(vmPath, vm)
+  return vm
+}
+
+/** First messages 401: park the slot without burning the grant. */
+export function markVmAuthCooldown(
+  vmPath,
+  { until, reason = 'authentication_failed_after_refresh', generation = null } = {},
+) {
+  if (!vmPath || !fs.existsSync(vmPath)) return null
+  const vm = JSON.parse(fs.readFileSync(vmPath, 'utf8'))
+  vm.claude = stripCredentialSecrets({ ...(vm.claude || {}) })
+  const untilMs = Number(until) || 0
+  if (untilMs > Date.now()) vm.claude.temp_unschedulable_until = untilMs
+  vm.claude.temp_unschedulable_reason = reason || 'authentication_failed_after_refresh'
+  if (generation != null && generation !== '') vm.claude.oauth_401_generation = generation
+  vm.updated_at = new Date().toISOString()
+  atomicWriteJson(vmPath, vm, { mode: 0o600 })
+  return vm
+}
+
+/** Panel saw a still-fresh worker ticket: drop leftover 401 park only. Never un-revoke. */
+export function healLeftoverAuthState(vmPath) {
+  if (!vmPath || !fs.existsSync(vmPath)) return null
+  const vm = JSON.parse(fs.readFileSync(vmPath, 'utf8'))
+  if (!vm.claude) return vm
+  const reason = String(
+    vm.schedule_disabled_reason || vm.claude.refresh_error || vm.claude.temp_unschedulable_reason || '',
+  )
+  if (isQuotaParkReason(vm.claude.temp_unschedulable_reason || vm.temp_unschedulable_reason)) return vm
+  if (/oauth_revoked|oauth_invalid_grant|token has been revoked|token_revoked|invalidated oauth token/i.test(reason)) return vm
+  const had =
+    vm.claude.temp_unschedulable_until || vm.claude.temp_unschedulable_reason || vm.claude.oauth_401_generation
+  if (!had) return vm
+  vm.claude = stripCredentialSecrets({ ...vm.claude })
+  clearClaudeAuthCooldown(vm.claude)
+  vm.updated_at = new Date().toISOString()
+  atomicWriteJson(vmPath, vm, { mode: 0o600 })
+  return vm
+}
+
+/** Ensure / import / later success: drop the 401 park so the next 401 is first-hit again. */
+export function clearVmAuthCooldown(vmPath) {
+  if (!vmPath || !fs.existsSync(vmPath)) return null
+  const vm = JSON.parse(fs.readFileSync(vmPath, 'utf8'))
+  if (!vm.claude) return vm
+  if (isQuotaParkReason(vm.claude.temp_unschedulable_reason || vm.temp_unschedulable_reason)) return vm
+  const had =
+    vm.claude.temp_unschedulable_until || vm.claude.temp_unschedulable_reason || vm.claude.oauth_401_generation
+  if (!had) return vm
+  vm.claude = stripCredentialSecrets({ ...vm.claude })
+  clearClaudeAuthCooldown(vm.claude)
+  vm.updated_at = new Date().toISOString()
+  atomicWriteJson(vmPath, vm, { mode: 0o600 })
+  return vm
+}
+
+// The control plane lost track of the worker: the refresh may or may not have run.
+const WORKER_TRANSPORT_CODES =
+  /^(worker_output_invalid|worker_exec_failed|worker_timeout|worker_output_limit|credential_pull_failed)$/i
+
+/** Lost answers are retryable only when the worker's attempt journal guards the refresh token. */
+const unguardedTransportFailure = (result) =>
+  result?.attempt_guard === false &&
+  WORKER_TRANSPORT_CODES.test(String(result?.error?.code || result?.error_code || ''))
+
+export function classifyCredentialRefresh(result) {
+  if (result?.ok) return result.refreshed ? 'refreshed' : 'already_fresh'
+  const code = String(result?.error?.code || result?.error_code || '')
+  // The worker sent this token once without a usable answer; only re-authorization resolves it.
+  if (code === 'refresh_outcome_unknown') return 'failed'
+  if (unguardedTransportFailure(result)) return 'failed'
+  const message = String(result?.error?.message || result?.message || result?.error || '')
+  const status = Number(result?.status) || 0
+  const blob = `${code} ${message}`.toLowerCase()
+  if (
+    /invalid_grant|invalid_refresh_token|refresh_token_missing|refresh token not found|token has been revoked|token_revoked|invalidated oauth token|oauth_revoked|oauth_no_refresh/.test(
+      blob,
+    )
+  ) {
+    return 'fatal'
+  }
+  if (
+    status === 429 ||
+    status >= 500 ||
+    WORKER_TRANSPORT_CODES.test(code) ||
+    /timeout|transport|network|temporar|worker_unavailable|worker_timeout|worker_socket/.test(blob)
+  ) {
+    return 'retryable'
+  }
+  return 'failed'
+}
+
+export function refreshErrorCodeOf(result) {
+  // A worker without the attempt journal cannot be retried safely after a lost answer.
+  if (unguardedTransportFailure(result)) return 'worker_upgrade_required'
+  const code = String(result?.error?.code || result?.error_code || '').trim()
+  const message = String(result?.error?.message || result?.message || '')
+  const blob = `${code} ${message}`
+  if (/invalid_grant/i.test(blob)) return 'invalid_grant'
+  if (/invalid_refresh_token/i.test(blob)) return 'invalid_refresh_token'
+  if (/refresh_token_missing|refresh token not found/i.test(blob)) return 'refresh_token_missing'
+  // Normalize OpenAI's revocation wording ("token_revoked" / "invalidated oauth token")
+  // onto the shared oauth_revoked code so every downstream reader keeps working.
+  if (/token has been revoked|token_revoked|invalidated oauth token|oauth_revoked/i.test(blob)) return 'oauth_revoked'
+  return code || 'credential_refresh_failed'
+}
+
+/**
+ * A slot was parked as `worker_upgrade_required` because its node's worker could not guard refresh retries.
+ * Once that worker is replaced, drop exactly that code so the normal guarded refresh can run again.
+ */
+export function clearUpgradeRequired(vmPath) {
+  if (!vmPath || !fs.existsSync(vmPath)) return false
+  const vm = JSON.parse(fs.readFileSync(vmPath, 'utf8'))
+  if (vm?.claude?.refresh_error !== 'worker_upgrade_required') return false
+  vm.claude = stripCredentialSecrets({ ...vm.claude })
+  vm.claude.refresh_error = null
+  vm.updated_at = new Date().toISOString()
+  atomicWriteJson(vmPath, vm, { mode: 0o600 })
+  return true
+}
+
+/** Persist a fatal/failed refresh onto vm.json. Dead tickets leave the pool even if 调度 was manually on. */
+export function markVmRefreshError(vmPath, result) {
+  if (!vmPath || !fs.existsSync(vmPath)) return null
+  const vm = JSON.parse(fs.readFileSync(vmPath, 'utf8'))
+  vm.claude = stripCredentialSecrets({ ...(vm.claude || {}) })
+  vm.claude.refresh_error = refreshErrorCodeOf(result)
+  if (classifyCredentialRefresh(result) === 'fatal') {
+    migrateScheduleRecord(vm)
+    const code = vm.claude.refresh_error
+    applyUnschedulable(vm, code === 'oauth_revoked' ? 'oauth_revoked' : 'oauth_invalid_grant', { refresh_error: code })
+    if (String(vm.status || '').toLowerCase() === 'running') vm.status = 'paused'
+  }
+
+  vm.updated_at = new Date().toISOString()
+  atomicWriteJson(vmPath, vm, { mode: 0o600 })
+  return vm
+}

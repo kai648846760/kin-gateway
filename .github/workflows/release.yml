@@ -1,0 +1,33 @@
+# A `v*` tag publishes a GitHub Release whose notes are that version's
+# CHANGELOG section. Hosts update from tags (install.sh update / the panel),
+# building images on the host, so nothing is pushed to a registry here.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: tag matches VERSION
+        run: |
+          version=$(tr -d '[:space:]' < VERSION)
+          test "${GITHUB_REF_NAME}" = "v${version}" || { echo "tag ${GITHUB_REF_NAME} != VERSION ${version}" >&2; exit 1; }
+      - name: notes from CHANGELOG
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '
+            /^## / { if (found) exit; if (index($0, "## " v " ") == 1 || $0 == "## " v) { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          test -s notes.md || echo "Kin Gateway ${GITHUB_REF_NAME}" > notes.md
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --title "Kin Gateway $GITHUB_REF_NAME" --notes-file notes.md --verify-tag

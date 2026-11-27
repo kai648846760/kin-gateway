@@ -1,0 +1,8 @@
+# 本地/开发构建覆盖层。发行安装只用 docker-compose.yml（纯拉镜像）。
+# 用法: docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+services:
+  kin-gateway:
+    image: ${KIN_IMAGE:-kin-gateway}:${KIN_IMAGE_TAG:-dev}
+    build:
+      context: .
+      dockerfile: Dockerfile

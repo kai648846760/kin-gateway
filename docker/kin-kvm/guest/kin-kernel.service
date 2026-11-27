@@ -1,0 +1,22 @@
+[Unit]
+Description=kin-worker open-source Messages driver
+After=kin-guest-setup.service
+Requires=kin-guest-setup.service
+# Keep retrying while guest setup or the shared worker configuration is being
+# delivered; a later bind-mount update must not leave the slot permanently down.
+StartLimitIntervalSec=0
+
+[Service]
+User=kincli
+# Guest setup owns /run/kin-guest so kernel stops cannot remove slot.env.
+EnvironmentFile=-/run/kin-guest/slot.env
+Environment=HOME=/home/kincli
+Environment=CLAUDE_CONFIG_DIR=/home/kincli/.claude
+Environment=KIN_SUBMIT_WAIT_MS=30000
+ExecStart=/usr/local/sbin/kin-kernel-start
+Restart=always
+RestartSec=2
+TimeoutStartSec=30
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,238 @@
+/**
+ * Commit an imported OAuth / API-key / setup-token grant onto a slot.
+ * Reuses the ready native slot for credential installation. Starts an unavailable
+ * slot, or reloads a genuinely changed proxy binding; credential sync follows persist.
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import { withVmLock } from '../vm/vm-file.mjs'
+import {
+  adoptVmProxyBinding,
+  bindVmProxy,
+  getVm,
+  isCodexVm,
+  patchVmRecord,
+} from '../vm/vm-registry.mjs'
+import { isSlotProxyDesynced } from '../vm/vm-runtime.mjs'
+import { reloadSlotReady, startSlotReady } from '../vm/slot-runtime.mjs'
+import { resolveImportProxy } from '../vm/proxy-resolve.mjs'
+import { collectSlotIdentity } from '../vm/guest-identity.mjs'
+import { importWorkerCredential, syncClaudeClientCredentials } from '../transport/go-worker-client.mjs'
+import { rustKernelHealth, rustKernelReachable, rustKernelBusy } from '../transport/rust-kernel-client.mjs'
+import {
+  credentialModeFromOauth,
+  isOfficialSetupTokenMode,
+  isSetupTokenMode,
+} from './credential-mode.mjs'
+import { resolveAuthScheme } from './auth-scheme.mjs'
+import { flattenOauthIdentity } from './oauth-identity.mjs'
+import { persistOauthToVm } from './oauth-credentials.mjs'
+import { slotHost } from '../vm/slot-host.mjs'
+import { finishOAuthImport } from './guest-oauth-helper.mjs'
+
+export function createImportCommit(ctx) {
+  function routing() {
+    return typeof ctx.getRoutingConfig === 'function' ? ctx.getRoutingConfig() : ctx.routingConfig
+  }
+
+  function rebindOauthAccount(vm) {
+    const uuid = vm?.claude?.account_uuid
+    if (!uuid || !vm?.id) return
+    ctx.accountQuota.rebindToVm(uuid, vm.id, { email: vm.claude?.email || null })
+  }
+
+  function requireSlotProxy(existing, body = {}) {
+    const resolved = resolveImportProxy({
+      vm: existing,
+      proxyPool: ctx.proxyPool,
+      overrideUrl: body.proxy_url || null,
+    })
+    if (!resolved.ok) {
+      const message =
+        resolved.reason === 'ipv6_disabled'
+          ? 'IPv6 已关闭，请在设置 → SOCKS5 开启 IPv6 代理出口'
+          : resolved.reason === 'proxy_unavailable'
+            ? '虚拟机 SOCKS5 不可用，请先更换或探测代理再转换凭证'
+            : '虚拟机未绑定 SOCKS5，请先分配代理再转换凭证'
+      return { ok: false, status: 400, message, resolved }
+    }
+    return { ok: true, proxyUrl: resolved.proxyUrl, resolved }
+  }
+
+  function importedCredentialFromOauth(oauth, existing) {
+    const mode = credentialModeFromOauth(oauth)
+    const auth_scheme = resolveAuthScheme({
+      mode,
+      auth_scheme: oauth.auth_scheme || oauth.authScheme,
+      extra: oauth.extra,
+    })
+    const identity = flattenOauthIdentity(oauth)
+    if (mode === 'apikey') {
+      const apiKey = String(oauth.api_key || oauth.apiKey || oauth.access_token || oauth.accessToken || '').trim()
+      return {
+        type: 'apikey',
+        mode: 'apikey',
+        api_key: apiKey,
+        access_token: apiKey,
+        refresh_token: null,
+        expires_at: null,
+        base_url: oauth.base_url || oauth.baseUrl || 'https://api.anthropic.com',
+        email: identity.email || existing.claude?.email || null,
+        account_uuid: identity.account_uuid || existing.claude?.account_uuid || null,
+        org_uuid: identity.org_uuid || existing.claude?.org_uuid || null,
+        account_tier: identity.account_tier || existing.claude?.account_tier || null,
+        account_tier_source: identity.account_tier_source || existing.claude?.account_tier_source || null,
+        scopes: [],
+        auth_scheme,
+      }
+    }
+    return {
+      type: mode,
+      mode,
+      access_token: oauth.access_token || oauth.accessToken,
+      refresh_token: oauth.refresh_token || oauth.refreshToken || null,
+      expires_at:
+        oauth.expires_at ||
+        oauth.expiresAt ||
+        (oauth.expires_in ? Math.floor(Date.now() / 1000) + Number(oauth.expires_in) : null),
+      email: identity.email || existing.claude?.email || null,
+      account_uuid: identity.account_uuid || existing.claude?.account_uuid || null,
+      org_uuid: identity.org_uuid || existing.claude?.org_uuid || null,
+      account_tier: identity.account_tier || existing.claude?.account_tier || null,
+      account_tier_source: identity.account_tier_source || existing.claude?.account_tier_source || null,
+      scopes: Array.isArray(oauth.scopes)
+        ? oauth.scopes
+        : String(oauth.scope || '')
+            .split(/\s+/)
+            .filter(Boolean),
+      auth_scheme,
+    }
+  }
+
+  async function commitImportedOauthGrant({
+    vmId,
+    vmPath,
+    existing,
+    oauth,
+    source,
+    name,
+    fromNativeLogin = false,
+  }) {
+    const importedCredential = importedCredentialFromOauth(oauth, existing)
+    const workerExec = {
+      vmId,
+      vm: existing,
+      homeDir: path.join(ctx.cfg.paths.project, 'vms', vmId, 'cli-home'),
+    }
+    const bound = ctx.proxyPool?.getProxyForVm?.(vmId)
+    if (bound) {
+      // Re-bind even when the id already matches: a prior stale write may have
+      // left proxy_cli_enabled=false on a bound slot (#332).
+      bindVmProxy(ctx.cfg.paths.project, vmId, bound)
+      adoptVmProxyBinding(existing, getVm(ctx.cfg.paths.project, vmId))
+    }
+    // The native login terminal has already authenticated in the live guest. Saving its grant
+    // must not depend on (or restart) an inference worker that may still be waiting for credentials.
+    if (!fromNativeLogin) {
+      const desynced = isSlotProxyDesynced(existing, ctx.cfg.paths.project)
+      const legacy = slotHost(existing).native || isCodexVm(existing)
+      const health = legacy ? null : await rustKernelHealth(workerExec)
+      const ready = legacy
+        ? !!existing.runtime?.worker_socket && fs.existsSync(existing.runtime.worker_socket)
+        : rustKernelReachable(health) || rustKernelBusy(health)
+      if (desynced || !ready) {
+        const prepare = desynced || legacy ? reloadSlotReady : startSlotReady
+        const boot = await prepare(existing, ctx.cfg.paths.project, {
+          routing: routing(),
+          allowMissingCredential: true,
+        })
+        if (!boot.ok) {
+          return { ok: false, status: 502, error: { code: 'worker_start_failed', message: boot.error } }
+        }
+        // Schedule state is reopened by the credential write below (operator import).
+        const written = patchVmRecord(ctx.cfg.paths.project, vmId, {
+          runtime: boot.runtime,
+          status: 'running',
+        })
+        if (written) Object.assign(existing, written)
+        else {
+          existing.runtime = boot.runtime
+          existing.status = 'running'
+        }
+        workerExec.vm = existing
+      }
+    }
+    const importCred =
+      typeof ctx.importWorkerCredential === 'function' ? ctx.importWorkerCredential : importWorkerCredential
+    let workerImport = null
+    for (let attempt = 0; attempt < 30; attempt++) {
+      workerImport = await importCred(workerExec, importedCredential)
+      if (workerImport.ok) break
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    if (!workerImport.ok) {
+      return {
+        ok: false,
+        status: workerImport.status || 502,
+        error: {
+          type: 'worker_error',
+          code: 'worker_credential_import_failed',
+          message: workerImport.error?.message || 'Go slot worker rejected credential import',
+        },
+      }
+    }
+    await withVmLock(vmPath, () => {
+      const mode = importedCredential.mode || credentialModeFromOauth(oauth)
+      const setupRegistration =
+        isOfficialSetupTokenMode(mode) ||
+        (isSetupTokenMode(mode) && (oauth.oauth_registration === 'console' || oauth.flavor === 'setup_token'))
+      persistOauthToVm(
+        vmPath,
+        {
+          ...importedCredential,
+          source: source || oauth.source || 'sessionKey-cookie-auth',
+          mode,
+          type: importedCredential.type || importedCredential.mode,
+          oauth_registration: setupRegistration ? 'console' : 'oauth',
+        },
+        { acceptLiveGrant: true, operatorImport: true },
+      )
+      try {
+        const accountId = importedCredential.account_uuid || existing.claude?.account_uuid || vmId
+        ctx.accountQuota.clearGrantRevokeLeftover(accountId)
+        ctx.poolScheduler?.clearAuthCooldownFor?.(vmId, accountId)
+        ctx.poolScheduler?.clearGrantRevokeCooldownFor?.(vmId, accountId)
+      } catch {}
+      try {
+        rebindOauthAccount({ ...existing, ...JSON.parse(fs.readFileSync(vmPath, 'utf8')), id: vmId })
+      } catch {}
+      const refreshed = JSON.parse(fs.readFileSync(vmPath, 'utf8'))
+      if (name && refreshed.name !== name) {
+        const written = patchVmRecord(ctx.cfg.paths.project, vmId, { name })
+        Object.assign(existing, written || refreshed, { name })
+      } else {
+        Object.assign(existing, refreshed)
+      }
+    })
+    const clientSync = await syncClaudeClientCredentials(workerExec)
+    if (!clientSync.ok) return clientSync
+    return { ok: true, existing, client_sync: clientSync }
+  }
+  async function commitImportedOauth(options) {
+    let result
+    try {
+      result = await commitImportedOauthGrant(options)
+      return result
+    } finally {
+      const observerError = await finishOAuthImport(options.oauth, result?.ok === true)
+      if (observerError && result) result.telemetry_error = observerError
+    }
+  }
+
+  return {
+    commitImportedOauth,
+    requireSlotProxy,
+    importedCredentialFromOauth,
+    rebindOauthAccount,
+  }
+}

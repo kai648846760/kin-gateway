@@ -1,0 +1,661 @@
+import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type {
+  MyPlan,
+  MyPlanWindow,
+  Plan,
+  PlanEstimate,
+  PlanWindowKey,
+  PlanWindowMode,
+  PlanWindowStatus,
+} from '@/types/plans'
+import { Info, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import { toast } from 'sonner'
+import { api } from '@/lib/api'
+import { fmtAgo } from '@/lib/format'
+import { resetCountdown } from '@/lib/quota-time'
+import { cn } from '@/lib/utils'
+import { useNow } from '@/hooks/use-now'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { PageHeader } from '@/components/page-header'
+import { QueryGate } from '@/components/query-gate'
+import { meQueryOptions } from '@/features/auth/queries'
+import {
+  pct,
+  usd,
+  usedRatio,
+  windowCellParts,
+  windowNote,
+  windowState,
+  windowSummary,
+} from '@/features/plans/plan-format'
+import {
+  planAccountsQueryOptions,
+  plansQueryOptions,
+} from '@/features/plans/queries'
+import { riskFg, UsageMeter } from '@/features/vm/usage-meter'
+
+export function PlansPage() {
+  const me = useQuery(meQueryOptions())
+  if (me.data?.role === 'user') return <MyPlansPage />
+  return <AdminPlansPage />
+}
+
+function WindowCell({ st }: { st?: PlanWindowStatus }) {
+  const c = windowCellParts(st)
+  return (
+    <TableCell className='align-top' title={windowSummary(st)}>
+      <div
+        className={cn(
+          'text-sm font-medium tabular-nums',
+          c.muted && 'font-normal text-muted-foreground',
+          c.warn && 'text-[color:var(--status-warn)]'
+        )}
+      >
+        {c.main}
+      </div>
+      {c.sub ? (
+        <div className='max-w-[15rem] truncate text-xs text-muted-foreground'>
+          {c.sub}
+        </div>
+      ) : null}
+      {c.hint ? (
+        <div className='max-w-[15rem] truncate text-[11px] text-[color:var(--text-tertiary)]'>
+          {c.hint}
+        </div>
+      ) : null}
+    </TableCell>
+  )
+}
+
+function AdminPlansPage() {
+  const queryClient = useQueryClient()
+  const plans = useQuery(plansQueryOptions())
+  const [editing, setEditing] = useState<Plan | null>(null)
+  const [creating, setCreating] = useState(false)
+  const [removing, setRemoving] = useState<Plan | null>(null)
+  const [recalibrating, setRecalibrating] = useState<Plan | null>(null)
+
+  const refresh = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['panel', 'plans'] })
+  }
+
+  const recalibrate = useMutation({
+    mutationFn: async (plan: Plan) => {
+      const ids = new Set<string>()
+      if (plan.mode_5h === 'auto' && plan.account_id_5h)
+        ids.add(plan.account_id_5h)
+      if (plan.mode_7d === 'auto' && plan.account_id_7d)
+        ids.add(plan.account_id_7d)
+      for (const id of ids)
+        await api('/api/panel/plans/recalibrate', {
+          method: 'POST',
+          body: JSON.stringify({ account_id: id }),
+        })
+    },
+    onSuccess: async () => {
+      toast.success('已清空推算,将从账号接下来的读数重新累计')
+      setRecalibrating(null)
+      await refresh()
+    },
+    onError: (error: Error) => toast.error(error.message),
+  })
+
+  const remove = useMutation({
+    mutationFn: (id: string) =>
+      api(`/api/panel/plans/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    onSuccess: async () => {
+      toast.success('已删除；原套餐成员恢复为不限额')
+      setRemoving(null)
+      await refresh()
+    },
+    onError: (error: Error) => toast.error(error.message),
+  })
+
+  return (
+    <PageHeader
+      title='套餐'
+      description='5 小时 / 7 天 / Fable 三个额度:固定美元上限,或对齐账号按使用阶段反推。多套餐按顺序排队扣减,用户侧只显示百分比。'
+      extra={
+        <Button onClick={() => setCreating(true)}>
+          <Plus className='size-4' /> 新建套餐
+        </Button>
+      }
+    >
+      <QueryGate loading={plans.isPending} error={plans.error}>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>名称</TableHead>
+              <TableHead>5 小时额度</TableHead>
+              <TableHead>7 天额度</TableHead>
+              <TableHead>Fable 额度</TableHead>
+              <TableHead className='text-right'>成员</TableHead>
+              <TableHead>创建</TableHead>
+              <TableHead className='text-end'>操作</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {(plans.data?.items || []).map((plan) => (
+              <TableRow key={plan.id}>
+                <TableCell className='font-medium'>
+                  {plan.name}
+                  {plan.notes ? (
+                    <p className='text-xs font-normal text-muted-foreground'>
+                      {plan.notes}
+                    </p>
+                  ) : null}
+                </TableCell>
+                <WindowCell st={plan.windows?.['5h']} />
+                <WindowCell st={plan.windows?.['7d']} />
+                <WindowCell st={plan.windows?.fable} />
+                <TableCell className='text-right tabular-nums'>
+                  {plan.assigned_users ?? 0}
+                </TableCell>
+                <TableCell className='text-muted-foreground'>
+                  {fmtAgo(plan.created_at) || '--'}
+                </TableCell>
+                <TableCell className='space-x-1 text-end whitespace-nowrap'>
+                  <Button
+                    size='sm'
+                    variant='ghost'
+                    onClick={() => setEditing(plan)}
+                  >
+                    <Pencil className='size-4' /> 编辑
+                  </Button>
+                  {plan.mode_5h === 'auto' || plan.mode_7d === 'auto' ? (
+                    <Button
+                      size='sm'
+                      variant='ghost'
+                      onClick={() => setRecalibrating(plan)}
+                    >
+                      <RotateCcw className='size-4' /> 重新校准
+                    </Button>
+                  ) : null}
+                  <Button
+                    size='sm'
+                    variant='ghost'
+                    onClick={() => setRemoving(plan)}
+                  >
+                    <Trash2 className='size-4' /> 删除
+                  </Button>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </QueryGate>
+
+      <Dialog open={creating} onOpenChange={setCreating}>
+        <DialogContent className='sm:max-w-2xl'>
+          <PlanForm
+            plan={null}
+            onClose={() => setCreating(false)}
+            onDone={refresh}
+          />
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={!!editing}
+        onOpenChange={(open) => !open && setEditing(null)}
+      >
+        <DialogContent className='sm:max-w-2xl'>
+          {editing ? (
+            <PlanForm
+              plan={editing}
+              onClose={() => setEditing(null)}
+              onDone={refresh}
+            />
+          ) : null}
+        </DialogContent>
+      </Dialog>
+      <ConfirmDialog
+        open={!!recalibrating}
+        onOpenChange={(open) => !open && setRecalibrating(null)}
+        title={`重新校准「${recalibrating?.name ?? ''}」的对齐账号`}
+        desc='清空该账号已推算的 5 小时 / 7 天总额,从接下来的读数重新累计。对齐同一账号的其他套餐也会一起重算;重新推算出来之前,已用过的窗口按无额度处理。账号换了订阅档位或推算明显不对时再用。'
+        confirmText='重新校准'
+        isLoading={recalibrate.isPending}
+        handleConfirm={() => recalibrating && recalibrate.mutate(recalibrating)}
+      />
+      <ConfirmDialog
+        open={!!removing}
+        onOpenChange={(open) => !open && setRemoving(null)}
+        title={`删除套餐「${removing?.name ?? ''}」`}
+        desc='删除后使用该套餐的用户恢复为不限额。'
+        confirmText='删除'
+        destructive
+        isLoading={remove.isPending}
+        handleConfirm={() => removing && remove.mutate(removing.id)}
+      />
+    </PageHeader>
+  )
+}
+
+const WINDOW_LABELS: Record<PlanWindowKey, string> = {
+  '5h': '5 小时',
+  '7d': '7 天',
+  fable: 'Fable',
+}
+
+/**
+ * 租户的一个窗口:标题行(窗口名 + 剩余%)、用量条、脚注(已用% + 重置时间)。
+ * 只给百分比,不给美元。
+ */
+function PlanWindowBlock({
+  label,
+  st,
+  now,
+}: {
+  label: string
+  st?: MyPlanWindow
+  now: number
+}) {
+  const note = windowNote(st)
+  const used = usedRatio(st)
+  const usedPct = used == null ? null : used * 100
+  const reset = st?.reset_at ? resetCountdown(st.reset_at, now) : null
+  return (
+    <div className='space-y-1.5'>
+      <div className='flex items-baseline justify-between gap-2 text-xs'>
+        <span className='font-medium text-muted-foreground'>{label}</span>
+        {note ? (
+          <span className='font-medium text-[color:var(--status-warn)]'>
+            {note}
+          </span>
+        ) : (
+          <span
+            className={cn(
+              'font-mono font-semibold tabular-nums',
+              usedPct == null
+                ? 'text-[color:var(--text-tertiary)]'
+                : riskFg(usedPct)
+            )}
+          >
+            剩余 {used == null ? '--' : pct(1 - used)}
+          </span>
+        )}
+      </div>
+      {usedPct == null ? (
+        <div
+          className='h-[5px] w-full rounded-full track-recessed'
+          aria-hidden='true'
+        />
+      ) : (
+        <UsageMeter value={usedPct} size='sm' ticks={false} />
+      )}
+      <div className='flex justify-between gap-2 text-[11px] text-muted-foreground tabular-nums'>
+        <span>{usedPct == null ? '' : `已用 ${Math.round(usedPct)}%`}</span>
+        <span>
+          {note
+            ? ''
+            : reset
+              ? `${reset} 后重置`
+              : st?.idle
+                ? '首次使用后开始计时'
+                : ''}
+        </span>
+      </div>
+    </div>
+  )
+}
+
+function MyPlansPage() {
+  const plans = useQuery(plansQueryOptions())
+  const now = useNow()
+  const items = (plans.data?.items ?? []) as unknown as MyPlan[]
+  return (
+    <PageHeader
+      title='套餐'
+      description='你名下的套餐与当前用量。每个窗口从你自己的第一次使用开始计时,到点重置;多个套餐按顺序排队使用,全部用满后请求会被拒绝。'
+    >
+      <QueryGate loading={plans.isPending} error={plans.error}>
+        {items.length === 0 ? (
+          <p className='text-sm text-muted-foreground'>
+            还没有分配套餐,请联系管理员。
+          </p>
+        ) : (
+          <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-3'>
+            {items.map((plan, index) => (
+              <Card key={plan.id} className='gap-4 py-4'>
+                <CardHeader className='flex items-center justify-between gap-2 px-4'>
+                  <CardTitle className='truncate text-sm' title={plan.name}>
+                    {plan.name}
+                  </CardTitle>
+                  {items.length > 1 ? (
+                    <span className='shrink-0 text-[11px] text-muted-foreground'>
+                      第 {index + 1} 顺位
+                    </span>
+                  ) : null}
+                </CardHeader>
+                <CardContent className='space-y-4 px-4'>
+                  {(['5h', '7d', 'fable'] as const)
+                    .filter(
+                      (key) => windowState(plan.windows?.[key]) !== 'unset'
+                    )
+                    .map((key) => (
+                      <PlanWindowBlock
+                        key={key}
+                        label={WINDOW_LABELS[key]}
+                        st={plan.windows?.[key]}
+                        now={now}
+                      />
+                    ))}
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        )}
+      </QueryGate>
+    </PageHeader>
+  )
+}
+
+const WINDOW_FIELDS = {
+  '5h': {
+    label: '5 小时',
+    modeKey: 'mode_5h',
+    limitKey: 'limit_5h',
+    accountKey: 'account_id_5h',
+  },
+  '7d': {
+    label: '7 天',
+    modeKey: 'mode_7d',
+    limitKey: 'limit_7d',
+    accountKey: 'account_id_7d',
+  },
+  fable: {
+    label: 'Fable',
+    modeKey: 'mode_fable',
+    limitKey: 'limit_fable',
+    accountKey: 'account_id_fable',
+  },
+} as const
+
+/** 自动对齐下拉里每个账号的一行小字:当前已用 + 推算总额。 */
+function accountEstimateText(
+  est?: PlanEstimate | null,
+  key?: PlanWindowKey
+): string {
+  if (!est) return '暂无读数'
+  if (key === 'fable' && est.enabled === false) return '该账号未开通 Fable 额度'
+  const total =
+    est.estimate != null
+      ? `推算总额 ${usd(est.estimate)}${est.quality === 'provisional' ? '(初步)' : ''}`
+      : '总额推算中'
+  return `账号已用 ${pct(est.utilization)} · ${total}`
+}
+
+function PlanForm({
+  plan,
+  onClose,
+  onDone,
+}: {
+  plan: Plan | null
+  onClose: () => void
+  onDone: () => Promise<unknown>
+}) {
+  const accounts = useQuery(planAccountsQueryOptions())
+  const accountItems = accounts.data?.items || []
+  const [name, setName] = useState(plan?.name ?? '')
+  const [notes, setNotes] = useState(plan?.notes ?? '')
+  type WindowDraft = { mode: PlanWindowMode; limit: string; account: string }
+  const [w, setW] = useState<Record<PlanWindowKey, WindowDraft>>(() => ({
+    '5h': {
+      mode: plan?.mode_5h ?? 'fixed',
+      limit: String(plan?.limit_5h || ''),
+      account: plan?.account_id_5h ?? '',
+    },
+    '7d': {
+      mode: plan?.mode_7d ?? 'fixed',
+      limit: String(plan?.limit_7d || ''),
+      account: plan?.account_id_7d ?? '',
+    },
+    fable: {
+      mode: plan?.mode_fable ?? 'off',
+      limit: String(plan?.limit_fable || ''),
+      account: plan?.account_id_fable ?? '',
+    },
+  }))
+  const setWin = (key: PlanWindowKey, patch: Partial<WindowDraft>) =>
+    setW((prev) => ({ ...prev, [key]: { ...prev[key], ...patch } }))
+  const anyAuto = (['5h', '7d', 'fable'] as const).some(
+    (key) => w[key].mode === 'auto'
+  )
+
+  const body = () => ({
+    name: name.trim(),
+    notes,
+    mode_5h: w['5h'].mode,
+    limit_5h: Number(w['5h'].limit) || 0,
+    account_id_5h: w['5h'].mode === 'auto' ? w['5h'].account : '',
+    mode_7d: w['7d'].mode,
+    limit_7d: Number(w['7d'].limit) || 0,
+    account_id_7d: w['7d'].mode === 'auto' ? w['7d'].account : '',
+    mode_fable: w.fable.mode,
+    limit_fable: Number(w.fable.limit) || 0,
+    account_id_fable: w.fable.mode === 'auto' ? w.fable.account : '',
+  })
+
+  const save = useMutation({
+    mutationFn: async () => {
+      if (!name.trim()) throw new Error('套餐名称必填')
+      for (const key of ['5h', '7d', 'fable'] as const) {
+        const f = WINDOW_FIELDS[key]
+        if (w[key].mode === 'auto' && !w[key].account)
+          throw new Error(`${f.label}额度选了自动对齐,请先选择账号`)
+        if (w[key].mode === 'fixed' && !(Number(w[key].limit) > 0))
+          throw new Error(`${f.label}固定额度必须大于 0`)
+      }
+      return api(
+        plan
+          ? `/api/panel/plans/${encodeURIComponent(plan.id)}`
+          : '/api/panel/plans',
+        {
+          method: plan ? 'PATCH' : 'POST',
+          body: JSON.stringify(body()),
+        }
+      )
+    },
+    onSuccess: async () => {
+      toast.success(plan ? '已更新' : '已创建')
+      onClose()
+      await onDone()
+    },
+    onError: (error: Error) => toast.error(error.message),
+  })
+
+  return (
+    <form
+      className='space-y-5'
+      onSubmit={(e) => {
+        e.preventDefault()
+        save.mutate()
+      }}
+    >
+      <DialogHeader>
+        <DialogTitle>{plan ? `编辑「${plan.name}」` : '新建套餐'}</DialogTitle>
+        <DialogDescription>
+          每个额度可以填固定美元上限,也可以对齐一个 Claude 账号自动推算。
+        </DialogDescription>
+      </DialogHeader>
+
+      <div className='grid gap-4 sm:grid-cols-2'>
+        <div className='space-y-1.5'>
+          <Label htmlFor='plan-name'>名称</Label>
+          <Input
+            id='plan-name'
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            maxLength={60}
+            placeholder='如:Team 标准版'
+          />
+        </div>
+        <div className='space-y-1.5'>
+          <Label htmlFor='plan-notes'>备注(可选)</Label>
+          <Input
+            id='plan-notes'
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            maxLength={200}
+          />
+        </div>
+      </div>
+
+      <div className='space-y-1.5'>
+        <Label>额度</Label>
+        <div className='divide-y rounded-md border'>
+          {(['5h', '7d', 'fable'] as const).map((key) => {
+            const f = WINDOW_FIELDS[key]
+            const { mode, limit, account } = w[key]
+            const est = accountItems.find((a) => a.account_id === account)
+              ?.windows?.[key]
+            return (
+              <div
+                key={key}
+                className='grid grid-cols-[4.5rem_8rem_minmax(0,1fr)] items-start gap-3 p-3'
+              >
+                <span className='pt-2 text-sm font-medium'>{f.label}</span>
+                <Select
+                  value={mode}
+                  onValueChange={(v) =>
+                    setWin(key, { mode: v as PlanWindowMode })
+                  }
+                >
+                  <SelectTrigger aria-label={`${f.label}额度方式`}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {key === 'fable' ? (
+                      <SelectItem value='off'>不单独限制</SelectItem>
+                    ) : null}
+                    <SelectItem value='fixed'>固定额度</SelectItem>
+                    <SelectItem value='auto'>对齐账号</SelectItem>
+                  </SelectContent>
+                </Select>
+                <div className='min-w-0 space-y-1'>
+                  {mode === 'fixed' ? (
+                    <div className='relative'>
+                      <span className='pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-sm text-muted-foreground'>
+                        $
+                      </span>
+                      <Input
+                        type='number'
+                        min={0}
+                        step='0.01'
+                        inputMode='decimal'
+                        className='pl-6'
+                        placeholder='美元上限'
+                        value={limit}
+                        onChange={(e) => setWin(key, { limit: e.target.value })}
+                        aria-label={`${f.label}固定额度(美元)`}
+                      />
+                    </div>
+                  ) : mode === 'auto' ? (
+                    <>
+                      <Select
+                        value={account}
+                        onValueChange={(v) => setWin(key, { account: v })}
+                      >
+                        <SelectTrigger
+                          className='w-full'
+                          aria-label={`${f.label}对齐账号`}
+                        >
+                          <SelectValue
+                            placeholder={
+                              accounts.isPending ? '读取账号中…' : '选择账号'
+                            }
+                          />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {accountItems.map((a) => (
+                            <SelectItem key={a.account_id} value={a.account_id}>
+                              {a.label || a.account_id}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      {account ? (
+                        <p className='truncate text-xs text-muted-foreground'>
+                          {accountEstimateText(est, key)}
+                        </p>
+                      ) : null}
+                    </>
+                  ) : (
+                    <p className='pt-2 text-xs text-muted-foreground'>
+                      Fable 模型的请求按本套餐的 5 小时 / 7 天额度判定
+                    </p>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+
+      {anyAuto ? (
+        <Collapsible className='rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground'>
+          <CollapsibleTrigger className='flex w-full items-center gap-1 font-medium text-foreground hover:underline'>
+            <Info className='size-3.5' /> 「对齐账号」的总额怎么算
+          </CollapsibleTrigger>
+          <CollapsibleContent className='mt-2 space-y-1.5 leading-relaxed'>
+            <p>
+              账号用量从 a% 涨到 b% 的这段时间里,网关在该账号上花了 $X,总额就是
+              $X ÷ (b − a)。涨幅不到 5
+              个百分点时先给一个保守的初步值。取所有阶段里最大的结果,用量越多越准;对齐同一账号的套餐共用这份推算。
+            </p>
+            <p>
+              账号只决定总额。每位成员的窗口从他自己第一次使用开始计时、到点重置,在这个总额内各自计花费。
+            </p>
+            <p>
+              还没推算出总额时按无额度处理;账号窗口用量为
+              0(全新窗口)时按满额放行。
+            </p>
+            <p>Fable 对齐的是账号官方 extra usage 额度:直接取官方月度上限。</p>
+          </CollapsibleContent>
+        </Collapsible>
+      ) : null}
+
+      <DialogFooter>
+        <Button type='button' variant='outline' onClick={onClose}>
+          取消
+        </Button>
+        <Button type='submit' disabled={save.isPending}>
+          {save.isPending ? '保存中…' : '保存'}
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}

@@ -1,0 +1,6 @@
+{
+  "repo": "",
+  "release": "source-open-driver",
+  "description": "The slot inference driver is built from worker/; no remote or encrypted payloads are downloaded.",
+  "files": []
+}

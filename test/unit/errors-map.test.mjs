@@ -1,0 +1,695 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  mapUpstreamError,
+  rewritePoolErrorForClient,
+  poolErrorKind,
+  retryAfterSeconds,
+  isWrapConnectionError,
+  isUsagePolicyErrorMessage,
+  isThirdPartyClientMessage,
+  isUnanswerablePromptMessage,
+  makeRefusalGuardError,
+  isAssistantMessageBody,
+  isCompleteAssistantMessage,
+  isIncompleteAssistantMessage,
+  finalizeAssembledAssistantHop,
+  mergeAssembledAssistantHop,
+  sanitizeErrorToken,
+  sanitizeErrorDetailsForLog,
+  resolveLoggedErrorCode,
+  extractErrorLogFields,
+  CLIENT_POOL_BUSY_MESSAGE,
+  CLIENT_POOL_UNAVAILABLE_MESSAGE,
+} from '../../src/lib/core/errors.mjs'
+
+test('an empty pool is a 503 "no available account", never a load message', () => {
+  const mapped = mapUpstreamError(503, {
+    error: { type: 'api_error', code: 'account_pool_exhausted', message: 'No eligible Claude accounts remain' },
+  })
+  assert.equal(mapped.status, 503)
+  assert.equal(mapped.body.error.code, 'pool_unavailable')
+  assert.equal(mapped.body.error.message, CLIENT_POOL_UNAVAILABLE_MESSAGE)
+  assert.equal(mapped.body.error.details, undefined)
+})
+
+test('CRAG host quota rejections stay distinct permission errors', () => {
+  for (const code of ['license_crag_host_over_quota', 'license_crag_host_usage_unverified']) {
+    const error = { type: 'permission_error', code, message: 'CRAG host capacity check failed' }
+    const result = rewritePoolErrorForClient(mapUpstreamError(403, { error }))
+    assert.equal(result.status, 403)
+    assert.deepEqual(result.body.error, error)
+  }
+})
+
+test('real capacity exhaustion and queue timeout are a 529 overloaded_error with retry-after', () => {
+  for (const code of ['pool_overloaded', 'pool_wait_queue_full', 'pool_queue_timeout']) {
+    const mapped = mapUpstreamError(529, { error: { type: 'overloaded_error', code, message: 'busy' } })
+    assert.equal(mapped.status, 529, code)
+    assert.equal(mapped.body.error.type, 'overloaded_error', code)
+    assert.equal(mapped.body.error.code, 'pool_overloaded', code)
+    assert.equal(mapped.body.error.message, CLIENT_POOL_BUSY_MESSAGE, code)
+    assert.ok(mapped.retryAfterSec >= 1, code)
+    assert.equal(poolErrorKind(code), 'overloaded', code)
+  }
+})
+
+test('api pool empty message is not leaked to the client', () => {
+  const mapped = mapUpstreamError(503, {
+    error: { type: 'api_error', code: 'api_pool_exhausted', message: 'no ready api key for this model' },
+  })
+  assert.equal(mapped.body.error.code, 'pool_unavailable')
+  assert.doesNotMatch(mapped.body.error.message, /no ready api|eligible/i)
+})
+
+test('rewritePoolErrorForClient strips leftover pool details', () => {
+  const rewritten = rewritePoolErrorForClient({
+    status: 503,
+    body: {
+      error: {
+        type: 'api_error',
+        code: 'account_pool_exhausted',
+        message: 'No eligible Claude accounts remain',
+        details: { excluded_accounts: ['acc-1'], reason: 'no_eligible_accounts' },
+      },
+    },
+  })
+  assert.equal(rewritten.body.error.code, 'pool_unavailable')
+  assert.equal(rewritten.body.error.details, undefined)
+})
+
+test('fable_requires_max remains a dedicated HTTP 429', () => {
+  const mapped = mapUpstreamError(429, {
+    type: 'error',
+    error: {
+      type: 'rate_limit_error',
+      code: 'fable_requires_max',
+      message: 'Fable requires an available Max account',
+    },
+  })
+  const rewritten = rewritePoolErrorForClient(mapped)
+  assert.equal(rewritten.status, 429)
+  assert.equal(rewritten.body.error.type, 'rate_limit_error')
+  assert.equal(rewritten.body.error.code, 'fable_requires_max')
+  assert.equal(rewritten.body.error.message, 'Fable requires an available Max account')
+})
+
+test('incomplete upstream stream maps to 502, not api_error 500', () => {
+  const mapped = mapUpstreamError(200, {
+    type: 'error',
+    error: {
+      type: 'api_error',
+      message: 'Upstream stream ended before a valid terminal event',
+    },
+  })
+  assert.equal(mapped.status, 502)
+  assert.equal(mapped.body.error.type, 'upstream_error')
+  assert.match(mapped.body.error.message, /valid terminal event/)
+})
+
+test('successful Messages payload is not classified as Upstream error: message', () => {
+  const body = { type: 'message', role: 'assistant', content: [] }
+  assert.equal(isAssistantMessageBody(body), true)
+  const mapped = mapUpstreamError(200, body)
+  assert.doesNotMatch(String(mapped.body.error.message), /Upstream error: message/)
+  assert.notEqual(mapped.body.error.details?.upstream_type, 'message')
+})
+
+test('thinking-only assistant is an envelope but not a complete message', () => {
+  const thinkingOnly = {
+    ok: true,
+    terminalState: 'verified',
+    body: {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'thinking', thinking: '', signature: 'sig' }],
+      stop_reason: null,
+    },
+  }
+  assert.equal(isAssistantMessageBody(thinkingOnly.body), true)
+  assert.equal(isCompleteAssistantMessage(thinkingOnly), false)
+  assert.equal(isIncompleteAssistantMessage(thinkingOnly), true)
+  const finalized = finalizeAssembledAssistantHop(thinkingOnly)
+  assert.equal(finalized.ok, false)
+  assert.equal(finalized.committed, false)
+  assert.equal(finalized.terminalState, 'incomplete')
+})
+
+test('message_stop completes a hop that has no visible text', () => {
+  const stopped = {
+    ok: false,
+    sawMessageStop: true,
+    body: { type: 'message', role: 'assistant', content: [], stop_reason: null },
+  }
+  assert.equal(isCompleteAssistantMessage(stopped), true)
+  assert.equal(finalizeAssembledAssistantHop(stopped).ok, true)
+})
+
+test('server_tool_use plus stop_reason is a complete assistant hop', () => {
+  const complete = {
+    ok: false,
+    body: {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: { query: 'news' } }],
+      stop_reason: 'tool_use',
+    },
+  }
+  assert.equal(isCompleteAssistantMessage(complete), true)
+  assert.equal(finalizeAssembledAssistantHop(complete).ok, true)
+})
+
+test('text plus stop_reason is a complete assistant hop', () => {
+  const complete = {
+    ok: false,
+    body: {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'text', text: 'done' }],
+      stop_reason: 'end_turn',
+    },
+  }
+  assert.equal(isCompleteAssistantMessage(complete), true)
+  assert.equal(finalizeAssembledAssistantHop(complete).ok, true)
+})
+
+test('ok text without stop_reason is finalized as incomplete', () => {
+  const finalized = finalizeAssembledAssistantHop({
+    ok: true,
+    terminalState: 'verified',
+    body: {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'text', text: 'partial' }],
+    },
+  })
+  assert.equal(finalized.ok, false)
+  assert.equal(finalized.terminalState, 'incomplete')
+})
+
+test('finalize does not clear a committed partial hop', () => {
+  const finalized = finalizeAssembledAssistantHop({
+    ok: true,
+    committed: true,
+    terminalState: 'verified',
+    body: {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'text', text: 'partial' }],
+    },
+  })
+  assert.equal(finalized.ok, false)
+  assert.equal(finalized.committed, true)
+  assert.equal(finalized.terminalState, 'incomplete')
+})
+
+test('client cancel is not rewritten when message_stop is missing', () => {
+  const finalized = finalizeAssembledAssistantHop({
+    ok: false,
+    clientCancelled: true,
+    terminalState: 'cancelled',
+    committed: true,
+    body: { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'partial' }] },
+  })
+  assert.equal(finalized.clientCancelled, true)
+  assert.equal(finalized.terminalState, 'cancelled')
+  assert.equal(finalized.committed, true)
+})
+
+test('ok non-assistant envelope is finalized as incomplete', () => {
+  const finalized = finalizeAssembledAssistantHop({
+    ok: true,
+    terminalState: 'verified',
+    body: { output_text: 'assembled over an error', error: { message: 'upstream failed' } },
+  })
+  assert.equal(finalized.ok, false)
+  assert.equal(finalized.terminalState, 'incomplete')
+})
+
+test('assembled message never overwrites a real SSE error', () => {
+  const upstream = {
+    ok: false,
+    status: 200,
+    terminalState: 'incomplete',
+    body: {
+      type: 'error',
+      error: { type: 'api_error', message: 'provider error: API Error: 400 invalid cache ttl order' },
+    },
+  }
+  const assembled = { type: 'message', role: 'assistant', content: [] }
+  assert.equal(mergeAssembledAssistantHop(upstream, assembled), upstream)
+})
+
+test('incomplete_response maps to HTTP 502', () => {
+  const mapped = mapUpstreamError(502, {
+    error: {
+      type: 'api_error',
+      code: 'incomplete_response',
+      message: 'Assistant hop ended without visible output or stop_reason',
+    },
+  })
+  assert.equal(mapped.status, 502)
+  assert.equal(mapped.body.error.code, 'incomplete_response')
+})
+
+test('kernel-reported failure codes reach the client as themselves', () => {
+  for (const [code, status] of [
+    ['upstream_network_error', 502],
+    ['upstream_stream_interrupted', 502],
+    ['upstream_empty_stream', 502],
+    ['cli_error', 502],
+    ['kernel_unavailable', 503],
+    ['upstream_error', 502],
+  ]) {
+    const mapped = mapUpstreamError(200, { error: { type: 'api_error', code, message: 'cause' } })
+    assert.equal(mapped.status, status, code)
+    assert.equal(mapped.body.error.code, code)
+  }
+})
+
+test('structured upstream causes outrank text heuristics and preserve actual HTTP status', () => {
+  for (const [status, code, message] of [
+    [502, 'upstream_network_error', 'Connection error.'],
+    [500, 'upstream_error', 'fixture server failure'],
+    [404, 'upstream_invalid_request', 'fixture missing model'],
+    [504, 'upstream_timeout', 'upstream body read failed'],
+  ]) {
+    const mapped = mapUpstreamError(status, { error: { type: 'api_error', code, message } })
+    assert.equal(mapped.status, status)
+    assert.equal(mapped.body.error.code, code)
+  }
+})
+
+test('wrap Connection error is not upstream', () => {
+  assert.equal(isWrapConnectionError('provider error: provider error: Connection error.'), true)
+  const mapped = mapUpstreamError(200, {
+    type: 'error',
+    error: { type: 'api_error', message: 'provider error: provider error: Connection error.' },
+  })
+  assert.equal(mapped.status, 503)
+  assert.equal(mapped.body.error.code, 'wrap_connection_error')
+  assert.notEqual(mapped.body.error.type, 'upstream_error')
+})
+
+test('Claude Code AUP API Error is a non-retryable 400 policy rejection, not a login error', () => {
+  const msg =
+    'provider error: provider error: API Error: Claude Code is unable to respond to this request, which appears to violate our Usage Policy (https://www.anthropic.com/legal/aup). Try rephrasing the request'
+  assert.equal(isUsagePolicyErrorMessage(msg), true)
+  for (const status of [400, 502]) {
+    const mapped = mapUpstreamError(status, {
+      type: 'error',
+      error: { type: 'api_error', message: msg },
+    })
+    assert.equal(mapped.status, 400)
+    assert.equal(mapped.body.error.code, 'refusal_guard')
+    assert.equal(mapped.body.error.type, 'policy_blocked')
+    assert.notEqual(mapped.body.error.code, 'content_filter_refusal')
+    assert.notEqual(mapped.body.error.code, 'upstream_invalid_request')
+  }
+})
+
+test('third-party extra-usage 400 and 503 are non-retryable third_party_client errors, not refusals', () => {
+  const msg =
+    'HTTP 400: Third-party apps now draw from your extra usage, not your plan limits. Claim it at claude.ai/settings/usage.'
+  assert.equal(isUsagePolicyErrorMessage(msg), false)
+  assert.equal(isUnanswerablePromptMessage(msg), false)
+  assert.equal(isThirdPartyClientMessage(msg), true)
+  assert.equal(isThirdPartyClientMessage('400 no third-party apps allowed on subscription'), true)
+  assert.equal(isThirdPartyClientMessage('Extra usage required for this model'), false)
+  assert.equal(isUnanswerablePromptMessage('Extra usage required for this model'), false)
+  for (const status of [400, 503]) {
+    const mapped = mapUpstreamError(status, {
+      type: 'error',
+      error: { type: 'invalid_request_error', code: 'upstream_invalid_request', message: msg },
+    })
+    assert.equal(mapped.status, 400)
+    assert.equal(mapped.body.error.code, 'third_party_client')
+    assert.equal(mapped.body.error.type, 'invalid_request_error')
+    assert.equal(mapped.body.error.details.retryable, false)
+    assert.equal(mapped.body.error.details.upstream_status, status)
+    assert.match(mapped.body.error.details.upstream_message, /Third-party apps now draw from/)
+    assert.match(mapped.body.error.message, /第三方客户端/)
+    assert.doesNotMatch(mapped.body.error.message, /改用|换用|渠道/)
+    assert.doesNotMatch(mapped.body.error.message, /usage policy/i)
+  }
+})
+
+test('real authentication failures keep their HTTP status and are not policy refusals', () => {
+  const policyText =
+    'Claude Code is unable to respond to this request, which appears to violate our Usage Policy (https://www.anthropic.com/legal/aup).'
+  for (const status of [401, 403]) {
+    const mapped = mapUpstreamError(status, {
+      error: { type: 'authentication_error', message: status === 401 ? policyText : 'Expired OAuth credentials' },
+    })
+    assert.equal(mapped.status, status)
+    assert.equal(mapped.body.error.code, 'upstream_auth_error')
+    assert.notEqual(mapped.body.error.code, 'refusal_guard')
+  }
+})
+
+test('mapping an existing refusal error retains its block kind and safe device source', () => {
+  for (const blockedBy of ['exact', 'similar', 'device']) {
+    const original = makeRefusalGuardError({
+      requestId: 'current',
+      blockedBy,
+      sourceRequestId: '36e239bf-7e70-4a79-80fd-c8a717ff464b',
+    })
+    assert.deepEqual(mapUpstreamError(original.status, original.body), original)
+  }
+})
+
+test('kernel slot_busy on the last hop is pool capacity: 529 with Retry-After', () => {
+  const mapped = mapUpstreamError(503, {
+    type: 'error',
+    error: { type: 'worker_error', code: 'slot_busy', message: 'rust kernel has no free slot' },
+  })
+  assert.equal(mapped.status, 529)
+  assert.equal(mapped.body.error.type, 'overloaded_error')
+  assert.equal(mapped.body.error.code, 'pool_overloaded')
+  assert.ok(mapped.retryAfterSec >= 1)
+})
+
+test('managed CRAG queue rejections stay 529 but name the local kernel queue (#1213)', () => {
+  for (const [message, reason] of [
+    ['runtime queue timeout', 'runtime_queue_timeout'],
+    ['runtime queue is full', 'runtime_queue_full'],
+  ]) {
+    const mapped = mapUpstreamError(504, {
+      type: 'error',
+      error: { type: 'timeout_error', code: 'slot_busy', message },
+    })
+    assert.equal(mapped.status, 529)
+    assert.equal(mapped.body.error.code, 'pool_overloaded')
+    assert.deepEqual(mapped.body.error.details, { source: 'local_kernel_queue', reason })
+  }
+  const plain = mapUpstreamError(503, {
+    type: 'error',
+    error: { type: 'worker_error', code: 'slot_busy', message: 'rust kernel has no free slot' },
+  })
+  assert.equal(plain.body.error.details, undefined)
+})
+
+test('upstream 429 / 529 hand their Retry-After to the client; 529 always has one', () => {
+  const limited = mapUpstreamError(
+    429,
+    { type: 'error', error: { type: 'rate_limit_error', message: 'slow down' } },
+    { 'retry-after': '17' },
+  )
+  assert.equal(limited.status, 429)
+  assert.equal(limited.retryAfterSec, 17)
+  const bare = mapUpstreamError(429, { type: 'error', error: { type: 'rate_limit_error', message: 'slow down' } })
+  assert.equal(bare.retryAfterSec, undefined)
+  const overloaded = mapUpstreamError(529, { type: 'error', error: { type: 'overloaded_error', message: 'busy' } })
+  assert.equal(overloaded.status, 529)
+  assert.equal(overloaded.retryAfterSec, 1)
+})
+
+test('tool continuation conflicts and expiry retain their native client status', () => {
+  for (const [status, message] of [
+    [409, 'tool_result replayed'],
+    [410, 'tool continuation expired'],
+  ]) {
+    const mapped = mapUpstreamError(status, { error: { type: 'invalid_request_error', message } })
+    assert.equal(mapped.status, status)
+    assert.equal(mapped.body.error.type, 'invalid_request_error')
+    assert.equal(mapped.body.error.details.upstream_status, status)
+  }
+})
+
+test('a terminal upstream verdict survives the relay so clients stop retrying (#1215)', () => {
+  // respond.mjs turns `details.retryable === false` into `x-should-retry: false`.
+  // The relay used to rebuild `details` from scratch, so the kernel's own verdict
+  // never reached the client and SDKs retried an expired continuation for hours.
+  const flagged = mapUpstreamError(410, {
+    error: {
+      type: 'invalid_request_error',
+      code: 'tool_turn_expired',
+      message: 'tool turn expired',
+      details: { retryable: false },
+    },
+  })
+  assert.equal(flagged.status, 410)
+  assert.equal(flagged.body.error.details.retryable, false)
+  assert.equal(flagged.body.error.details.upstream_status, 410)
+
+  // 410 Gone is terminal on its own: a continuation the kernel reports as gone
+  // never comes back, so the hint holds even when the body omits the flag.
+  for (const body of [
+    { error: { type: 'invalid_request_error', message: 'MCP continuation is no longer available' } },
+    { error: { message: 'MCP continuation is no longer available' } },
+  ]) {
+    const bare = mapUpstreamError(410, body)
+    assert.equal(bare.status, 410)
+    assert.equal(bare.body.error.details.retryable, false)
+  }
+
+  // A 409 conflict is not declared terminal by the panel, but an explicit
+  // upstream flag on one is still carried through.
+  const conflict = mapUpstreamError(409, { error: { type: 'invalid_request_error', message: 'tool_result replayed' } })
+  assert.equal(conflict.status, 409)
+  assert.equal(conflict.body.error.details.retryable, undefined)
+  const flaggedConflict = mapUpstreamError(409, {
+    error: { type: 'invalid_request_error', message: 'tool_result replayed', details: { retryable: false } },
+  })
+  assert.equal(flaggedConflict.body.error.details.retryable, false)
+
+  // The one 409 that is terminal on its own: CRAG says this submission's partial
+  // output cannot be replayed. The type alone carries the verdict, so the hint
+  // holds without a message or an explicit flag (#1518).
+  for (const body of [
+    {
+      error: {
+        type: 'partial_provider_output_nonretryable',
+        message: 'Provider output for this continuation was interrupted and cannot be replayed.',
+      },
+    },
+    { error: { type: 'partial_provider_output_nonretryable' } },
+  ]) {
+    const nonretryable = mapUpstreamError(409, body)
+    assert.equal(nonretryable.status, 409)
+    assert.equal(nonretryable.body.error.details.retryable, false)
+  }
+
+  // Safe diagnostic metadata from CRAG's partial-continuation 409 is preserved
+  // while unknown/nested fields are dropped and retryable stays false.
+  const detailedPartial = mapUpstreamError(409, {
+    error: {
+      type: 'partial_provider_output_nonretryable',
+      message:
+        'Provider output for this continuation was interrupted and cannot be replayed immediately. Wait 20s before retrying.',
+      details: {
+        retryable: true,
+        prior_reason: 'client_cancelled',
+        interrupted_at: 1795495209,
+        retry_after_sec: 20,
+        recovery_attempts: 1,
+        max_recoveries: 2,
+        recovery_exhausted: false,
+        internal_secret: 'must_not_leak',
+        nested: { nope: true },
+      },
+    },
+  })
+  assert.equal(detailedPartial.status, 409)
+  assert.equal(detailedPartial.body.error.details.retryable, false)
+  assert.equal(detailedPartial.body.error.details.prior_reason, 'client_cancelled')
+  assert.equal(detailedPartial.body.error.details.interrupted_at, 1795495209)
+  assert.equal(detailedPartial.body.error.details.retry_after_sec, 20)
+  assert.equal(detailedPartial.body.error.details.recovery_attempts, 1)
+  assert.equal(detailedPartial.body.error.details.max_recoveries, 2)
+  assert.equal(detailedPartial.body.error.details.recovery_exhausted, false)
+  assert.equal(detailedPartial.body.error.details.internal_secret, undefined)
+  assert.equal(detailedPartial.body.error.details.nested, undefined)
+
+  // Capacity errors keep the panel's own Retry-After policy: a client must still
+  // retry a 429/529, so no terminal hint is attached there.
+  const limited = mapUpstreamError(429, {
+    error: { type: 'rate_limit_error', message: 'slow down', details: { retryable: false } },
+  })
+  assert.equal(limited.status, 429)
+  assert.equal(limited.body.error.details.retryable, undefined)
+  const overloaded = mapUpstreamError(529, {
+    error: { type: 'overloaded_error', message: 'busy', details: { retryable: false } },
+  })
+  assert.equal(overloaded.body.error.details.retryable, undefined)
+})
+
+test('retryAfterSeconds reads delta seconds and HTTP dates', () => {
+  const now = Date.parse('2026-10-06T00:00:00Z')
+  assert.equal(retryAfterSeconds('2.2', now), 3)
+  assert.equal(retryAfterSeconds('Tue, 06 Oct 2026 00:00:30 GMT', now), 30)
+  assert.equal(retryAfterSeconds('0', now), null)
+  assert.equal(retryAfterSeconds('', now), null)
+  assert.equal(retryAfterSeconds('soon', now), null)
+})
+
+test('pool-wide cooldowns: 529 overload cooldown is capacity, 429 cooldown is a 429', () => {
+  const capacity = rewritePoolErrorForClient(null, { error: { code: 'pool_overload_cooldown' } })
+  assert.equal(capacity.status, 529)
+  assert.equal(capacity.body.error.code, 'pool_overloaded')
+  const limited = rewritePoolErrorForClient(null, { error: { code: 'pool_rate_limited' } })
+  assert.equal(limited.status, 429)
+  assert.equal(limited.body.error.type, 'rate_limit_error')
+  assert.equal(limited.body.error.code, 'upstream_rate_limit')
+  assert.ok(limited.retryAfterSec >= 1)
+})
+
+test('Fable pool quota keeps its 429 and model-specific message at the client boundary', () => {
+  const limited = rewritePoolErrorForClient(null, { error: { code: 'pool_fable_rate_limited' } })
+  assert.equal(limited.status, 429)
+  assert.equal(limited.body.error.type, 'rate_limit_error')
+  assert.equal(limited.body.error.code, 'upstream_rate_limit')
+  assert.match(limited.body.error.message, /Fable/)
+  assert.ok(limited.retryAfterSec >= 1)
+})
+
+test('poolErrorKind separates capacity from nothing-eligible and leaves upstream errors alone', () => {
+  assert.equal(poolErrorKind('pool_overloaded'), 'overloaded')
+  assert.equal(poolErrorKind('account_pool_exhausted'), 'unavailable')
+  assert.equal(poolErrorKind('api_pool_exhausted'), 'unavailable')
+  assert.equal(poolErrorKind('upstream_error', 'No eligible Claude accounts remain'), 'unavailable')
+  assert.equal(poolErrorKind('upstream_rate_limit', 'Rate limit exceeded'), null)
+  assert.equal(poolErrorKind('incomplete_response'), null)
+})
+
+test('#1215: 410 Gone forwards allowlisted continuation expiration reason and drops unknown fields', () => {
+  for (const reason of ['waiting_expired', 'handoff_expired', 'receipt_expired', 'cancelled']) {
+    const mapped = mapUpstreamError(410, {
+      error: {
+        type: 'invalid_request_error',
+        message: 'MCP continuation is no longer available',
+        details: { retryable: false, reason, internal_secret: 'must_not_leak' },
+      },
+    })
+    assert.equal(mapped.status, 410)
+    assert.equal(mapped.body.error.details.retryable, false)
+    assert.equal(mapped.body.error.details.reason, reason)
+    assert.equal(mapped.body.error.details.internal_secret, undefined)
+  }
+
+  const unknownReason = mapUpstreamError(410, {
+    error: {
+      type: 'invalid_request_error',
+      message: 'gone',
+      details: { retryable: false, reason: 'arbitrary_untrusted_text' },
+    },
+  })
+  assert.equal(unknownReason.status, 410)
+  assert.equal(unknownReason.body.error.details.retryable, false)
+  assert.equal(unknownReason.body.error.details.reason, undefined)
+})
+
+test('#1845: sanitizeErrorDetailsForLog, extractErrorLogFields, and resolveLoggedErrorCode preserve safe #1705/410 diagnostics without leaking secrets', () => {
+  assert.equal(sanitizeErrorToken('partial_provider_output_nonretryable'), 'partial_provider_output_nonretryable')
+  assert.equal(sanitizeErrorToken('sk-ant-oat01-ABCDEFGH12345678'), null)
+  assert.equal(sanitizeErrorToken('Bearer secret'), null)
+  assert.equal(sanitizeErrorToken('has spaces'), null)
+
+  // CRAG 409 partial_provider_output_nonretryable without body.error.code
+  const raw409 = {
+    status: 409,
+    body: {
+      error: {
+        type: 'partial_provider_output_nonretryable',
+        message: 'Provider output interrupted',
+        details: {
+          retryable: true,
+          prior_reason: 'client_cancelled',
+          interrupted_at: 1795495209,
+          retry_after_sec: 20,
+          recovery_attempts: 1,
+          max_recoveries: 2,
+          recovery_exhausted: false,
+          internal_secret: 'sk-ant-oat01-must-not-leak',
+          nested: { prompt: 'secret' },
+        },
+      },
+    },
+  }
+  const mapped409 = mapUpstreamError(raw409.status, raw409.body)
+  const fields409 = extractErrorLogFields(raw409, mapped409)
+  assert.equal(fields409.upstream_type, 'partial_provider_output_nonretryable')
+  assert.deepEqual(fields409.error_details, {
+    upstream_type: 'partial_provider_output_nonretryable',
+    retryable: false,
+    prior_reason: 'client_cancelled',
+    interrupted_at: 1795495209,
+    retry_after_sec: 20,
+    recovery_attempts: 1,
+    max_recoveries: 2,
+    recovery_exhausted: false,
+  })
+  assert.equal(
+    resolveLoggedErrorCode({
+      explicitCode: raw409.body.error.code || null,
+      mappedCode: mapped409.body.error.code,
+      upstreamType: fields409.upstream_type,
+      fallbackCode: 'upstream_error',
+    }),
+    'partial_provider_output_nonretryable',
+  )
+
+  // ISO-8601 interrupted_at is also accepted while arbitrary strings are rejected.
+  const isoDetails = sanitizeErrorDetailsForLog({
+    interrupted_at: '2026-11-26T00:00:00.000Z',
+    prior_reason: 'upstream_timeout',
+  })
+  assert.deepEqual(isoDetails, {
+    prior_reason: 'upstream_timeout',
+    interrupted_at: '2026-11-26T00:00:00.000Z',
+  })
+  assert.equal(sanitizeErrorDetailsForLog({ interrupted_at: 'not-a-timestamp' }), null)
+
+  // 410 Gone enforces CONTINUATION_GONE_REASONS allowlist.
+  const raw410 = {
+    status: 410,
+    body: {
+      error: {
+        type: 'invalid_request_error',
+        message: 'gone',
+        details: { retryable: false, reason: 'handoff_expired', raw_prompt: 'secret' },
+      },
+    },
+  }
+  const mapped410 = mapUpstreamError(410, raw410.body)
+  const fields410 = extractErrorLogFields(raw410, mapped410)
+  assert.equal(fields410.upstream_type, 'invalid_request_error')
+  assert.deepEqual(fields410.error_details, {
+    upstream_type: 'invalid_request_error',
+    retryable: false,
+    reason: 'handoff_expired',
+  })
+  assert.equal(
+    sanitizeErrorDetailsForLog({ reason: 'untrusted_reason', retryable: false }, { status: 410 }).reason,
+    undefined,
+  )
+
+  // Generic 'upstream_error' fallback does not clobber mappedCode or specific upstream_type.
+  assert.equal(
+    resolveLoggedErrorCode({
+      explicitCode: null,
+      mappedCode: 'upstream_rate_limit',
+      upstreamType: 'rate_limit_error',
+      fallbackCode: 'upstream_error',
+    }),
+    'upstream_rate_limit',
+  )
+  assert.equal(
+    resolveLoggedErrorCode({
+      explicitCode: null,
+      mappedCode: 'upstream_error',
+      upstreamType: 'partial_provider_output_nonretryable',
+      fallbackCode: 'upstream_error',
+    }),
+    'partial_provider_output_nonretryable',
+  )
+  assert.equal(
+    resolveLoggedErrorCode({
+      explicitCode: 'tool_turn_expired',
+      mappedCode: 'upstream_invalid_request',
+      upstreamType: 'invalid_request_error',
+      fallbackCode: 'upstream_error',
+    }),
+    'tool_turn_expired',
+  )
+})
