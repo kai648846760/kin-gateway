@@ -394,6 +394,18 @@ export function planWindowStatus(plan, windowKey, { userId, usageRepo, accountsR
 }
 
 /**
+ * The plans one API key may draw on: the user's plans in the user's order,
+ * narrowed to the key's bound plan ids when it has any. Each request is still
+ * attributed to exactly one of them (assertPlanAvailable), so a key bound to
+ * several plans uses them one after another and never charges twice.
+ */
+export function plansForKey(userPlans, keyPlanIds) {
+  const list = Array.isArray(userPlans) ? userPlans.filter(Boolean) : []
+  const bound = Array.isArray(keyPlanIds) ? keyPlanIds.map(String) : []
+  return bound.length ? list.filter((plan) => bound.includes(plan.id)) : list
+}
+
+/**
  * 多套餐排队门控:按绑定顺序找到第一个所有适用窗口剩余 ≥1% 的套餐并归属它;
  * 全部套餐打满才拒绝(报第一个套餐的拒绝原因)。fable 模型只过 Fable 窗口
  * (套餐未配置 fable 时回退 5h/7d)。没有套餐不限。

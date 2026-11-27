@@ -107,7 +107,7 @@ import {
   syncPrices,
 } from './price-catalog.mjs'
 import { buildPricing } from './pricing-view.mjs'
-import { publicKeyView } from './api-keys.mjs'
+import { normalizeKeyPlanIds, publicKeyView } from './api-keys.mjs'
 import {
   assertKeyResourceOwnership,
   assertVmScope,
@@ -830,6 +830,17 @@ export function createPanelHandler(ctx) {
         },
       })
     }
+  }
+
+  /** A key may only bind plans its owner has; empty = all of the owner's plans. */
+  function validKeyPlanIds(value, ownerUserId) {
+    const ids = normalizeKeyPlanIds(value)
+    if (!ids.length) return []
+    const owned = new Set((plansStore?.listUserPlans(ownerUserId) || []).map((plan) => plan.id))
+    if (ids.some((id) => !owned.has(id))) {
+      throw Object.assign(new Error('只能绑定该用户已有的套餐'), { status: 400, code: 'plan_not_owned' })
+    }
+    return ids
   }
 
   function normalizePanelApiKeyInput(body = {}, req) {
@@ -2121,6 +2132,7 @@ export function createPanelHandler(ctx) {
             allowed_vms: scope.allowed_vms,
             vm_pool_id: scope.vm_pool_id,
             allowed_models: body?.allowed_models,
+            plan_ids: validKeyPlanIds(body?.plan_ids, input.user_id),
             max_concurrency: body?.max_concurrency ?? defaultConc,
             default_concurrency: defaultConc,
             quota_requests: input.quota_requests,
@@ -2254,6 +2266,7 @@ export function createPanelHandler(ctx) {
               })
             }
           }
+          if (Object.hasOwn(body || {}, 'plan_ids')) input.plan_ids = validKeyPlanIds(body.plan_ids, currentRec?.user_id)
           const rec = apiKeyStore.update(id, input)
           if (!rec) {
             return json(res, 404, { ok: false, error: { message: 'api key not found' } })

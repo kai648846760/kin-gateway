@@ -42,7 +42,7 @@ need_root() { [ "$(id -u)" = 0 ] || die "请用 root 运行（sudo）"; }
 env_get() { # name [file]
   local f="${2:-$INSTALL_DIR/.env}"
   [ -f "$f" ] || return 0
-  grep -E "^$1=" "$f" | tail -n1 | cut -d= -f2- | tr -d "'\"\r"
+  { grep -E "^$1=" "$f" || true; } | tail -n1 | cut -d= -f2- | tr -d "'\"\r"
 }
 
 env_set() { # name value — only fills an empty or missing key
@@ -80,11 +80,18 @@ git_auth() {
 
 compose() { (cd "$INSTALL_DIR" && docker compose -p "$PROJECT" "${COMPOSE_FILES[@]}" "$@"); }
 
+# A tree copied in by another user (rsync -a, tar) is "dubious ownership" to
+# root's git; trust exactly the install dir.
+ensure_git_safe() {
+  git config --global --get-all safe.directory 2>/dev/null | grep -qxF "$INSTALL_DIR" \
+    || git config --global --add safe.directory "$INSTALL_DIR"
+}
+
 local_version() { tr -d '[:space:]' <"$INSTALL_DIR/VERSION" 2>/dev/null || echo "0.0.0"; }
 
 latest_tag() {
   git_auth ls-remote --tags --refs "https://github.com/${REPO}.git" 'v*' 2>/dev/null \
-    | awk -F/ '{print $3}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1
+    | awk -F/ '{print $3}' | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n1 || true
 }
 
 version_gt() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" = "$1" ]; }
@@ -111,7 +118,10 @@ install_deps() {
   done
 }
 
-ensure_env() {
+# Fresh install only: generate every secret. Never run on an existing install —
+# a new KIN_DB_SECRET would orphan all API keys, a new POSTGRES_PASSWORD would
+# not match the initialized database, a new admin password would lock you out.
+ensure_env_fresh() {
   local f="$INSTALL_DIR/.env"
   if [ ! -f "$f" ]; then
     cp "$INSTALL_DIR/.env.example" "$f"
@@ -126,8 +136,15 @@ ensure_env() {
     sed -i '/^KIN_ADMIN_PASSWORD=/d' "$f"
     printf 'KIN_ADMIN_PASSWORD=%s\n' "$(rand_hex | cut -c1-16)" >>"$f"
   fi
+  ensure_env_update
+}
+
+# Update: only the update source; never touches secrets or passwords.
+ensure_env_update() {
+  local f="$INSTALL_DIR/.env"
+  [ -f "$f" ] || die "$f 不存在"
   env_set KIN_GITHUB_REPO "$REPO"
-  [ -n "$(token)" ] && env_set KIN_GITHUB_TOKEN "$(token)"
+  if [ -n "$(token)" ]; then env_set KIN_GITHUB_TOKEN "$(token)"; fi
   chmod 600 "$f"
 }
 
@@ -250,7 +267,7 @@ cmd_install() {
   mkdir -p "$(dirname "$INSTALL_DIR")"
   git_auth clone -q --branch "$tag" "https://github.com/${REPO}.git" "$INSTALL_DIR"
   chmod +x "$INSTALL_DIR/install.sh"
-  ensure_env
+  ensure_env_fresh
   build_and_start || die "服务没有通过健康检查：cd $INSTALL_DIR && docker compose -p $PROJECT logs $SERVICE"
   install_units
   cmd_auto_update on >/dev/null
@@ -266,6 +283,7 @@ cmd_install() {
 cmd_update() {
   need_root
   [ -d "$INSTALL_DIR/.git" ] || die "$INSTALL_DIR 不是安装目录，先执行 install"
+  ensure_git_safe
   local up="$INSTALL_DIR/$UPGRADE_DIR_REL" requested=""
   # Consume the panel's request first, so the path unit never re-fires on it.
   if [ "${FROM_AGENT:-0}" = 1 ] && [ -f "$up/request.json" ]; then
@@ -306,7 +324,7 @@ cmd_apply() {
   mkdir -p "$up"
   exec > >(tee -a "$up/upgrade.log") 2>&1
   cd "$INSTALL_DIR"
-  ensure_env
+  ensure_env_update
   if build_and_start; then
     refresh_slots
     write_status succeeded "updated ${APPLY_FROM} -> ${APPLY_TO}"

@@ -700,7 +700,7 @@ export function createHandleProtocol(deps) {
     // 套餐门控(多套餐排队):fable 模型只看 Fable 窗口,其余看 5h/7d;
     // 通过的套餐记入 req.planAttribution,本次花费归属它。
     if (deps.checkPlanQuota && req.apiKeyRecord?.user_id) {
-      const planGate = deps.checkPlanQuota(req.apiKeyRecord.user_id, inbound?.model || routeMeta?.routeModel || '')
+      const planGate = deps.checkPlanQuota(req.apiKeyRecord.user_id, inbound?.model || routeMeta?.routeModel || '', req.apiKeyRecord)
       if (!planGate.ok) {
         logBag.error_code = 'plan_quota_exhausted'
         logBag.error_message = planGate.message || '当前额度不足'
@@ -2267,7 +2267,7 @@ export function createHandleProtocol(deps) {
     }
     logBag.model = typeof body?.model === 'string' ? body.model : null
     if (deps.checkPlanQuota && req.apiKeyRecord?.user_id) {
-      const planGate = deps.checkPlanQuota(req.apiKeyRecord.user_id, typeof body?.model === 'string' ? body.model : '')
+      const planGate = deps.checkPlanQuota(req.apiKeyRecord.user_id, typeof body?.model === 'string' ? body.model : '', req.apiKeyRecord)
       if (!planGate.ok) {
         logBag.error_code = 'plan_quota_exhausted'
         logBag.error_message = planGate.message || '当前额度不足'
@@ -2490,7 +2490,7 @@ export function createHandleProtocol(deps) {
     }
     logBag.model = typeof body?.model === 'string' ? body.model : null
     if (deps.checkPlanQuota && req.apiKeyRecord?.user_id) {
-      const planGate = deps.checkPlanQuota(req.apiKeyRecord.user_id, typeof body?.model === 'string' ? body.model : '')
+      const planGate = deps.checkPlanQuota(req.apiKeyRecord.user_id, typeof body?.model === 'string' ? body.model : '', req.apiKeyRecord)
       if (!planGate.ok) {
         logBag.error_code = 'plan_quota_exhausted'
         logBag.error_message = planGate.message || '当前额度不足'

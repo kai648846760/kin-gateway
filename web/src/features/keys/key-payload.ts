@@ -18,6 +18,8 @@ export type KeyLimitsDraft = {
   vm_pool_id?: string
   /** 逗号、空格或换行分隔；留空不限。 */
   allowed_models: string
+  /** 绑定的套餐；空 = 可用全部套餐。只在显示了套餐选择时提交。 */
+  plan_ids?: string[]
 }
 
 function nonNegative(value: number, label: string): number {
@@ -101,6 +103,7 @@ export function keyLimitsPayload(
     throw new Error(`允许的模型最多 ${KEY_ALLOWED_MODELS_MAX} 个`)
   }
   body.allowed_models = allowed_models
+  if (draft.plan_ids) body.plan_ids = [...new Set(draft.plan_ids)]
   if (mode === 'create') {
     body.name = draft.name.trim()
     const days = nonNegative(draft.expires_in_days, '有效期')

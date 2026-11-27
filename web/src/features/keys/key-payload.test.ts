@@ -191,3 +191,23 @@ describe('API key limit payload', () => {
     expect(tenantTampered.group_type).toBe('all')
   })
 })
+
+describe('key plan binding', () => {
+  const base = {
+    name: 'k',
+    category: 'oauth' as const,
+    max_concurrency: 0,
+    quota_requests: 0,
+    quota_usd: 0,
+    rpm: 0,
+    expires_in_days: 0,
+    group_type: 'all' as const,
+    allowed_vms: [],
+    allowed_models: '',
+  }
+  it('sends the bound plans only when the selector was shown', () => {
+    expect(keyLimitsPayload(base, 'create', { isAdmin: false })).not.toHaveProperty('plan_ids')
+    expect(keyLimitsPayload({ ...base, plan_ids: [] }, 'create', { isAdmin: false }).plan_ids).toEqual([])
+    expect(keyLimitsPayload({ ...base, plan_ids: ['a', 'b', 'a'] }, 'edit', { isAdmin: false }).plan_ids).toEqual(['a', 'b'])
+  })
+})

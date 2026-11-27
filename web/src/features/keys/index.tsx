@@ -37,6 +37,7 @@ import {
   maskApiKeyItem,
   plaintextFromPayload,
 } from './key-format'
+import { plansQueryOptions } from '@/features/plans/queries'
 import { KeyLimitsDialog } from './key-limits-dialog'
 import { keyLimitsPayload, type KeyLimitsDraft } from './key-payload'
 import { KeyRevealDialog, type RevealedKey } from './key-reveal-dialog'
@@ -53,6 +54,10 @@ export function KeysPage() {
   const me = useQuery(meQueryOptions())
   const isAdmin = me.data?.role === 'admin'
   const pools = useQuery({ ...vmPoolsQueryOptions(), enabled: isAdmin })
+  // A tenant binds its own keys to its plans (GET /plans returns only its own).
+  const myPlans = useQuery({ ...plansQueryOptions(), enabled: me.isSuccess && !isAdmin })
+  const planOptions = isAdmin ? undefined : (myPlans.data?.items || []).map((p) => ({ id: p.id, name: p.name }))
+  const planName = new Map((myPlans.data?.items || []).map((p) => [p.id, p.name]))
   const vms = useQuery(vmsListQueryOptions())
   const vmItems = vms.data?.items || []
   const [createOpen, setCreateOpen] = useState(false)
@@ -243,6 +248,13 @@ export function KeysPage() {
                 <KeyRow
                   key={k.id}
                   item={k}
+                  plansText={
+                    isAdmin
+                      ? undefined
+                      : (k.plan_ids || []).length
+                        ? `套餐：${(k.plan_ids || []).map((id) => planName.get(id) || '已移除的套餐').join('、')}`
+                        : '可用全部套餐'
+                  }
                   busy={
                     toggle.isPending ||
                     resetQuota.isPending ||
@@ -280,6 +292,7 @@ export function KeysPage() {
         channels={isAdmin ? channels.data?.items || [] : undefined}
         channelsLoading={channels.isPending}
         channelsError={channels.isError}
+        plans={planOptions}
         onSubmit={(draft) => create.mutate(draft)}
       />
       <KeyLimitsDialog
@@ -296,6 +309,7 @@ export function KeysPage() {
         channels={isAdmin ? channels.data?.items || [] : undefined}
         channelsLoading={channels.isPending}
         channelsError={channels.isError}
+        plans={planOptions}
         pending={edit.isPending}
         onSubmit={(draft) => {
           if (!editId) return
@@ -357,6 +371,7 @@ function draftName(payload: unknown): string | undefined {
 
 function KeyRow({
   item,
+  plansText,
   busy,
   onView,
   onCopy,
@@ -368,6 +383,7 @@ function KeyRow({
   onDelete,
 }: {
   item: ApiKeyItem
+  plansText?: string
   busy: boolean
   onView: () => void
   onCopy: () => void
@@ -394,6 +410,7 @@ function KeyRow({
           {fmtNum(item.requests || 0)} 请求
           {item.inflight ? ` · ${item.inflight} 进行中` : ''}
         </div>
+        {plansText ? <div className='text-xs text-muted-foreground'>{plansText}</div> : null}
       </TableCell>
       <TableCell>
         <div className='flex flex-wrap items-center gap-1'>

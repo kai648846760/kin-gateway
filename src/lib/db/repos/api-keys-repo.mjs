@@ -55,6 +55,7 @@ const COLUMNS = [
   'window_7d_start',
   'ip_whitelist',
   'ip_blacklist',
+  'plan_ids',
   'deleted_at',
 ]
 
@@ -91,7 +92,7 @@ function toValue(rec, c) {
     if (c === 'category') return 'oauth'
     if (c === 'group_type') return 'all'
     if (c === 'permission_tier') return 'platform'
-    if (c === 'allowed_vms' || c === 'allowed_models' || c === 'allowed_endpoints') {
+    if (c === 'allowed_vms' || c === 'allowed_models' || c === 'allowed_endpoints' || c === 'plan_ids') {
       return '[]'
     }
     return NUMERIC_DEFAULT_0.has(c) ? 0 : null

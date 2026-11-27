@@ -11,6 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -101,6 +102,7 @@ export function KeyLimitsDialog({
   channels,
   channelsLoading,
   channelsError,
+  plans,
 }: {
   mode: 'create' | 'edit'
   open: boolean
@@ -115,6 +117,8 @@ export function KeyLimitsDialog({
   channels?: ApiEndpoint[]
   channelsLoading?: boolean
   channelsError?: boolean
+  /** The key owner's plans. Given → the key can be bound to some of them. */
+  plans?: { id: string; name: string }[]
 }) {
   const [draft, setDraft] = useState<KeyLimitsDraft>(blankDraft())
 
@@ -144,10 +148,11 @@ export function KeyLimitsDialog({
           group === 'all' || group === 'pool' ? [] : initial.allowed_vms || [],
         ...(pools ? { vm_pool_id: initial.vm_pool_id || '' } : {}),
         allowed_models: (initial.allowed_models || []).join(', '),
+        ...(plans ? { plan_ids: initial.plan_ids || [] } : {}),
       })
       return
     }
-    setDraft(blankDraft())
+    setDraft({ ...blankDraft(), ...(plans ? { plan_ids: [] } : {}) })
     // pools is only the option list. Reloading it must not wipe an open form.
   }, [open, mode, initial])
 
@@ -475,6 +480,38 @@ export function KeyLimitsDialog({
                 </Field>
               </div>
             ))}
+          {plans && plans.length > 0 ? (
+            <div className='space-y-2 sm:col-span-2'>
+              <Label>可用套餐</Label>
+              <div className='flex flex-wrap gap-x-5 gap-y-2 rounded-md border p-3'>
+                {plans.map((plan) => {
+                  const checked = (draft.plan_ids || []).includes(plan.id)
+                  return (
+                    <label key={plan.id} className='flex cursor-pointer items-center gap-2 text-sm'>
+                      <Checkbox
+                        checked={checked}
+                        onCheckedChange={(on) =>
+                          setDraft((d) => {
+                            const cur = d.plan_ids || []
+                            return {
+                              ...d,
+                              plan_ids: on ? [...cur, plan.id] : cur.filter((id) => id !== plan.id),
+                            }
+                          })
+                        }
+                      />
+                      {plan.name}
+                    </label>
+                  )
+                })}
+              </div>
+              <p className='text-xs text-muted-foreground'>
+                {(draft.plan_ids || []).length === 0
+                  ? '不选 = 这个密钥可用你的全部套餐。'
+                  : '这个密钥只消耗所选套餐的额度；选了多个时按套餐顺序依次使用，前一个用完才用下一个，不会重复扣费。'}
+              </p>
+            </div>
+          ) : null}
           <div className='sm:col-span-2'>
             <Field label='允许的模型'>
               <Input

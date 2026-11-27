@@ -106,6 +106,21 @@ export function plainApiKey(rec) {
   return null
 }
 
+/** A key's bound plans: unique ids, in the order given. Empty = all of its user's plans. */
+export function normalizeKeyPlanIds(value) {
+  const list = Array.isArray(value) ? value : []
+  return [...new Set(list.map((v) => String(v ?? '').trim()).filter(Boolean))].slice(0, 50)
+}
+
+export function parseKeyPlanIds(value) {
+  if (Array.isArray(value)) return normalizeKeyPlanIds(value)
+  try {
+    return normalizeKeyPlanIds(JSON.parse(String(value || '[]')))
+  } catch {
+    return []
+  }
+}
+
 export function publicKeyView(rec, { reveal = false } = {}) {
   if (!rec) return null
   const plain = plainApiKey(rec)
@@ -146,6 +161,7 @@ export function publicKeyView(rec, { reveal = false } = {}) {
     allowed_endpoints: keyTierPolicyFromRecord(rec).allowed_endpoints,
     ...keyScopeFromRecord(rec),
     allowed_models: parseKeyAllowedModels(rec.allowed_models),
+    plan_ids: parseKeyPlanIds(rec.plan_ids),
     inflight: undefined, // filled by store.snapshot
   }
 }
@@ -333,6 +349,7 @@ export class ApiKeyStore {
       ),
       api_endpoint_id: category === 'api' || category === 'all' ? (input.api_endpoint_id ?? null) : null,
       allowed_models: JSON.stringify(normalizeKeyAllowedModels(input.allowed_models)),
+      plan_ids: JSON.stringify(normalizeKeyPlanIds(input.plan_ids)),
     }
     if (rec.expires_at && Number.isNaN(Date.parse(rec.expires_at))) {
       throw Object.assign(new Error('invalid expires_at'), { code: 'invalid_expires_at' })
@@ -396,6 +413,9 @@ export class ApiKeyStore {
     if (scope) Object.assign(rec, storedKeyScope(scope))
     if (Object.hasOwn(patch, 'allowed_models')) {
       rec.allowed_models = JSON.stringify(normalizeKeyAllowedModels(patch.allowed_models))
+    }
+    if (Object.hasOwn(patch, 'plan_ids')) {
+      rec.plan_ids = JSON.stringify(normalizeKeyPlanIds(patch.plan_ids))
     }
     rec.updated_at = nowIso()
     const updated = this.repo.update(rec)

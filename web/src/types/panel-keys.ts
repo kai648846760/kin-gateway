@@ -38,6 +38,8 @@ export type ApiKeyItem = {
   vm_pool_name?: string | null
   /** 允许的模型（按客户端请求里的名字精确匹配，不分大小写）。空 = 不限。 */
   allowed_models?: string[]
+  /** Bound plans; empty = all of the owner's plans. */
+  plan_ids?: string[]
 }
 
 export type VmPool = {

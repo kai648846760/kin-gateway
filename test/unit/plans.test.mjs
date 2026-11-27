@@ -12,6 +12,7 @@ import {
   isFableModel,
   makePlanGateErrorBody,
   planWindowStatus,
+  plansForKey,
 } from '../../src/lib/admin/plans.mjs'
 
 function store(t) {
@@ -414,4 +415,26 @@ test('fable auto:官方金额是美分,月度上限换算成美元即总额;没�
   assert.equal(d.limit_type, 'plan_fable')
   const d2 = assertPlanAvailable(plan, 'u1', { model: 'claude-sonnet-4-5', accountsRepo: offRepo, usageRepo: repo, plansRepo: s })
   assert.equal(d2.ok, true)
+})
+
+test('密钥绑定套餐:只消耗所选套餐,仍按用户的套餐顺序依次扣减;不选 = 全部套餐', (t) => {
+  const s = store(t)
+  const a = s.create({ name: 'KA', mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 1000 })
+  const b = s.create({ name: 'KB', mode_5h: 'fixed', limit_5h: 20, mode_7d: 'fixed', limit_7d: 1000 })
+  const c = s.create({ name: 'KC', mode_5h: 'fixed', limit_5h: 30, mode_7d: 'fixed', limit_7d: 1000 })
+  s.setUserPlans('u1', [a.id, b.id, c.id])
+  const mine = s.listUserPlans('u1')
+  assert.deepEqual(plansForKey(mine, []).map((p) => p.name), ['KA', 'KB', 'KC'])
+  // 绑定顺序写反了也按用户的顺序;只剩所选的两个
+  assert.deepEqual(plansForKey(mine, [c.id, a.id]).map((p) => p.name), ['KA', 'KC'])
+  // 依次消费:A 花满 → 归属 C(B 没绑定,不会被这个密钥用到)
+  const spent = (byPlan) => ({ sumUserCost: (u, since, opts = {}) => byPlan[opts.planId] || 0 })
+  const d = assertPlanAvailable(plansForKey(mine, [a.id, c.id]), 'u1', { usageRepo: spent({ [a.id]: 10 }) })
+  assert.equal(d.ok, true)
+  assert.equal(d.plan.id, c.id)
+  // 所选套餐都花满 → 拒绝(哪怕 B 还有余额)
+  const full = assertPlanAvailable(plansForKey(mine, [a.id, c.id]), 'u1', { usageRepo: spent({ [a.id]: 10, [c.id]: 30 }) })
+  assert.equal(full.ok, false)
+  // 绑定的套餐都已从用户身上移除 → 没有可用套餐
+  assert.deepEqual(plansForKey(mine, ['gone']), [])
 })

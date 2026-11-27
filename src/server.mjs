@@ -61,7 +61,7 @@ import { VmTestScheduleRunner } from './lib/admin/vm-test-schedule.mjs'
 import { StickyRouter } from './lib/pool/sticky-router.mjs'
 import { AccountQuota } from './lib/pool/account-quota.mjs'
 import { normalizeTiers } from './lib/pool/quota-tiers.mjs'
-import { ApiKeyStore, makeApiKeyGateError } from './lib/admin/api-keys.mjs'
+import { ApiKeyStore, makeApiKeyGateError, parseKeyPlanIds } from './lib/admin/api-keys.mjs'
 import { keyScopeFromRequest, keyTierPolicyFromRecord } from './lib/admin/key-scope.mjs'
 import { VM_ORIGIN, ownerScopeFromRequest } from './lib/admin/resource-owner.mjs'
 import { filterModelCatalogForKey } from './lib/admin/key-models.mjs'
@@ -72,7 +72,7 @@ import { ApiScheduler } from './lib/pool/api-scheduler.mjs'
 import { apiScheduleScope, resolveInferenceBackend } from './lib/pool/api-protocol.mjs'
 import { bootApiKernel, apiKernelSnapshot } from './lib/transport/api-kernel-client.mjs'
 import { PanelUserStore } from './lib/admin/panel-users.mjs'
-import { PlanStore, assertPlanAvailable, makePlanGateErrorBody } from './lib/admin/plans.mjs'
+import { PlanStore, assertPlanAvailable, makePlanGateErrorBody, plansForKey } from './lib/admin/plans.mjs'
 import { RequestLogStore } from './lib/admin/request-log.mjs'
 import {
   bindVmProxy,
@@ -1086,9 +1086,16 @@ const handleKeySelf = createKeySelfHandler({
  * 套餐门控(计费端点专用,鉴权后、拿到 model 时调用):用户名下多套餐按绑定
  * 顺序排队,第一个适用窗口有剩余的套餐归属本次请求;全部打满返回 402 错误体。
  */
-function planQuotaGate(userId, model) {
-  const plans = plansStore.listUserPlans(userId)
+function planQuotaGate(userId, model, keyRecord = null) {
+  let plans = plansStore.listUserPlans(userId)
   if (!plans.length) return { ok: true, plan: null }
+  // A key bound to some of the user's plans draws only on those, still in the
+  // user's order (one plan per request, so nothing is charged twice).
+  plans = plansForKey(plans, parseKeyPlanIds(keyRecord?.plan_ids))
+  if (!plans.length) {
+    const gate = makePlanGateErrorBody({ message: '当前额度不足', limit_type: 'plan_unbound', mode: null, remaining: 0 })
+    return { ok: false, status: gate.status, body: gate.body, message: '当前额度不足', limit_type: 'plan_unbound' }
+  }
   const decision = assertPlanAvailable(plans, userId, {
     model,
     usageRepo: requestLog.repo,
