@@ -81,6 +81,8 @@ const FEISHU_WEBHOOK =
   /^https:\/\/(?:open\.feishu\.cn|open\.larksuite\.com)\/open-apis\/bot\/v2\/hook\/[A-Za-z0-9_-]{8,128}$/
 const FEISHU_WEBHOOK_FORMAT_ERROR = '请填写飞书或 Lark 群自定义机器人的 HTTPS Webhook 地址'
 const FEISHU_TEXT_MAX_BYTES = 3000
+// Telegram sendMessage 上限 4096 字符,留一点余量给截断标记。
+const TELEGRAM_TEXT_MAX_CHARS = 4000
 
 const EVENT_TITLES = {
   pool_empty: '账号池无可用账号',
@@ -822,7 +824,7 @@ export async function sendTelegramNotify(cfg, message, opts = {}) {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       chat_id: tg.chat_id,
-      text: String(message.text || message.title || 'KIN'),
+      text: truncateChars(String(message.text || message.title || 'KIN'), TELEGRAM_TEXT_MAX_CHARS),
       disable_web_page_preview: true,
     }),
     signal: opts.signal,
@@ -863,6 +865,11 @@ function redactWecomError(text, cfg) {
     if (secret) out = out.split(secret).join('***')
   }
   return out.slice(0, 180)
+}
+
+function truncateChars(text, max) {
+  const chars = Array.from(text)
+  return chars.length <= max ? text : `${chars.slice(0, max - 2).join('')}\n…`
 }
 
 function truncateUtf8(text, maxBytes) {
@@ -999,10 +1006,13 @@ function feishuCard(message) {
     if (message.issues?.length) {
       section('今日不可用 / 失效', textBlock(message.issues))
     }
+    for (const s of message.sections || []) {
+      if (s?.lines?.length) section(String(s.title || ''), textBlock(s.lines))
+    }
   }
   if (!elements.length) elements.push(textBlock([String(message.text || message.title || 'KIN')]))
   if (message.eventType !== 'test' && (message.time || message.consoleLink)) elements.push({ tag: 'hr' })
-  if (message.time) elements.push(paragraph(`${message.time} · 北京时间`))
+  if (message.time) elements.push(paragraph(`${message.time} · ${message.timeZoneLabel || '北京时间'}`))
   if (/^https?:\/\//i.test(message.consoleLink || '')) {
     elements.push({
       tag: 'button',
@@ -1094,8 +1104,17 @@ export function isNotifyChannel(channel) {
   return Object.hasOwn(NOTIFY_CHANNELS, channel)
 }
 
-export async function dispatchNotify(cfg, message, opts = {}) {
+/** 渠道只认 { title, text, … }:纯字符串按「首行 = 标题、全文 = 正文」包一层。 */
+export function asNotifyMessage(message) {
+  if (message && typeof message === 'object') return message
+  const text = String(message ?? '')
+  const title = text.split('\n')[0].replace(/^【KIN】/, '').trim() || 'KIN 通知'
+  return { title, text, subject: `KIN · ${title}` }
+}
+
+export async function dispatchNotify(cfg, rawMessage, opts = {}) {
   opts.signal?.throwIfAborted()
+  const message = asNotifyMessage(rawMessage)
   const ready = notifyChannelsReady(cfg)
   if (!ready.any) return { ok: false, error: 'no_channel', results: [] }
   const results = []

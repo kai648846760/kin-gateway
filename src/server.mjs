@@ -72,7 +72,7 @@ import { ApiScheduler } from './lib/pool/api-scheduler.mjs'
 import { apiScheduleScope, resolveInferenceBackend } from './lib/pool/api-protocol.mjs'
 import { bootApiKernel, apiKernelSnapshot } from './lib/transport/api-kernel-client.mjs'
 import { PanelUserStore } from './lib/admin/panel-users.mjs'
-import { PlanStore, assertPlanAvailable, formatPlanExpiryReport, makePlanGateErrorBody, plansForKey } from './lib/admin/plans.mjs'
+import { PlanStore, assertPlanAvailable, makePlanGateErrorBody, planExpiryNotifyMessage, plansForKey } from './lib/admin/plans.mjs'
 import { RequestLogStore } from './lib/admin/request-log.mjs'
 import {
   bindVmProxy,
@@ -825,9 +825,7 @@ async function sendPlanExpiryReport({ force = false } = {}) {
   if (!notifyChannelsReady(notify).any) return { ok: false, skipped: 'no_channel' }
   const report = plansStore.planExpiryReport({ usernameOf: (id) => panelUsers.getById(id)?.username || null })
   if (!report.length && !force) return { ok: true, skipped: 'no_plans' }
-  const message = report.length
-    ? formatPlanExpiryReport(report, { timeZone: cfgExpiry.timezone })
-    : '【KIN】每日套餐到期\n\n当前没有用户绑定套餐。'
+  const message = planExpiryNotifyMessage(report, { timeZone: cfgExpiry.timezone })
   const result = await dispatchNotify(notify, message)
   return { ok: result.ok, users: report.length, results: result.results }
 }

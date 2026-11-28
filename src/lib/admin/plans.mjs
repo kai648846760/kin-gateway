@@ -230,7 +230,7 @@ export class PlanStore {
     }))
   }
 
-  /** 用户的套餐绑定行:{ plan_id, position, expires_at, expired, days_left }。 */
+  /** 用户的套餐绑定行:{ plan_id, position, expires_at, expired, days_left(北京日历日之差) }。 */
   userPlanRows(userId, { now = Date.now() } = {}) {
     return this.db
       .prepare('SELECT plan_id, position, expires_at FROM user_plans WHERE user_id = ? ORDER BY position, plan_id')
@@ -243,7 +243,7 @@ export class PlanStore {
           position: Number(r.position) || 0,
           expires_at: has ? new Date(exp).toISOString() : null,
           expired: has && exp <= now,
-          days_left: has ? Math.ceil((exp - now) / 86_400_000) : null,
+          days_left: has ? calendarDaysLeft(exp, now) : null,
         }
       })
   }
@@ -676,31 +676,98 @@ export function makePlanGateErrorBody(decision) {
 }
 
 /**
- * 每日套餐到期报告的文字。已到期 / 3 天内到期的排前面;永久套餐也列出。
- * timeZone:日期按这个时区显示。
+ * 每日套餐到期报告:每行「用户 · 套餐 · 还剩 N 天(日期 到期)」。已到期 / 3 天内到期的排前面;
+ * 永久套餐也列出。返回 { summary, lines }(不含标题),文字版和各渠道消息共用。
  */
-export function formatPlanExpiryReport(report, { now = Date.now(), timeZone = 'Asia/Shanghai' } = {}) {
+/** 时区里的日历日编号(天)。 */
+function zonedDayNumber(t, timeZone) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' })
+      .formatToParts(new Date(t))
+      .map((p) => [p.type, p.value]),
+  )
+  return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day)) / 86_400_000
+}
+
+/**
+ * 套餐还剩几天 = 到期日期 − 今天日期(默认北京时间的日历日);0 = 今天到期。
+ * 不用 ceil(剩余毫秒 / 一天):今天分配的「1 个月」会显示成 31 天,最后一天显示「剩 1 天」。
+ */
+export function calendarDaysLeft(expiresMs, now = Date.now(), timeZone = 'Asia/Shanghai') {
+  return zonedDayNumber(expiresMs, timeZone) - zonedDayNumber(now, timeZone)
+}
+
+function planExpiryLines(report, { now = Date.now(), timeZone = 'Asia/Shanghai' } = {}) {
   const day = (iso) =>
     new Intl.DateTimeFormat('zh-CN', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(iso))
   const rank = (p) => (p.expired ? 0 : p.days_left != null && p.days_left <= 3 ? 1 : p.expires_at ? 2 : 3)
   const rows = []
   for (const user of report || []) {
-    for (const p of user.plans || []) rows.push({ user: user.username, ...p })
+    for (const p of user.plans || []) {
+      const exp = p.expires_at ? Date.parse(p.expires_at) : NaN
+      // 剩余天数按报告时区重算,和行里显示的日期一致。
+      const days = Number.isFinite(exp) && !p.expired ? calendarDaysLeft(exp, now, timeZone) : p.days_left
+      rows.push({ user: user.username, ...p, days_left: days ?? null })
+    }
   }
   rows.sort((a, b) => rank(a) - rank(b) || (a.days_left ?? 1e9) - (b.days_left ?? 1e9) || a.user.localeCompare(b.user))
   const expired = rows.filter((r) => r.expired).length
   const soon = rows.filter((r) => !r.expired && r.days_left != null && r.days_left <= 3).length
-  const lines = [`【KIN】每日套餐到期`, '', `${report?.length || 0} 位用户 · ${rows.length} 个套餐 · 已到期 ${expired} · 3 天内到期 ${soon}`, '']
-  for (const r of rows) {
+  const summary = `${report?.length || 0} 位用户 · ${rows.length} 个套餐 · 已到期 ${expired} · 3 天内到期 ${soon}`
+  const lines = rows.map((r) => {
     const when = r.reclaimed
       ? `已到期回收(${day(r.expires_at)}),请求被拦截`
       : r.expired
-      ? `已到期(${day(r.expires_at)})`
-      : r.expires_at
-        ? `剩 ${r.days_left} 天(${day(r.expires_at)} 到期)`
-        : '永久'
+        ? `已到期(${day(r.expires_at)})`
+        : r.expires_at
+          ? r.days_left != null && r.days_left <= 0
+            ? `今天到期(${day(r.expires_at)})`
+            : `还剩 ${r.days_left} 天(${day(r.expires_at)} 到期)`
+          : '永久'
     const mark = r.expired ? '⛔' : r.days_left != null && r.days_left <= 3 ? '⚠️' : '·'
-    lines.push(`${mark} ${r.user} · ${r.name} · ${when}`)
+    return `${mark} ${r.user} · ${r.name} · ${when}`
+  })
+  return { summary, lines }
+}
+
+function reportClock(now, timeZone) {
+  const f = new Intl.DateTimeFormat('zh-CN', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  })
+  return f.format(new Date(now))
+}
+
+/** 报告的纯文字(日志 / 测试用)。 */
+export function formatPlanExpiryReport(report, opts = {}) {
+  const { summary, lines } = planExpiryLines(report, opts)
+  return ['【KIN】每日套餐到期', '', summary, '', ...lines].join('\n')
+}
+
+/**
+ * 发给通知渠道的消息对象(与 formatNotifyMessage 同形:title / text / subject / sections …)。
+ * 渠道只认对象:直接传字符串时 Telegram 等只会发出兜底的「KIN」。
+ */
+export function planExpiryNotifyMessage(report, { now = Date.now(), timeZone = 'Asia/Shanghai' } = {}) {
+  const title = '每日套餐到期'
+  const time = reportClock(now, timeZone)
+  const zone = timeZone === 'Asia/Shanghai' ? '北京时间' : timeZone
+  const { summary, lines } = report?.length
+    ? planExpiryLines(report, { now, timeZone })
+    : { summary: '当前没有用户绑定套餐。', lines: [] }
+  const text = [`【KIN】${title}`, '', summary, ...(lines.length ? ['', ...lines] : []), '', `${time} ${zone}`].join('\n')
+  return {
+    title,
+    subject: `KIN · ${title}`,
+    text,
+    eventType: 'plan_expiry',
+    sections: [{ title: summary, lines: lines.length ? lines : ['—'] }],
+    time: `${time}`,
+    timeZoneLabel: zone,
   }
-  return lines.join('\n')
 }

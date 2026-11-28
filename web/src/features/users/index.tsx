@@ -11,8 +11,8 @@ import { api, resetUserTwoFactorRequest } from '@/lib/api'
 import { fmtAgo } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -50,9 +50,9 @@ import {
   usd,
 } from '@/features/plans/plan-format'
 import { plansQueryOptions } from '@/features/plans/queries'
+import { planExpiryLabel } from '@/features/users/plan-expiry'
 import {
   PlanMultiPicker,
-  planExpiryLabel,
   type PlanExpiries,
 } from '@/features/users/plan-picker'
 import { usersQueryOptions } from '@/features/users/queries'
@@ -559,7 +559,9 @@ function EditUserForm({
           enabled,
           plan_ids: planIds,
           plan_expires: pickExpiries(planIds, planExpires),
-          ...(liftLapse && planIds.length === 0 ? { plan_lapse_clear: true } : {}),
+          ...(liftLapse && planIds.length === 0
+            ? { plan_lapse_clear: true }
+            : {}),
           ...(concurrencyDirty ? { concurrency: concurrencyValue } : {}),
         }),
       }),

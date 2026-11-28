@@ -67,7 +67,7 @@ import {
   planAccountsQueryOptions,
   plansQueryOptions,
 } from '@/features/plans/queries'
-import { planExpiryLabel } from '@/features/users/plan-picker'
+import { planExpiryLabel } from '@/features/users/plan-expiry'
 import { riskFg, UsageMeter } from '@/features/vm/usage-meter'
 
 export function PlansPage() {

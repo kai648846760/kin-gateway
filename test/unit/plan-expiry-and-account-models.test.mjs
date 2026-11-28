@@ -4,10 +4,10 @@ import os from 'node:os'
 import path from 'node:path'
 import fs from 'node:fs'
 import { createDatabase } from '../../src/lib/db/database.mjs'
-import { PlanStore, formatPlanExpiryReport } from '../../src/lib/admin/plans.mjs'
+import { PlanStore, calendarDaysLeft, formatPlanExpiryReport, planExpiryNotifyMessage } from '../../src/lib/admin/plans.mjs'
 import { accountSupportedModels } from '../../src/lib/admin/catalog-monitor.mjs'
 import { slotAllowsModel } from '../../src/lib/pool/slot-model-gate.mjs'
-import { normalizeNotifyConfig, mergeNotifyConfig } from '../../src/lib/admin/notify.mjs'
+import { normalizeNotifyConfig, mergeNotifyConfig, dispatchNotify } from '../../src/lib/admin/notify.mjs'
 
 function store(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-expiry-'))
@@ -53,7 +53,7 @@ test('daily expiry report lists every user plan, expired and expiring first', (t
   assert.match(text, /3 位用户 · 3 个套餐 · 已到期 1 · 3 天内到期 1/)
   const body = lines.filter((l) => / · /.test(l) && /(到期|永久)/.test(l) && !/位用户/.test(l))
   assert.match(body[0], /bob · 高级 · 已到期\(2026\/11\/27\)/)
-  assert.match(body[1], /alice · 标准 · 剩 3 天\(2026\/11\/30 到期\)/)
+  assert.match(body[1], /alice · 标准 · 还剩 2 天\(2026\/11\/30 到期\)/)
   assert.match(body[2], /carol · 标准 · 永久/)
 })
 
@@ -142,4 +142,80 @@ test('the daily report lists users whose plans were all reclaimed', (t) => {
   assert.equal(report[0].lapsed, true)
   const text = formatPlanExpiryReport(report, { now, timeZone: 'Asia/Shanghai' })
   assert.match(text, /dave · 月卡 · 已到期回收\(2026\/11\/27\),请求被拦截/)
+})
+
+test('the expiry report reaches Telegram / WeCom as the full per-user countdown, not a bare "KIN"', async (t) => {
+  const s = store(t)
+  const a = s.create({ name: '标准', ...FIXED })
+  const b = s.create({ name: '高级', ...FIXED })
+  const now = Date.parse('2026-11-28T01:00:00Z')
+  s.setUserPlans('u1', [a.id], { expires: { [a.id]: '2026-12-27T15:59:59Z' } })
+  s.setUserPlans('u2', [b.id], { expires: { [b.id]: '2026-11-30T15:59:59Z' } })
+  const names = { u1: 'alice', u2: 'bob' }
+  const report = s.planExpiryReport({ now, usernameOf: (id) => names[id] })
+  const message = planExpiryNotifyMessage(report, { now, timeZone: 'Asia/Shanghai' })
+  assert.equal(message.title, '每日套餐到期')
+  const sent = []
+  const fetch = async (url, init) => {
+    sent.push({ url, body: JSON.parse(init.body) })
+    return new Response(JSON.stringify(url.includes('qyapi') ? { errcode: 0 } : { ok: true }), { status: 200 })
+  }
+  const cfg = {
+    telegram: { enabled: true, bot_token: '123:abc', chat_id: '42' },
+    wecom: { enabled: true, webhook: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=k-123456789' },
+  }
+  const out = await dispatchNotify(cfg, message, { fetch })
+  assert.equal(out.ok, true, JSON.stringify(out))
+  const tg = sent.find((x) => x.url.includes('api.telegram.org')).body.text
+  const wc = sent.find((x) => x.url.includes('qyapi')).body.text.content
+  for (const text of [tg, wc]) {
+    assert.notEqual(text, 'KIN')
+    assert.match(text, /【KIN】每日套餐到期/)
+    assert.match(text, /bob · 高级 · 还剩 2 天\(2026\/11\/30 到期\)/)
+    assert.match(text, /alice · 标准 · 还剩 29 天\(2026\/12\/27 到期\)/)
+    assert.match(text, /2026\/11\/28 09:00 北京时间/)
+  }
+  // bob (3 days left) is listed before alice (30 days)
+  assert.ok(tg.indexOf('bob') < tg.indexOf('alice'))
+
+  // A plain string still goes out as the full text (title = first line).
+  sent.length = 0
+  await dispatchNotify({ telegram: cfg.telegram }, '【KIN】测试\n\n第二行', { fetch })
+  assert.equal(sent[0].body.text, '【KIN】测试\n\n第二行')
+})
+
+test('a very long expiry report is cut to fit one Telegram message', async (t) => {
+  const report = Array.from({ length: 300 }, (_, i) => ({
+    user_id: `u${i}`,
+    username: `user-${String(i).padStart(3, '0')}`,
+    plans: [{ plan_id: 'p', name: '标准月卡', expires_at: '2026-12-27T15:59:59Z', expired: false, days_left: 30 }],
+  }))
+  const message = planExpiryNotifyMessage(report, { now: Date.parse('2026-11-28T01:00:00Z') })
+  assert.ok(message.text.length > 4096)
+  let body
+  const fetch = async (url, init) => {
+    body = JSON.parse(init.body)
+    return new Response('{"ok":true}', { status: 200 })
+  }
+  await dispatchNotify({ telegram: { enabled: true, bot_token: '1:x', chat_id: '1' } }, message, { fetch })
+  assert.ok(Array.from(body.text).length <= 4096)
+  assert.match(body.text, /…$/)
+})
+
+test('an empty expiry report says no user has a plan', () => {
+  const m = planExpiryNotifyMessage([], { now: Date.parse('2026-11-28T01:00:00Z') })
+  assert.match(m.text, /当前没有用户绑定套餐/)
+})
+
+test('days left are calendar days in Beijing time; the last day reads 今天到期', (t) => {
+  const now = Date.parse('2026-11-28T14:30:00Z') // 22:30 北京时间
+  assert.equal(calendarDaysLeft(Date.parse('2026-12-28T15:59:59Z'), now), 30, '1 个月 = 30 天,不是 31')
+  assert.equal(calendarDaysLeft(Date.parse('2026-11-28T15:59:59Z'), now), 0)
+  assert.equal(calendarDaysLeft(Date.parse('2026-11-29T15:59:59Z'), now), 1)
+  const s = store(t)
+  const a = s.create({ name: '月卡', ...FIXED })
+  s.setUserPlans('u1', [a.id], { expires: { [a.id]: '2026-11-28T15:59:59Z' } })
+  const report = s.planExpiryReport({ now, usernameOf: () => 'erin' })
+  assert.equal(report[0].plans[0].days_left, 0)
+  assert.match(formatPlanExpiryReport(report, { now }), /⚠️ erin · 月卡 · 今天到期\(2026\/11\/28\)/)
 })
