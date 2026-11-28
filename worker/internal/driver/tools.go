@@ -144,7 +144,7 @@ func newToolBridge(socket, token string, tools []mcpbridge.Tool, names map[strin
 	if err != nil {
 		return nil, fmt.Errorf("create MCP bridge directory: %w", err)
 	}
-	spec, _ := json.Marshal(mcpbridge.Spec{Socket: socket, Token: token, Run: run, Tools: tools})
+	spec, _ := json.Marshal(mcpbridge.Spec{Socket: socket, Token: token, Run: run, Tools: tools, Listed: filepath.Join(dir, "listed")})
 	specPath := filepath.Join(dir, "spec.json")
 	if err := os.WriteFile(specPath, spec, 0o600); err != nil {
 		_ = os.RemoveAll(dir)

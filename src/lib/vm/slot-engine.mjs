@@ -67,6 +67,39 @@ export function normalizeInferenceEngine(value, { inherit = false } = {}) {
   return inherit ? '' : 'open'
 }
 
+/**
+ * How the slot's Claude Code runs: 'print' = `claude -p` stream-json (the
+ * original driver), 'interactive' = Claude Code's interactive mode in a
+ * terminal of the worker's own (`kin-worker claude-tui`, magpie's design),
+ * which Anthropic counts as the CLI's own entrypoint. Both run on the same Go
+ * worker; the mode goes with each request, so switching restarts nothing.
+ */
+export const CLI_MODES = ['print', 'interactive']
+
+export function normalizeCliMode(value, { inherit = false } = {}) {
+  const raw = String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replaceAll('_', '-')
+  if (['interactive', 'tui', 'cli', 'terminal'].includes(raw)) return 'interactive'
+  if (['print', 'p', '-p', 'sdk', 'sdk-cli', 'stream-json'].includes(raw)) return 'print'
+  return inherit ? '' : 'print'
+}
+
+export function resolveCliMode(vm, routing = {}) {
+  if (isCodexVm(vm)) return null
+  return normalizeCliMode(vm?.cli_mode, { inherit: true }) || normalizeCliMode(routing?.inference?.cli_mode)
+}
+
+export function parseCliModePatch(value) {
+  if (value == null) return { ok: true, value: '' }
+  const raw = String(value).trim().toLowerCase()
+  if (!raw || raw === 'inherit' || raw === 'global' || raw === 'default') return { ok: true, value: '' }
+  const mode = normalizeCliMode(raw, { inherit: true })
+  if (!mode) return { ok: false, error: 'cli_mode must be print, interactive or empty' }
+  return { ok: true, value: mode }
+}
+
 export function normalizeSlotPersonaPreset(value, { inherit = false } = {}) {
   const raw = String(value ?? '')
     .trim()
@@ -108,6 +141,7 @@ export function normalizeInferenceConfig(raw = {}) {
     prewarm_enabled: raw.prewarm_enabled === true,
     session_idle_ttl_seconds: normalizeSessionIdleTtlSeconds(raw.session_idle_ttl_seconds),
     dataplane: normalizeKernelDataplane(raw.dataplane),
+    cli_mode: normalizeCliMode(raw.cli_mode),
   }
 }
 
@@ -204,8 +238,9 @@ export function parseSlotEnginePolicyPatch(body = {}) {
   const hasEngine = Object.prototype.hasOwnProperty.call(body, 'inference_engine')
   const hasPersona = Object.prototype.hasOwnProperty.call(body, 'persona_preset')
   const hasDataplane = Object.prototype.hasOwnProperty.call(body, 'dataplane')
-  if (!hasEngine && !hasPersona && !hasDataplane) {
-    return { ok: false, error: 'inference_engine, persona_preset or dataplane required' }
+  const hasCliMode = Object.prototype.hasOwnProperty.call(body, 'cli_mode')
+  if (!hasEngine && !hasPersona && !hasDataplane && !hasCliMode) {
+    return { ok: false, error: 'inference_engine, persona_preset, dataplane or cli_mode required' }
   }
   const patch = {}
   if (hasEngine) {
@@ -222,6 +257,11 @@ export function parseSlotEnginePolicyPatch(body = {}) {
     const parsed = parseKernelDataplanePatch(body.dataplane)
     if (!parsed.ok) return parsed
     patch.dataplane = parsed.value
+  }
+  if (hasCliMode) {
+    const parsed = parseCliModePatch(body.cli_mode)
+    if (!parsed.ok) return parsed
+    patch.cli_mode = parsed.value
   }
   return { ok: true, patch }
 }
@@ -291,6 +331,10 @@ export function validateInferenceRoutingPatch(body = {}) {
     const parsed = parseKernelDataplanePatch(body.inference.dataplane)
     if (!parsed.ok) errors.push(parsed.error)
     else if (!parsed.value) errors.push('inference.dataplane 必须是 open')
+  }
+  if (Object.prototype.hasOwnProperty.call(body.inference, 'cli_mode')) {
+    const parsed = parseCliModePatch(body.inference.cli_mode)
+    if (!parsed.ok || !parsed.value) errors.push('inference.cli_mode 必须是 print 或 interactive')
   }
   return errors
 }

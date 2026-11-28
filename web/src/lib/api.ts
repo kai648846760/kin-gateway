@@ -151,6 +151,8 @@ export type VmPatch = {
   inference_engine?: 'open' | ''
   persona_preset?: string
   dataplane?: 'open' | ''
+  /** 推理驱动运行方式;'' = 跟随全局。 */
+  cli_mode?: 'print' | 'interactive' | ''
   /** null = 去掉本槽覆盖，跟随分档 / 全局。 */
   max_concurrency?: number | null
   max_rpm?: number | null

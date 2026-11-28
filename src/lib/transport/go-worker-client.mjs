@@ -40,6 +40,8 @@ import { ensureRedaction, maskJson, restoreJsonValue, createSseRestorer } from '
 import { inferenceCodec } from './inference-codec.mjs'
 import { parseWorkerJson as parseJson } from './inference-codec-json.mjs'
 import { vmNodeId } from '../cluster/placement.mjs'
+import { resolveCliMode } from '../vm/slot-engine.mjs'
+import { getVm } from '../vm/vm-registry.mjs'
 
 const MAX_BODY = 64 * 1024 * 1024
 const credentialRefreshTail = new Map()
@@ -574,9 +576,21 @@ export async function workerEnvelope({
     delivery_mode: deliveryMode || 'realtime',
     preserve_cache_breakpoints: preserveCacheBreakpoints == null ? cacheTtl == null : preserveCacheBreakpoints === true,
     cache_ttl: cacheTtl == null ? null : String(cacheTtl),
+    // How the slot's Claude Code runs: -p stream-json or its interactive mode
+    // (worker kin-worker claude-tui). Per request, so a switch restarts nothing.
+    cli_mode: resolveCliMode(liveVmRecord(exec), routing) || 'print',
   }
   dumpSessionEnvelope(envelope)
   return { envelope, redaction }
+}
+
+/** The slot record as saved now (a per-slot cli_mode change applies to the next request). */
+function liveVmRecord(exec) {
+  try {
+    return (exec?.projectRoot && exec?.vmId && getVm(exec.projectRoot, exec.vmId)) || exec?.vm || null
+  } catch {
+    return exec?.vm || null
+  }
 }
 
 async function redactionContext({ routing, exec, redactionPrincipal, redactionSession }) {

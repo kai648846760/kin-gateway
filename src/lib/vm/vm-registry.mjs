@@ -89,6 +89,7 @@ export function summarizeVm(vm, projectRoot = null, routing = null) {
     migration_pending: ['running', 'needs_attention'].includes(vm.slot_migration?.status),
     machine: vm.machine || null,
     inference_engine: vm.inference_engine || null,
+    cli_mode: vm.cli_mode || null,
     persona_preset: vm.persona_preset || null,
     dataplane: vm.dataplane || null,
     seed_policy: vm.seed_policy || null,
@@ -452,6 +453,10 @@ function applySlotEnginePatch(vm, patch = {}) {
   if (Object.prototype.hasOwnProperty.call(patch, 'dataplane')) {
     if (patch.dataplane) vm.dataplane = patch.dataplane
     else delete vm.dataplane
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'cli_mode')) {
+    if (patch.cli_mode) vm.cli_mode = patch.cli_mode
+    else delete vm.cli_mode
   }
 }
 

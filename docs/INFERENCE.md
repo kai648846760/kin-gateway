@@ -14,6 +14,22 @@ kin-gateway 的 Claude 推理必须进入槽位内的真实官方 `claude` CLI�
 6. CLI 的 `stream_event`、`assistant`、`result` 事件转换为 SSE/JSON 响应。
 7. 控制面记录脱敏 usage、延迟和终止原因，释放槽位租约。
 
+## 两种运行方式
+
+推理驱动始终是槽内的官方 Claude Code CLI,运行方式有两种,在面板「推理驱动」页选全局默认,槽位详情「运维」里可单独设置;
+模式随每个请求下发给 worker,切换不重启槽位。
+
+- **-p 模式**:`claude --print --input-format stream-json --output-format stream-json`。延迟最低。官方把这类请求记为
+  `sdk-cli` 入口。
+- **交互模式**:`kin-worker claude-tui` 在槽内的伪终端里运行官方交互界面(不带 `--print`),消息像真人一样粘贴进输入框,
+  回答从会话记录和 Claude Code 自己的响应流(Bun `--preload` 的只读旁路)读出,再转成同样的 stream-json,所以工具桥、
+  计费、续聊都不变。官方把这类请求记为 `cli` 入口。新会话启动多几秒;每轮的推理强度是启动参数,强度变了会在同一会话上
+  重启进程(`--resume`)。
+
+公开的对照测试(anthropics/claude-code#97074)显示,同样的工作量,`sdk-cli` 入口消耗的 5 小时额度约是 `cli` 入口的
+1.8 倍。交互模式的实现移植自 [yetone/magpie](https://github.com/yetone/magpie) 的 `internal/claudetui`(MIT,见
+`worker/internal/claudetui/LICENSE.magpie`)。
+
 ## 槽位隔离
 
 一个槽位只拥有自己的：

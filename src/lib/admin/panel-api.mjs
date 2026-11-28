@@ -32,6 +32,7 @@ import {
 } from '../oauth/oauth-credentials.mjs'
 import {
   resolveInferenceEngine,
+  resolveCliMode,
   resolveKernelDataplane,
   normalizeSessionSlots,
   normalizeSessionIdleTtlSeconds,
@@ -1891,6 +1892,8 @@ function enrichVm(v, accountQuota, active, extras = {}) {
     persona_preset: v.persona_preset || null,
     dataplane: v.dataplane || null,
     resolved_inference_engine: resolveInferenceEngine(v, extras.routingConfig || {}),
+    cli_mode: isCodex ? null : v.cli_mode || null,
+    resolved_cli_mode: resolveCliMode(v, extras.routingConfig || {}),
     resolved_persona_preset: resolveSlotPersonaPreset(v, extras.routingConfig || {}),
     resolved_dataplane: resolveKernelDataplane(v, extras.routingConfig || {}),
     note: v.note || null,

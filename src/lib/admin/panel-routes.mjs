@@ -204,6 +204,7 @@ import {
   parseSlotEnginePolicyPatch,
   parseSlotPolicyTargets,
   resolveInferenceEngine,
+  resolveCliMode,
   resolveKernelDataplane,
   SESSION_SLOT_MAX,
   SESSION_SLOT_MIN,
@@ -1124,6 +1125,10 @@ export function createPanelHandler(ctx) {
       if (patch.dataplane) desired.dataplane = patch.dataplane
       else delete desired.dataplane
     }
+    if (Object.prototype.hasOwnProperty.call(patch, 'cli_mode')) {
+      if (patch.cli_mode) desired.cli_mode = patch.cli_mode
+      else delete desired.cli_mode
+    }
     return desired
   }
 
@@ -1202,6 +1207,8 @@ export function createPanelHandler(ctx) {
         vm: saved,
         configured_engine: saved.inference_engine || null,
         resolved_engine: resolveInferenceEngine(saved, ctx.routingConfig),
+        cli_mode: saved.cli_mode || null,
+        resolved_cli_mode: resolveCliMode(saved, ctx.routingConfig),
         dataplane: saved.dataplane || null,
         resolved_dataplane: resolveKernelDataplane(saved, ctx.routingConfig),
         active_engine: switched?.active_engine || targetEngine,
@@ -3467,7 +3474,8 @@ export function createPanelHandler(ctx) {
             body &&
             (Object.prototype.hasOwnProperty.call(body, 'inference_engine') ||
               Object.prototype.hasOwnProperty.call(body, 'persona_preset') ||
-              Object.prototype.hasOwnProperty.call(body, 'dataplane'))
+              Object.prototype.hasOwnProperty.call(body, 'dataplane') ||
+              Object.prototype.hasOwnProperty.call(body, 'cli_mode'))
           if (
             !hasConcurrency &&
             !hasRpm &&
@@ -3493,7 +3501,7 @@ export function createPanelHandler(ctx) {
               ok: false,
               error: {
                 message:
-                  'max_concurrency, max_rpm, max_sessions, session_slots, quota_override, allowed_models, auth_scheme, inference_engine, persona_preset, dataplane, schedule_level, active_hours, timezone, weight, name, machine.memory or timezone_follow_proxy required',
+                  'max_concurrency, max_rpm, max_sessions, session_slots, quota_override, allowed_models, auth_scheme, inference_engine, persona_preset, dataplane, cli_mode, schedule_level, active_hours, timezone, weight, name, machine.memory or timezone_follow_proxy required',
               },
             })
           }

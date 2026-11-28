@@ -438,6 +438,10 @@ export type Vm = {
   resolved_persona_preset?: string | null
   dataplane?: 'open' | null
   resolved_dataplane?: 'open' | null
+  /** 槽位单独设置的推理驱动运行方式;null = 跟随全局。 */
+  cli_mode?: 'print' | 'interactive' | null
+  /** 实际生效的运行方式。 */
+  resolved_cli_mode?: 'print' | 'interactive' | null
   kernel?: string
   /** docker | kvm。缺省按 docker 展示。 */
   runtime_type?: RuntimeType | null

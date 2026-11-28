@@ -199,7 +199,7 @@ func (s *cliSession) turn(ctx context.Context, input any, effort string, stream 
 		return nil, s.processError()
 	default:
 	}
-	if input != nil && effort != "" && effort != s.effort {
+	if input != nil && effort != "" && effort != s.effort && !s.interactive {
 		if err := s.setEffort(effort); err != nil {
 			return nil, err
 		}

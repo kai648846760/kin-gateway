@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/kai648846760/kin-gateway/worker/internal/claudetui"
 	"github.com/kai648846760/kin-gateway/worker/internal/config"
 	"github.com/kai648846760/kin-gateway/worker/internal/driver"
 	"github.com/kai648846760/kin-gateway/worker/internal/mcpbridge"
@@ -24,6 +25,15 @@ func main() {
 		os.Exit(oauthcmd.Run(os.Args[2:], os.Stdin, os.Stdout))
 	case "serve":
 		os.Exit(runServe(os.Args[2:]))
+	case claudetui.Command:
+		// Started by the worker for a slot whose inference driver is Claude
+		// Code's interactive mode: runs it in a terminal of its own and speaks
+		// `claude -p`'s stream-json on stdin/stdout. Not an operator command.
+		if err := claudetui.Run(os.Args[2:]); err != nil {
+			log.Printf("kin-worker %s: %v", claudetui.Command, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
 	case "mcp-helper":
 		// Started by the native Claude Code CLI as its stdio MCP server for the
 		// caller's tools; not an operator command.

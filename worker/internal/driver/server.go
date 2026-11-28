@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kai648846760/kin-gateway/worker/internal/claudetui"
 	"github.com/kai648846760/kin-gateway/worker/internal/config"
 	"github.com/kai648846760/kin-gateway/worker/internal/credential"
 	"github.com/kai648846760/kin-gateway/worker/internal/mcpbridge"
@@ -58,6 +59,10 @@ type cliSession struct {
 	effort      string
 	thinkOff    bool
 	display     string
+	// interactive: Claude Code runs in its interactive mode in a terminal of
+	// its own (kin-worker claude-tui), counted as the CLI's own entrypoint
+	// rather than -p's. Its effort is a start flag there, never moved in place.
+	interactive bool
 	maxTokens   int
 	markerPath  string
 	resumed     bool
@@ -513,6 +518,9 @@ type messageEnvelope struct {
 	// CacheTTL is the prompt-cache TTL the control plane resolved for this
 	// conversation (header, explicit marker, or the setting).
 	CacheTTL string `json:"cache_ttl"`
+	// CLIMode is how Claude Code runs: "interactive" in its terminal UI (the
+	// slot's inference driver), anything else `claude -p`.
+	CLIMode string `json:"cli_mode"`
 }
 
 func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
@@ -556,7 +564,7 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	if cacheTTL == "" {
 		cacheTTL = policy.cacheTTL
 	}
-	options := sessionOptions{model: stringValue(payload["model"]), system: systemPrompt(payload["system"]), maxTokens: maxTokens, tools: tools, names: names, choice: toolChoice(payload), effort: effort, thinkOff: thinkOff, cacheTTL: cacheTTL, display: thinkingDisplayFor(policy.thinkingDisplay, payload)}
+	options := sessionOptions{model: stringValue(payload["model"]), system: systemPrompt(payload["system"]), maxTokens: maxTokens, tools: tools, names: names, choice: toolChoice(payload), effort: effort, thinkOff: thinkOff, cacheTTL: cacheTTL, display: thinkingDisplayFor(policy.thinkingDisplay, payload), interactive: envelope.CLIMode == cliModeInteractive}
 
 	// A request answering the tool calls this conversation's turn is parked
 	// on goes on in the same Claude Code turn.
@@ -697,7 +705,13 @@ type sessionOptions struct {
 	cacheTTL string
 	// fresh starts a new transcript even when one is on record for the key.
 	fresh bool
+	// interactive runs Claude Code's interactive mode (cliSession.interactive).
+	interactive bool
 }
+
+// cliModeInteractive is the envelope's cli_mode for Claude Code's interactive mode.
+const cliModeInteractive = "interactive"
+
 
 func (o sessionOptions) toolSignature() string {
 	if len(o.tools) == 0 || o.choice == "none" {
@@ -720,7 +734,10 @@ func (s *cliSession) matches(o sessionOptions) bool {
 		// thinking off is a start flag; an effort level moves in place, but
 		// Claude Code's own default can't be asked back once one is set
 		s.thinkOff == o.thinkOff && (s.effort != "") == (o.effort != "") &&
-		s.display == o.display
+		s.display == o.display && s.interactive == o.interactive &&
+		// the interactive mode takes no apply_flag_settings: a new level is a
+		// new process on the same transcript (--resume keeps the conversation)
+		(!s.interactive || s.effort == o.effort)
 }
 
 // sessionFor returns the live process for a conversation, starting one when
@@ -873,14 +890,25 @@ func startSession(cfg config.Config, key string, options sessionOptions) (*cliSe
 	if loaded, loadErr := credential.NewStore(cfg.CredentialPath).Status(); loadErr == nil {
 		childCredential = loaded
 	}
-	cmd := exec.Command(executable, args...)
-	cmd.Dir = filepath.Dir(cfg.ClaudeConfigDir)
-	cmd.Env = cliEnvironment(cfg, childCredential, options.cacheTTL)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	fail := func(err error) (*cliSession, error) {
 		bridge.close()
 		return nil, err
 	}
+	env := cliEnvironment(cfg, childCredential, options.cacheTTL)
+	cmd := exec.Command(executable, args...)
+	if options.interactive {
+		// kin-worker claude-tui runs the same Claude Code, with the same
+		// flags, in its interactive mode, and speaks -p's stream-json here.
+		tuiEnv, tuiErr := interactiveEnvironment(cfg)
+		if tuiErr != nil {
+			return fail(tuiErr)
+		}
+		env = append(env, tuiEnv...)
+		cmd = exec.Command(helper, append([]string{claudetui.Command, executable}, args...)...)
+	}
+	cmd.Dir = filepath.Dir(cfg.ClaudeConfigDir)
+	cmd.Env = env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return fail(fmt.Errorf("open claude stdout: %w", err))
@@ -896,7 +924,7 @@ func startSession(cfg config.Config, key string, options sessionOptions) (*cliSe
 	if err := cmd.Start(); err != nil {
 		return fail(fmt.Errorf("start claude CLI: %w", err))
 	}
-	session := &cliSession{key: key, nativeID: nativeID, model: model, system: system, maxTokens: maxTokens, effort: options.effort, thinkOff: options.thinkOff, display: options.display, markerPath: markerPath, resumed: resumed, cmd: cmd, stdin: stdin, events: make(chan cliRecord, 128), done: make(chan struct{}), stopSignal: make(chan struct{}), tools: bridge}
+	session := &cliSession{key: key, nativeID: nativeID, model: model, system: system, maxTokens: maxTokens, effort: options.effort, thinkOff: options.thinkOff, display: options.display, interactive: options.interactive, markerPath: markerPath, resumed: resumed, cmd: cmd, stdin: stdin, events: make(chan cliRecord, 128), done: make(chan struct{}), stopSignal: make(chan struct{}), tools: bridge}
 	go readStdout(session, stdout)
 	go readStderr(session, stderr)
 	return session, nil
@@ -1589,4 +1617,16 @@ func netListenUnix(path string) (net.Listener, error) { return net.Listen("unix"
 func sha256Hex(value string) string {
 	digest := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(digest[:])
+}
+
+// interactiveEnvironment is what kin-worker claude-tui is told: Claude Code's
+// folder questions are answered yes (the slot's own config folder, which no
+// one else runs), and its scratch files go under the config folder rather than
+// the slot's small /tmp.
+func interactiveEnvironment(cfg config.Config) ([]string, error) {
+	scratch := filepath.Join(cfg.ClaudeConfigDir, ".kin-tui-tmp")
+	if err := os.MkdirAll(scratch, 0o700); err != nil {
+		return nil, fmt.Errorf("create interactive mode scratch folder: %w", err)
+	}
+	return []string{claudetui.TrustEnv + "=1", "TMPDIR=" + scratch}, nil
 }

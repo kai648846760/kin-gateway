@@ -49,6 +49,10 @@ type Spec struct {
 	Token  string `json:"token"`
 	Run    string `json:"run"`
 	Tools  []Tool `json:"tools"`
+	// Listed is a file the helper creates once Claude Code has listed the
+	// tools. Claude Code's interactive mode (internal/claudetui) waits for it
+	// before the first message, which would otherwise go without the tools.
+	Listed string `json:"listed,omitempty"`
 }
 
 // Call is what the helper sends the worker for one tools/call.
@@ -132,6 +136,9 @@ func Run(specPath string, stdin io.Reader, stdout io.Writer) error {
 			}, nil)
 		case "tools/list":
 			answer(map[string]any{"tools": spec.Tools}, nil)
+			if spec.Listed != "" {
+				_ = os.WriteFile(spec.Listed, nil, 0o600)
+			}
 		case "ping":
 			answer(map[string]any{}, nil)
 		case "tools/call":
