@@ -286,54 +286,36 @@ test('tenant key PATCH drops user_id and group_id', async (t) => {
   assert.equal(store.getById(key.id).user_id, 'u-1')
 })
 
-test('2.0：密钥可绑定任意在线 VM(不再按用户归属收窄),不存在的 VM 仍拒绝', async (t) => {
+test('2.0：租户没有槽位，租户提交的槽位范围被忽略，密钥固定为全局', async (t) => {
   const { root, store, key } = keyFixture(t)
-  const foreign = { group_type: 'anthropic', allowed_vms: ['vm-other'] }
-  const missing = { group_type: 'anthropic', allowed_vms: ['vm-nope'] }
-
-  const patchForeign = await makeHandler(root, TENANT, foreign, { apiKeyStore: store }).call(
-    'PATCH',
-    `/api/panel/api-keys/${key.id}`,
-  )
-  assert.equal(patchForeign.status, 200, JSON.stringify(patchForeign.body))
-  assert.deepEqual(parseAllowedVms(store.getById(key.id).allowed_vms), ['vm-other'])
-
-  const patchMissing = await makeHandler(root, TENANT, missing, { apiKeyStore: store }).call(
-    'PATCH',
-    `/api/panel/api-keys/${key.id}`,
-  )
-  assert.equal(patchMissing.status, 400)
-  assert.equal(patchMissing.body.error.code, 'key_vm_unknown')
-  assert.deepEqual(parseAllowedVms(store.getById(key.id).allowed_vms), ['vm-other'])
-
-  const patchOwn = await makeHandler(
-    root,
-    TENANT,
-    { group_type: 'anthropic', allowed_vms: ['vm-mine'] },
-    { apiKeyStore: store },
-  ).call('PATCH', `/api/panel/api-keys/${key.id}`)
-  assert.equal(patchOwn.status, 200, JSON.stringify(patchOwn.body))
-  assert.deepEqual(parseAllowedVms(store.getById(key.id).allowed_vms), ['vm-mine'])
-
-  const before = store.list().length
-  const createMissing = await makeHandler(root, TENANT, { name: 'x', ...missing }, { apiKeyStore: store }).call(
-    'POST',
-    '/api/panel/api-keys',
-  )
-  assert.equal(createMissing.status, 400)
-  assert.equal(createMissing.body.error.code, 'key_vm_unknown')
-  assert.equal(store.list().length, before)
+  for (const scope of [
+    { group_type: 'anthropic', allowed_vms: ['vm-other'] },
+    { group_type: 'anthropic', allowed_vms: ['vm-nope'] },
+    { group_type: 'openai', allowed_vms: ['vm-mine'] },
+  ]) {
+    const patched = await makeHandler(root, TENANT, scope, { apiKeyStore: store }).call(
+      'PATCH',
+      `/api/panel/api-keys/${key.id}`,
+    )
+    assert.equal(patched.status, 200, JSON.stringify(patched.body))
+    const rec = store.getById(key.id)
+    assert.equal(rec.group_type, 'all')
+    assert.deepEqual(parseAllowedVms(rec.allowed_vms), [])
+  }
 
   const created = await makeHandler(
     root,
     TENANT,
-    { name: 'new', user_id: 'u-2', group_id: 7, group_type: 'anthropic', allowed_vms: ['vm-other'] },
+    { name: 'new', user_id: 'u-2', group_id: 7, group_type: 'anthropic', allowed_vms: ['vm-nope'] },
     { apiKeyStore: store },
   ).call('POST', '/api/panel/api-keys')
   assert.equal(created.status, 201, JSON.stringify(created.body))
   const rec = store.getById(created.body.item.id)
+  // A forged owner / group is still ignored.
   assert.equal(rec.user_id, 'u-1')
   assert.equal(rec.group_id, 1)
+  assert.equal(rec.group_type, 'all')
+  assert.deepEqual(parseAllowedVms(rec.allowed_vms), [])
 })
 
 test('tenant cannot delete a self-created slot; admin still can', async (t) => {

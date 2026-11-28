@@ -103,6 +103,7 @@ export function KeyLimitsDialog({
   channelsLoading,
   channelsError,
   plans,
+  tenant = false,
 }: {
   mode: 'create' | 'edit'
   open: boolean
@@ -119,6 +120,8 @@ export function KeyLimitsDialog({
   channelsError?: boolean
   /** The key owner's plans. Given → the key can be bound to some of them. */
   plans?: { id: string; name: string }[]
+  /** 租户：没有平台分组 / 可用 VM 这些槽位概念，密钥固定为全局（按套餐计量）。 */
+  tenant?: boolean
 }) {
   const [draft, setDraft] = useState<KeyLimitsDraft>(blankDraft())
 
@@ -348,7 +351,7 @@ export function KeyLimitsDialog({
               </p>
             </div>
           ) : null}
-          {!isApi || (legacyApi && !draft.api_endpoint_id) ? (
+          {!tenant && (!isApi || (legacyApi && !draft.api_endpoint_id)) ? (
             <Field label={isApi ? 'API 协议' : '平台 / 分组'}>
               <Select
                 value={draft.group_type}
@@ -396,6 +399,7 @@ export function KeyLimitsDialog({
             </Field>
           ) : null}
           {!isApi &&
+            !tenant &&
             (draft.group_type === 'pool' ? (
               <Field label='账号池'>
                 <Select

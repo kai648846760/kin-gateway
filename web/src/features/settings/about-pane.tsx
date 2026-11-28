@@ -26,7 +26,8 @@ export function AboutPane() {
   const version = useQuery({
     ...versionQueryOptions(),
     refetchInterval: (query) =>
-      upgradeTarget || ['running', 'queued'].includes(String(query.state.data?.upgrade?.state))
+      upgradeTarget ||
+      ['running', 'queued'].includes(String(query.state.data?.upgrade?.state))
         ? 2000
         : false,
   })
@@ -37,7 +38,9 @@ export function AboutPane() {
   const checkDisabled = data?.check_status === 'disabled'
   const checkFailed =
     version.isError || !!data?.source_error || data?.check_status === 'failed'
-  const updateRunning = !!upgradeTarget || ['running', 'queued'].includes(String(data?.upgrade?.state))
+  const updateRunning =
+    !!upgradeTarget ||
+    ['running', 'queued'].includes(String(data?.upgrade?.state))
 
   useEffect(() => {
     if (!upgradeTarget) return
@@ -209,50 +212,50 @@ export function AboutPane() {
       </Card>
 
       {checkDisabled ? null : (
-      <Card>
-        <CardHeader>
-          <CardTitle>一键更新</CardTitle>
-        </CardHeader>
-        <CardContent className='space-y-3'>
-          <p className='text-sm text-muted-foreground'>
-            在宿主机执行。保留 .env / vms / data。本地槽同步 kernel 与
-            CLI；集群槽按同一份 kernel、cli-node 与 kin-worker / kin-egress
-            重建镜像并换容器，不改凭证和指纹。
-          </p>
-          <pre className='overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs'>
-            {data?.upgrade_command || '—'}
-          </pre>
-          <div className='flex flex-wrap gap-2'>
-            <Button
-              size='sm'
-              variant='outline'
-              onClick={() => {
-                const command = data?.upgrade_command
-                if (!command) return
-                copyText(command)
-                  .then(() => toast.success('已复制'))
-                  .catch(() => toast.error('复制失败'))
-              }}
-            >
-              <Copy />
-              复制命令
-            </Button>
-            <Button
-              size='sm'
-              disabled={
-                checkFailed ||
-                !data?.update_available ||
-                upgrade.isPending ||
-                updateRunning
-              }
-              onClick={() => setConfirmOpen(true)}
-            >
-              <ArrowUpCircle />
-              从面板发起
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle>一键更新</CardTitle>
+          </CardHeader>
+          <CardContent className='space-y-3'>
+            <p className='text-sm text-muted-foreground'>
+              在宿主机执行。保留 .env / vms / data。本地槽同步 kernel 与
+              CLI；集群槽按同一份 kernel、cli-node 与 kin-worker / kin-egress
+              重建镜像并换容器，不改凭证和指纹。
+            </p>
+            <pre className='overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs'>
+              {data?.upgrade_command || '—'}
+            </pre>
+            <div className='flex flex-wrap gap-2'>
+              <Button
+                size='sm'
+                variant='outline'
+                onClick={() => {
+                  const command = data?.upgrade_command
+                  if (!command) return
+                  copyText(command)
+                    .then(() => toast.success('已复制'))
+                    .catch(() => toast.error('复制失败'))
+                }}
+              >
+                <Copy />
+                复制命令
+              </Button>
+              <Button
+                size='sm'
+                disabled={
+                  checkFailed ||
+                  !data?.update_available ||
+                  upgrade.isPending ||
+                  updateRunning
+                }
+                onClick={() => setConfirmOpen(true)}
+              >
+                <ArrowUpCircle />
+                从面板发起
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
       )}
 
       <Card>
@@ -304,15 +307,44 @@ function ChangelogBlock({ entry }: { entry: ChangelogEntry }) {
         ) : null}
       </div>
       {entry.title ? (
-        <p className='text-sm text-muted-foreground'>{entry.title}</p>
+        <p className='text-sm text-muted-foreground'>
+          <InlineMarkdown text={entry.title} />
+        </p>
       ) : null}
       {entry.bullets.length > 0 ? (
         <ul className='list-disc space-y-1 ps-5 text-sm'>
           {entry.bullets.map((item) => (
-            <li key={item}>{item}</li>
+            <li key={item}>
+              <InlineMarkdown text={item} />
+            </li>
           ))}
         </ul>
       ) : null}
     </article>
+  )
+}
+
+/** CHANGELOG 只用到 **粗体** 与 `代码`：按这两种标记切分，其余原样输出（不解析 HTML）。 */
+function InlineMarkdown({ text }: { text: string }) {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).filter(Boolean)
+  return (
+    <>
+      {parts.map((part, i) =>
+        part.startsWith('**') && part.endsWith('**') ? (
+          <strong key={i} className='font-semibold text-foreground'>
+            {part.slice(2, -2)}
+          </strong>
+        ) : part.startsWith('`') && part.endsWith('`') ? (
+          <code
+            key={i}
+            className='rounded bg-muted px-1 font-mono text-[0.85em]'
+          >
+            {part.slice(1, -1)}
+          </code>
+        ) : (
+          <span key={i}>{part}</span>
+        )
+      )}
+    </>
   )
 }

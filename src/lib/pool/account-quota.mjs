@@ -511,6 +511,18 @@ export class AccountQuota {
         status: probe.seven_day_sonnet.status || null,
       }
     }
+    // Team Premium: Fable has its own 7-day window. A complete report without it
+    // (seat changed to Standard) drops the stale one.
+    if (probe.seven_day_fable) {
+      acc.unified.seven_day_fable = {
+        utilization: probe.seven_day_fable.utilization ?? null,
+        reset: probe.seven_day_fable.resets_at || probe.seven_day_fable.reset || null,
+        status: probe.seven_day_fable.status || null,
+        sampled_at: nowIso,
+      }
+    } else if (probe.limits_present === true && acc.unified) {
+      delete acc.unified.seven_day_fable
+    }
     // The official CLI may expose the account package alongside usage. Keep
     // it as display metadata only; quota policy resolution ignores tiers.
     if (probe.account_tier) {

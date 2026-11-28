@@ -220,3 +220,22 @@ describe('key plan binding', () => {
     ).toEqual(['a', 'b'])
   })
 })
+
+describe('tenant keys have no slot scope', () => {
+  it('always sends group all with no VMs for tenants, whatever the draft holds', () => {
+    const scoped = {
+      ...draft,
+      category: 'oauth' as const,
+      group_type: 'anthropic' as const,
+      allowed_vms: ['vm-01'],
+    }
+    for (const mode of ['create', 'edit'] as const) {
+      const body = keyLimitsPayload(scoped, mode, { isAdmin: false })
+      expect(body.group_type).toBe('all')
+      expect(body.allowed_vms).toEqual([])
+    }
+    expect(
+      keyLimitsPayload(scoped, 'create', { isAdmin: true }).group_type
+    ).toBe('anthropic')
+  })
+})

@@ -1226,6 +1226,7 @@ export async function buildProbeOne({
           }
         : null),
     seven_day_sonnet: result.seven_day_sonnet || null,
+    seven_day_fable: result.seven_day_fable || null,
     extra_usage: result.extra_usage || null,
     interpretations: result.interpretations || null,
     quota: {
@@ -1569,6 +1570,7 @@ export function quotaFromAccount(acc, quotaConfig) {
   const u = acc?.unified || {}
   const listed = listQuotaFromHeaders(u)
   const sonnet = u.seven_day_sonnet || {}
+  const fable = u.seven_day_fable || {}
   const extra = u.extra_usage || null
   const o5 = u.official?.['5h'] || u['5h'] || {}
   const o7 = u.official?.['7d'] || u['7d'] || {}
@@ -1579,6 +1581,8 @@ export function quotaFromAccount(acc, quotaConfig) {
     utilization_5h: w5.utilization,
     utilization_7d: w7.utilization,
     utilization_7d_sonnet: sonnet.utilization != null ? Number(sonnet.utilization) : null,
+    utilization_7d_fable: fable.utilization != null ? Number(fable.utilization) : null,
+    reset_7d_fable: fable.reset || null,
     reset_5h: w5.reset,
     reset_7d: w7.reset,
     reset_7d_sonnet: sonnet.reset || null,
@@ -1976,6 +1980,8 @@ function enrichVm(v, accountQuota, active, extras = {}) {
     utilization_5h: u5,
     utilization_7d: u7,
     utilization_7d_sonnet: isCodex ? null : q.utilization_7d_sonnet,
+    utilization_7d_fable: isCodex ? null : q.utilization_7d_fable,
+    reset_7d_fable: isCodex ? null : q.reset_7d_fable,
     reset_5h: mergedQuota.reset_5h ?? q.reset_5h,
     reset_7d: mergedQuota.reset_7d ?? q.reset_7d,
     reset_7d_sonnet: isCodex ? null : q.reset_7d_sonnet,

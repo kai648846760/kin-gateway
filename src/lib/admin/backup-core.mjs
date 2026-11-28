@@ -288,6 +288,18 @@ async function dumpPgLogicalNdjsonGz(pool, outFile) {
  * async `TRUNCATE ... AccessExclusiveLock` transaction and any main-thread timer
  * issuing a synchronous `PgSyncDb` (`Atomics.wait`) query.
  */
+/**
+ * pg_restore runs while the gateway is live. Without a transaction it drops and
+ * recreates each table, loads it, and adds the primary keys last; a row the app
+ * writes in between makes the key fail, pg_restore carries on, and the database
+ * is left half-restored with no keys. One transaction that stops at the first
+ * error makes concurrent writes wait on the table locks and rolls everything
+ * back on failure, so the live data is either fully replaced or untouched.
+ */
+export function pgRestoreArgs() {
+  return ['--clean', '--if-exists', '--no-owner', '--no-privileges', '--single-transaction', '--exit-on-error']
+}
+
 export async function restorePgSnapshotJob({ pool, connectionString, dbFile }) {
   if (dbFile.endsWith('.pgdump')) {
     if (!pgRestoreAvailable()) {
@@ -296,7 +308,7 @@ export async function restorePgSnapshotJob({ pool, connectionString, dbFile }) {
       })
     }
     const { uri, env } = buildPgToolInvocation(connectionString)
-    const restoreArgs = ['--clean', '--if-exists', '--no-owner', '--no-privileges']
+    const restoreArgs = pgRestoreArgs()
     if (pool) {
       try {
         const sRes = await pool.query('SELECT current_schema() AS s')

@@ -72,7 +72,11 @@ export function keyLimitsPayload(
       throw new Error('请选择 API 渠道')
     body.api_endpoint_id = endpointId || null
   }
-  if (isAdmin && draft.group_type === 'pool') {
+  if (!isAdmin) {
+    // 租户没有槽位：密钥固定为全局可调度，用量按套餐计。
+    body.group_type = 'all'
+    body.allowed_vms = []
+  } else if (draft.group_type === 'pool') {
     const vm_pool_id = String(draft.vm_pool_id || '').trim()
     if (!vm_pool_id) throw new Error('选择一个账号池')
     body.group_type = 'all'

@@ -16,7 +16,7 @@ import crypto from 'node:crypto'
 import { resolveStoreDb } from '../db/database.mjs'
 import { PlansRepo } from '../db/repos/plans-repo.mjs'
 import { WINDOW_5H_MS, WINDOW_7D_MS, WINDOW_FABLE_MS, parseResetMs } from '../pool/quota-window.mjs'
-import { PlanCalibration, accountWindowNow, normUtil } from './plan-calibration.mjs'
+import { PlanCalibration, accountWindowNow, hasWeeklyFable, normUtil } from './plan-calibration.mjs'
 
 export const PLAN_MODES = ['fixed', 'auto']
 // fable 模式额外支持的第三窗口;'off' = 未配置,fable 模型请求回退 5h/7d 门控。
@@ -26,8 +26,9 @@ export const PLAN_WINDOWS = ['5h', '7d', 'fable']
 export function isFableModel(model) {
   return /^claude-fable\b/i.test(String(model || '').toLowerCase())
 }
-function windowMs(key) {
-  return key === '7d' ? WINDOW_7D_MS : key === 'fable' ? WINDOW_FABLE_MS : WINDOW_5H_MS
+function windowMs(key, { weeklyFable = false } = {}) {
+  if (key === 'fable') return weeklyFable ? WINDOW_7D_MS : WINDOW_FABLE_MS
+  return key === '7d' ? WINDOW_7D_MS : WINDOW_5H_MS
 }
 export const PLAN_LOW_RATIO = 0.01 // 剩余低于 1% 直接拒绝
 
@@ -84,11 +85,11 @@ export class PlanStore {
    * 规则同官方 5 小时会话:用户在本套餐下第一笔有花费的请求开启窗口,窗口到期后
    * 下一笔请求再开启新窗口。起点由 usage_logs 推导,缓存在 plan_user_windows。
    */
-  userWindowStart(userId, planId, key, { usageRepo, now = Date.now(), excludeFable = false } = {}) {
+  userWindowStart(userId, planId, key, { usageRepo, now = Date.now(), excludeFable = false, weeklyFable = false } = {}) {
     const uid = String(userId || '')
     const pid = String(planId || '')
     if (!uid || !pid || typeof usageRepo?.firstUserPlanCostMs !== 'function') return null
-    const ms = windowMs(key)
+    const ms = windowMs(key, { weeklyFable })
     const row = this.db
       .prepare('SELECT started_at FROM plan_user_windows WHERE user_id = ? AND plan_id = ? AND window_key = ?')
       .get(uid, pid, key)
@@ -126,6 +127,7 @@ export class PlanStore {
     for (const plan of this.list()) {
       if (plan.mode_5h === 'auto' && plan.account_id_5h) ids.add(plan.account_id_5h)
       if (plan.mode_7d === 'auto' && plan.account_id_7d) ids.add(plan.account_id_7d)
+      if (plan.mode_fable === 'auto' && plan.account_id_fable) ids.add(plan.account_id_fable)
     }
     return ids
   }
@@ -305,14 +307,14 @@ function hasFableWindow(plan) {
   return fableModeOf(plan?.mode_fable) !== 'off'
 }
 
-function userWindow(plan, key, { userId, usageRepo, plansRepo, now }) {
-  const ms = windowMs(key)
+function userWindow(plan, key, { userId, usageRepo, plansRepo, now, weeklyFable = false }) {
+  const ms = windowMs(key, { weeklyFable })
   if (!userId) return { since: null, reset: null, idle: true }
   if (typeof plansRepo?.userWindowStart !== 'function' || typeof usageRepo?.firstUserPlanCostMs !== 'function') {
     return { since: new Date(now - ms).toISOString(), reset: null, idle: false }
   }
   const excludeFable = key !== 'fable' && hasFableWindow(plan)
-  const start = plansRepo.userWindowStart(userId, plan?.id, key, { usageRepo, now, excludeFable })
+  const start = plansRepo.userWindowStart(userId, plan?.id, key, { usageRepo, now, excludeFable, weeklyFable })
   if (start == null) return { since: null, reset: null, idle: true }
   return { since: new Date(start).toISOString(), reset: new Date(start + ms).toISOString(), idle: false }
 }
@@ -361,7 +363,10 @@ export function planWindowStatus(plan, windowKey, { userId, usageRepo, accountsR
   const mode = key === 'fable' ? fableModeOf(plan?.mode_fable) : plan?.[`mode_${key}`] === 'auto' ? 'auto' : 'fixed'
   // 未配置 fable 额度:fable 模型请求回退 5h/7d,窗口本身不参与门控。
   if (key === 'fable' && mode === 'off') return statusOf({ mode: 'off', state: 'unset' })
-  const win = userWindow(plan, key, { userId, usageRepo, plansRepo, now })
+  // Team 高级席位:对齐账号有 Fable 7 天窗口 → 套餐的 Fable 窗口也按 7 天、按该窗口校准。
+  const fableAccount = key === 'fable' && mode === 'auto' ? accountsRepo?.get?.(plan.account_id_fable) || null : null
+  const weeklyFable = hasWeeklyFable(fableAccount)
+  const win = userWindow(plan, key, { userId, usageRepo, plansRepo, now, weeklyFable })
   const spendOpts = { planId: plan?.id || null, fableOnly: key === 'fable', excludeFable: key !== 'fable' && hasFableWindow(plan) }
   const usedUsd = win.idle || !win.since ? 0 : Number(usageRepo?.sumUserCost?.(userId, win.since, spendOpts)) || 0
   const own = { usedUsd, reset: win.reset, idle: win.idle && !!userId }
@@ -373,7 +378,7 @@ export function planWindowStatus(plan, windowKey, { userId, usageRepo, accountsR
   if (!account) return statusOf({ mode, state: 'missing' })
   const label = account.name || account.email || account.account_id
   const base = { mode, label, accountId: account.account_id }
-  if (key === 'fable') {
+  if (key === 'fable' && !weeklyFable) {
     const fable = accountFableUsage(account, now)
     if (!fable.enabled) return statusOf({ ...base, state: 'fable_disabled', utilization: 0 })
     const cap = fableCapUsd(fable)
@@ -454,12 +459,13 @@ export function assertPlanAvailable(plans, userId, { model, usageRepo, accountsR
 /** auto 套餐编辑页/列表的账号额度:当前已用比例 + 校准出的窗口总额(未校准为 null)。 */
 export function accountWindowEstimate(account, key, { plansRepo = null, now = Date.now() } = {}) {
   if (!account) return null
-  if (key === 'fable') {
+  if (key === 'fable' && !hasWeeklyFable(account)) {
     const f = accountFableUsage(account, now)
     if (!f.enabled) return { utilization: 0, reset_at: f.reset, estimate: null, enabled: false }
     const cap = fableCapUsd(f)
     return { utilization: f.utilization, reset_at: f.reset, estimate: cap > 0 ? cap : null, enabled: true }
   }
+  // Team 高级席位的 Fable 7 天窗口:与 5h/7d 一样按读数反推总额(下方通用逻辑)。
   const w = accountWindowNow(account, key, now)
   const cal = plansRepo?.getCalibration?.(account.account_id, key) || null
   return {

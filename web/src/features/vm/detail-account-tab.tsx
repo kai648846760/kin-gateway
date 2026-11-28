@@ -195,7 +195,7 @@ export function VmAccountTab(props: VmAccountTabProps) {
               <Field label={gpt ? 'ChatGPT 账号' : 'UUID'} compact>
                 {gpt ? (
                   <span
-                    className='break-all text-sm'
+                    className='text-sm break-all'
                     title={slotRawEmail(vm) || undefined}
                   >
                     {slotRawEmail(vm)
@@ -280,7 +280,7 @@ export function VmAccountTab(props: VmAccountTabProps) {
                 ) : null}
                 {gpt ? null : (
                   <Field label='超额' compact>
-                    {acc.extra_usage || vm.extra_usage ? '已配置' : '—'}
+                    {extraUsageText(acc.extra_usage ?? vm.extra_usage)}
                   </Field>
                 )}
               </CardContent>
@@ -318,12 +318,30 @@ export function VmAccountTab(props: VmAccountTabProps) {
                   kind='remain'
                   hint={`${fmtNum(todayReadCache)} 读 / ${fmtNum(todayWriteCache)} 写`}
                 />
-                {gpt ? null : (
+                {gpt ||
+                (acc.utilization_7d_sonnet ?? vm.utilization_7d_sonnet) ==
+                  null ? null : (
                   <Meter
                     label='7 天 Sonnet'
                     value={pct(
                       acc.utilization_7d_sonnet ?? vm.utilization_7d_sonnet
                     )}
+                  />
+                )}
+                {gpt ||
+                (acc.utilization_7d_fable ?? vm.utilization_7d_fable) ==
+                  null ? null : (
+                  <Meter
+                    label='7 天 Fable'
+                    value={pct(
+                      (acc.utilization_7d_fable ??
+                        vm.utilization_7d_fable) as number
+                    )}
+                    hint={
+                      vm.reset_7d_fable
+                        ? `重置 ${new Date(vm.reset_7d_fable).toLocaleString()}`
+                        : undefined
+                    }
                   />
                 )}
               </CardContent>
@@ -334,11 +352,24 @@ export function VmAccountTab(props: VmAccountTabProps) {
 
       {gpt || !perms.admin ? null : (
         <p className='text-xs text-muted-foreground'>
-          原生 Claude Code CLI 由槽位 worker 直接驱动；凭证写入后无需额外“官方初装”。
+          原生 Claude Code CLI 由槽位 worker
+          直接驱动；凭证写入后无需额外“官方初装”。
         </p>
       )}
 
       <AllowedModelsCard vm={vm} />
     </TabsContent>
   )
+}
+
+/** 官方 extra usage（超额用量）：对象存在不等于已开通，要看 is_enabled。金额单位是美分。 */
+function extraUsageText(value: unknown): string {
+  if (!value || typeof value !== 'object') return '—'
+  const eu = value as Record<string, unknown>
+  const enabled = eu.is_enabled === true || eu.isEnabled === true
+  if (!enabled) return '未开通'
+  const cents = Number(eu.monthly_limit ?? eu.monthlyLimit)
+  return Number.isFinite(cents) && cents > 0
+    ? `已开通 · 月上限 $${(cents / 100).toFixed(2)}`
+    : '已开通'
 }

@@ -78,6 +78,7 @@ export function parseOAuthUsage(data = {}) {
     five_hour: windowOf(value.five_hour),
     seven_day: windowOf(value.seven_day),
     seven_day_sonnet: windowOf(value.seven_day_sonnet),
+    seven_day_fable: windowOf(value.seven_day_fable),
     seven_day_opus: windowOf(value.seven_day_opus),
     seven_day_oauth_apps: windowOf(value.seven_day_oauth_apps),
     extra_usage: extraUsageOf(value.extra_usage ?? value.extraUsage),

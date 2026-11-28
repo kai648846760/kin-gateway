@@ -23,11 +23,8 @@ function windowWarn(status: unknown, utilPct: number): boolean {
   return s === 'allowed_warning' || s === 'warning' || utilPct >= 85
 }
 
-
 function probeOlderThanRefresh(vm: Vm): boolean {
-  const probeAt = Date.parse(
-    String(vm.last_probe?.at || '')
-  )
+  const probeAt = Date.parse(String(vm.last_probe?.at || ''))
   const refreshedAt = Date.parse(String(vm.refreshed_at || ''))
   return (
     Number.isFinite(probeAt) &&
@@ -363,12 +360,7 @@ export function accountStatus(vm: Vm | undefined): StatusTone {
   if (vmCooldown(vm)) return { cls: 'caution', key: 'caution', text: '冷却中' }
   const fb: Record<string, unknown> = {}
   const exp = credExpiry(vm)
-  if (
-    fb.banned &&
-    !fb.banned &&
-    exp.cls !== 'ok' &&
-    exp.cls !== 'caution'
-  ) {
+  if (fb.banned && !fb.banned && exp.cls !== 'ok' && exp.cls !== 'caution') {
     return { cls: 'bad', key: 'bad', text: '被吊销' }
   }
   if (ticketExpiredDead(vm)) return { cls: 'bad', key: 'bad', text: '已过期' }
@@ -645,12 +637,7 @@ export function poolStatus(vm: Vm | undefined): StatusTone {
   if (!vm?.has_token) return { key: 'none', text: '无凭证', cls: 'none' }
   const fb: Record<string, unknown> = {}
   const exp = credExpiry(vm)
-  if (
-    fb.banned &&
-    !fb.banned &&
-    exp.cls !== 'ok' &&
-    exp.cls !== 'caution'
-  ) {
+  if (fb.banned && !fb.banned && exp.cls !== 'ok' && exp.cls !== 'caution') {
     return { key: 'bad', text: '被吊销', cls: 'bad' }
   }
   // 过期无 refresh 才是死票。有 refresh 时 leftover 过期 access 仍可刷。
@@ -748,6 +735,9 @@ export function claudeSeatShort(seatTier?: string | null): string {
   if (!raw) return ''
   if (/premium/i.test(raw)) return '高级'
   if (/standard/i.test(raw)) return '标准'
+  // Claude Code reports the Team Premium seat as `team_tier_1` (Standard is
+  // `team_standard`); the numbered tiers are the paid upgrades.
+  if (/^(?:team|enterprise)_tier_\d+$/i.test(raw)) return '高级'
   return raw.replace(/^(?:team|enterprise)_/i, '')
 }
 
@@ -763,7 +753,8 @@ export function claudePlanDetail(vm: Vm | undefined, base: string): string {
   if (!vm) return base
   const parts = [base.replace(/ (?:标准|高级)$/, '')]
   const seat = claudeSeatShort(vm.seat_tier)
-  if (seat) parts.push(seat === '标准' || seat === '高级' ? `${seat}席位` : seat)
+  if (seat)
+    parts.push(seat === '标准' || seat === '高级' ? `${seat}席位` : seat)
   const role = claudeRoleLabel(vm.organization_role)
   if (role) parts.push(role)
   const org = String(vm.organization_name || '').trim()

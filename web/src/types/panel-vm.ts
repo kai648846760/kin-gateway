@@ -356,6 +356,9 @@ export type Vm = {
   utilization_5h?: number | null
   utilization_7d?: number | null
   utilization_7d_sonnet?: number
+  /** Team 高级席位：Fable 的 7 天额度（0..1）；没有这个窗口的账号为空。 */
+  utilization_7d_fable?: number | null
+  reset_7d_fable?: string | null
   status_5h?: string
   status_7d?: string
   reset_5h?: string

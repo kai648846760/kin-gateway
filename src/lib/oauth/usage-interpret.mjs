@@ -66,6 +66,7 @@ export function interpretOfficialUsage(data = {}) {
   const fiveHour = viewWindow(data.five_hour, 'percent')
   const sevenDay = viewWindow(data.seven_day, 'percent')
   const sevenDaySonnet = viewWindow(data.seven_day_sonnet, 'percent')
+  const sevenDayFable = viewWindow(data.seven_day_fable, 'percent')
   const sevenDayOauthApps = viewWindow(data.seven_day_oauth_apps, 'percent')
   const sevenDayOpus = viewWindow(data.seven_day_opus, 'percent')
   return {
@@ -74,6 +75,7 @@ export function interpretOfficialUsage(data = {}) {
     five_hour: fiveHour,
     seven_day: sevenDay,
     seven_day_sonnet: sevenDaySonnet,
+    seven_day_fable: sevenDayFable,
     seven_day_oauth_apps: sevenDayOauthApps,
     seven_day_opus: sevenDayOpus,
     extra_usage: extraView(data),

@@ -300,6 +300,7 @@ import { apiKeyBetaHeader, setupTokenBetaHeader } from '../protocol/claude-code-
 import { countTokensEnabled } from '../protocol/user-count-tokens.mjs'
 import { rustKernelHealth, toPublicKernelHealth } from '../transport/rust-kernel-client.mjs'
 import { applyNativeTelemetry } from '../vm/fleet-update.mjs'
+import { loginWaitMs, recordLoginFailure, recordLoginSuccess } from './login-throttle.mjs'
 import {
   redactTenantFilterOptions,
   redactTenantLogBatch,
@@ -1486,10 +1487,21 @@ export function createPanelHandler(ctx) {
       const body = await readBody(req, 4096)
       const username = body.username || body.user || body.u || ''
       const password = body.password || body.pass || body.p || ''
+      const waitMs = loginWaitMs(username)
+      if (waitMs > 0) {
+        const sec = Math.ceil(waitMs / 1000)
+        res.setHeader?.('retry-after', String(sec))
+        return json(res, 429, {
+          ok: false,
+          error: { message: `登录失败次数过多，请 ${sec} 秒后再试`, code: 'login_throttled', type: 'auth', retry_after: sec },
+        })
+      }
       const authed = verifyPanelLogin(username, password)
       if (!authed) {
+        recordLoginFailure(username)
         return json(res, 401, { ok: false, error: { message: '用户名或密码错误', type: 'auth' } })
       }
+      recordLoginSuccess(username)
       let needsCode = false
       try {
         needsCode = isTwoFactorEnabled(authed.username)
@@ -1876,6 +1888,7 @@ export function createPanelHandler(ctx) {
               windows: {
                 '5h': accountWindowEstimate(a, '5h', planDeps),
                 '7d': accountWindowEstimate(a, '7d', planDeps),
+                fable: accountWindowEstimate(a, 'fable', planDeps),
               },
             }))
           return json(res, 200, panel.ok({ items }))
@@ -2136,9 +2149,11 @@ export function createPanelHandler(ctx) {
               }
           const isApi = isApiCategory(tierCfg.category)
           const allowsEndpoint = isMixedOrApiCategory(tierCfg.category)
+          // Tenants have no slots: their keys are always global (metered by plan).
+          const tenantScope = ident.role !== 'admin'
           const scopeInput = {
-            group_type: body?.group_type,
-            allowed_vms: body?.allowed_vms,
+            group_type: tenantScope ? 'all' : body?.group_type,
+            allowed_vms: tenantScope ? [] : body?.allowed_vms,
             category: tierCfg.category,
             permission_tier: tierCfg.permission_tier,
             owner_id: tierCfg.owner_id,
@@ -2275,9 +2290,10 @@ export function createPanelHandler(ctx) {
               currentRec?.api_endpoint_id,
             )
           }
+          const tenantScope = ident.role !== 'admin'
           const scopeInput = {
-            group_type: body?.group_type,
-            allowed_vms: body?.allowed_vms,
+            group_type: tenantScope ? 'all' : body?.group_type,
+            allowed_vms: tenantScope ? [] : body?.allowed_vms,
             category: effectiveCategory || 'oauth',
             ...(tierCfg ? { permission_tier: tierCfg.permission_tier, owner_id: tierCfg.owner_id } : {}),
           }

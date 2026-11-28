@@ -130,15 +130,20 @@ export function usageFromLimits(rateLimits) {
     }
   }
   const byKind = (kind) => limits.find((row) => String(row?.kind || '').toLowerCase() === kind)
-  const sonnet = limits.find(
-    (row) =>
-      String(row?.kind || '').toLowerCase() === 'weekly_scoped' &&
-      /sonnet/i.test(String(row?.scope?.model?.display_name || row?.scope?.model?.name || '')),
-  )
+  const scoped = (pattern) =>
+    limits.find(
+      (row) =>
+        String(row?.kind || '').toLowerCase() === 'weekly_scoped' &&
+        pattern.test(String(row?.scope?.model?.display_name || row?.scope?.model?.name || '')),
+    )
+  const sonnet = scoped(/sonnet/i)
+  // Team Premium seats carry a separate 7-day Fable limit (a sub-limit of the all-models week).
+  const fable = scoped(/fable/i)
   return {
     five_hour: rowWindow(byKind('session')),
     seven_day: rowWindow(byKind('weekly_all')),
     seven_day_sonnet: rowWindow(sonnet),
+    seven_day_fable: rowWindow(fable),
     limits_present: !!(byKind('session') && byKind('weekly_all')),
     extra_usage: rateLimits.extra_usage || null,
     account_tier: accountTierFromRaw(rateLimits),
@@ -211,6 +216,7 @@ export function usageFromText(text = '') {
     const scope = match[2]
     if (/^all models$/i.test(scope)) out.seven_day = window
     else if (/^sonnet only$/i.test(scope)) out.seven_day_sonnet = window
+    else if (/^fable$/i.test(scope)) out.seven_day_fable = window
   }
   // Recent Claude Code releases render a compact table rather than the older
   // "Current session: N% used" rows. Keep parsing tied to the official labels
@@ -219,9 +225,10 @@ export function usageFromText(text = '') {
     ['five_hour', /(?:current\s+)?session(?:\s+\(?(?:5\s*hour|5h)\)?|\s+limit)?[^\d%]{0,160}(\d+(?:\.\d+)?)\s*%/i],
     [
       'seven_day',
-      /(?:current\s+)?(?:week|7\s*day)(?![^\n]{0,80}sonnet)(?:\s*\(\s*all\s+models\s*\))?[^\d%]{0,160}(\d+(?:\.\d+)?)\s*%/i,
+      /(?:current\s+)?(?:week|7\s*day)(?![^\n]{0,80}(?:sonnet|fable))(?:\s*\(\s*all\s+models\s*\))?[^\d%]{0,160}(\d+(?:\.\d+)?)\s*%/i,
     ],
     ['seven_day_sonnet', /(?:week|7\s*day)[^\n]{0,80}sonnet[^\d%]{0,160}(\d+(?:\.\d+)?)\s*%/i],
+    ['seven_day_fable', /(?:week|7\s*day)[^\n]{0,80}fable[^\d%]{0,160}(\d+(?:\.\d+)?)\s*%/i],
   ]
   for (const [key, pattern] of labelled) {
     if (out[key]) continue
@@ -284,13 +291,21 @@ export function parseOfficialCcStats(raw) {
     five_hour: fiveHour,
     seven_day: sevenDay,
     seven_day_sonnet: fromStructured?.seven_day_sonnet || fromNested?.seven_day_sonnet || null,
+    seven_day_fable: fromStructured?.seven_day_fable || fromNested?.seven_day_fable || null,
     seven_day_opus: fromStructured?.seven_day_opus || fromNested?.seven_day_opus || null,
     seven_day_oauth_apps: fromStructured?.seven_day_oauth_apps || fromNested?.seven_day_oauth_apps || null,
     extra_usage: fromStructured?.extra_usage || fromNested?.extra_usage || null,
   }
   const limitsPresent = structured ? isCompleteOAuthUsage(structured, fromStructured) : false
   return {
-    ok: !!(usage.five_hour || usage.seven_day || usage.seven_day_sonnet || usage.seven_day_opus || usage.extra_usage),
+    ok: !!(
+      usage.five_hour ||
+      usage.seven_day ||
+      usage.seven_day_sonnet ||
+      usage.seven_day_fable ||
+      usage.seven_day_opus ||
+      usage.extra_usage
+    ),
     limits_present: limitsPresent,
     error: typeof structured?.error === 'string' ? structured.error : null,
     source: 'official-cc-usage-cli',

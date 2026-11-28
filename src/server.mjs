@@ -1095,10 +1095,14 @@ const handleKeySelf = createKeySelfHandler({
  */
 function planQuotaGate(userId, model, keyRecord = null) {
   let plans = plansStore.listUserPlans(userId)
-  if (!plans.length) return { ok: true, plan: null }
+  const bound = parseKeyPlanIds(keyRecord?.plan_ids)
+  // No plans = unlimited, but only for a key that is not tied to plans: a key
+  // bound to plans the user no longer has must not gain access when the last
+  // plan is taken away (it already gets plan_unbound while any other plan remains).
+  if (!plans.length && !bound.length) return { ok: true, plan: null }
   // A key bound to some of the user's plans draws only on those, still in the
   // user's order (one plan per request, so nothing is charged twice).
-  plans = plansForKey(plans, parseKeyPlanIds(keyRecord?.plan_ids))
+  plans = plansForKey(plans, bound)
   if (!plans.length) {
     const gate = makePlanGateErrorBody({ message: '当前额度不足', limit_type: 'plan_unbound', mode: null, remaining: 0 })
     return { ok: false, status: gate.status, body: gate.body, message: '当前额度不足', limit_type: 'plan_unbound' }

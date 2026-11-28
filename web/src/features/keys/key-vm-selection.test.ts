@@ -29,8 +29,9 @@ describe('key VM selection after reassignment', () => {
     const result = keyVmSelection(selected, inventory, true)
     expect(result.blocked).toBe(false)
     expect(result.removed).toEqual(['previous-owner-vm'])
+    // 2.0：只有管理员能把密钥限定到槽位（租户密钥固定为全局，见 key-payload.test.ts）。
     expect(
-      keyLimitsPayload(result.draft, 'edit', { isAdmin: false })
+      keyLimitsPayload(result.draft, 'edit', { isAdmin: true })
     ).toMatchObject({
       group_type: 'anthropic',
       allowed_vms: ['vm-04'],

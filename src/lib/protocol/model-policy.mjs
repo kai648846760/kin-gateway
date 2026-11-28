@@ -1016,7 +1016,14 @@ export function unofficialMimicryBetaHeader() {
 export function getPolicyCatalogIds({ enabledOnly = false } = {}) {
   if (!loaded) loadModelPolicy()
   return Object.entries(policy.models || {})
-    .filter(([id, cfg]) => isCatalogModelId(id) && (!enabledOnly || cfg.enabled !== false))
+    .filter(([id, cfg]) => {
+      if (!isCatalogModelId(id)) return false
+      if (!enabledOnly) return true
+      // Listed exactly when a request for this id would be accepted: an id that
+      // is also another entry's alias (claude-haiku-4-5 → …-20251001) follows
+      // the switch of the entry requests resolve to, not its own.
+      return cfg.enabled !== false && isModelEnabled(id)
+    })
     .map(([id]) => id)
 }
 

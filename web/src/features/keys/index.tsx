@@ -302,6 +302,7 @@ export function KeysPage() {
         vmsError={vms.isError}
         pools={isAdmin ? pools.data?.pools || [] : undefined}
         channels={isAdmin ? channels.data?.items || [] : undefined}
+        tenant={!isAdmin}
         channelsLoading={channels.isPending}
         channelsError={channels.isError}
         plans={planOptions}
@@ -319,6 +320,7 @@ export function KeysPage() {
         vmsError={vms.isError}
         pools={isAdmin ? pools.data?.pools || [] : undefined}
         channels={isAdmin ? channels.data?.items || [] : undefined}
+        tenant={!isAdmin}
         channelsLoading={channels.isPending}
         channelsError={channels.isError}
         plans={planOptions}

@@ -444,14 +444,21 @@ export class UsageLogsRepo {
 
   /**
    * 套餐校准用:某 VM 窗口内每笔请求的起止时间与花费(结束 = created_at + duration_ms)。
-   * 不含 fable 模型:fable 走 extra usage(usage credits),不计入账号的 5h/7d 用量比例,
-   * 算进来会把反推出的 5h/7d 总额抬高。
+   * fable:'exclude'(默认,Fable 走 extra usage、不推动 5h/7d 比例的账号)|
+   * 'include'(Team 高级席位:Fable 是全模型周额度的子额度,也推动 5h/7d)|
+   * 'only'(校准账号自己的 Fable 7 天窗口)。
    */
-  listVmSpendRows(vmId, sinceIso) {
+  listVmSpendRows(vmId, sinceIso, { fable = 'exclude' } = {}) {
     if (!vmId) return []
+    const fableCond =
+      fable === 'only'
+        ? " AND lower(COALESCE(model, '')) LIKE 'claude-fable%'"
+        : fable === 'include'
+          ? ''
+          : " AND lower(COALESCE(model, '')) NOT LIKE 'claude-fable%'"
     return this.db
       .prepare(
-        "SELECT created_at, duration_ms, total_cost FROM usage_logs WHERE vm_id = ? AND created_at >= ? AND total_cost > 0 AND lower(COALESCE(model, '')) NOT LIKE 'claude-fable%'",
+        `SELECT created_at, duration_ms, total_cost FROM usage_logs WHERE vm_id = ? AND created_at >= ? AND total_cost > 0${fableCond}`,
       )
       .all(String(vmId), String(sinceIso || ''))
       .map((r) => {

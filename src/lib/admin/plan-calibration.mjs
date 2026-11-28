@@ -19,7 +19,8 @@
 import { WINDOW_5H_MS, WINDOW_7D_MS, parseResetMs } from '../pool/quota-window.mjs'
 import { headerWindowOrEmpty, officialWindow } from '../pool/quota-window.mjs'
 
-export const CALIBRATION_WINDOWS = ['5h', '7d']
+// fable: Team 高级席位的 Fable 7 天窗口(账号有这个窗口时才有读数)。
+export const CALIBRATION_WINDOWS = ['5h', '7d', 'fable']
 /** 读数精度:官方 /usage 是整数百分比。 */
 export const CALIBRATION_EPS = 0.01
 /** 一个阶段至少要看到比例涨了这么多(低于读数精度的增量没有信息量)。 */
@@ -30,7 +31,13 @@ export const CALIBRATION_SOLID_DU = 0.05
 const RESET_TOLERANCE_MS = 10 * 60_000
 
 function windowMs(key) {
-  return key === '7d' ? WINDOW_7D_MS : WINDOW_5H_MS
+  return key === '5h' ? WINDOW_5H_MS : WINDOW_7D_MS
+}
+
+/** Team 高级席位:Fable 有自己的 7 天额度,且计入全模型的 5h/7d。 */
+export function hasWeeklyFable(account) {
+  const w = account?.unified?.seven_day_fable
+  return !!(w && (w.utilization != null || w.reset))
 }
 
 /** 0..1 比例;兼容残留的 0..100 百分比。 */
@@ -55,16 +62,25 @@ function sampledAtMs(unified, key, source) {
  */
 export function accountReading(account, key) {
   const unified = account?.unified || {}
-  const header = unified?.headers?.[key]
   let source = 'headers'
-  let win = header && (header.utilization != null || header.reset) ? header : null
-  if (!win) {
-    source = 'official'
-    win = officialWindow(unified, key)
+  let win = null
+  let sampledAt
+  if (key === 'fable') {
+    if (!hasWeeklyFable(account)) return null
+    win = unified.seven_day_fable
+    const t = Date.parse(win.sampled_at || '')
+    sampledAt = Number.isFinite(t) ? t : sampledAtMs(unified, key, 'official')
+  } else {
+    const header = unified?.headers?.[key]
+    win = header && (header.utilization != null || header.reset) ? header : null
+    if (!win) {
+      source = 'official'
+      win = officialWindow(unified, key)
+    }
+    sampledAt = sampledAtMs(unified, key, source)
   }
   const utilization = normUtil(win?.utilization ?? win?.utilization_pct)
   const resetMs = parseResetMs(win?.reset ?? win?.resets_at)
-  const sampledAt = sampledAtMs(unified, key, source)
   if (utilization == null || !Number.isFinite(resetMs) || sampledAt == null) return null
   if (resetMs <= sampledAt) return null
   return { utilization, resetMs: Math.round(resetMs / 60_000) * 60_000, sampledAt }
@@ -73,6 +89,13 @@ export function accountReading(account, key) {
 /** 账号某窗口的当前读数(给门控/展示):已过 reset 的窗口记 0。 */
 export function accountWindowNow(account, key, now = Date.now()) {
   const unified = account?.unified || {}
+  if (key === 'fable') {
+    const w = unified.seven_day_fable || {}
+    const reset = w.reset ?? w.resets_at ?? null
+    const resetMs = parseResetMs(reset)
+    const elapsed = Number.isFinite(resetMs) && resetMs <= now
+    return { utilization: elapsed ? 0 : normUtil(w.utilization) || 0, reset, elapsed }
+  }
   const header = headerWindowOrEmpty(unified, key, { now })
   if (header.utilization != null) {
     return { utilization: normUtil(header.utilization) || 0, reset: header.reset || null, elapsed: !!header.stale }
@@ -237,7 +260,9 @@ export class PlanCalibration {
       .get(accountId, key, lo)
     const windowStart = Math.max(windowReset - ms, Number(prev?.r) || 0)
     const points = rows.map((p) => ({ u: Number(p.util_bp) / 1e4, first: Number(p.first_at), last: Number(p.last_at) }))
-    const spend = usageRepo?.listVmSpendRows?.(account.vm_id, new Date(windowStart).toISOString()) || []
+    // Fable 窗口只看 fable 花费;5h/7d 在 Fable 是全模型子额度的账号上也算 fable 花费。
+    const fable = key === 'fable' ? 'only' : hasWeeklyFable(account) ? 'include' : 'exclude'
+    const spend = usageRepo?.listVmSpendRows?.(account.vm_id, new Date(windowStart).toISOString(), { fable }) || []
     const { solid, provisional } = bestCapEstimate(points, spend, { windowStart })
     if (!solid && !provisional) return false
     const row =
