@@ -82,8 +82,9 @@ export function ClaudeLogin({
   return (
     <div className='space-y-2'>
       <p className='text-xs text-muted-foreground'>
-        使用官方 Claude Code OAuth 授权，凭证由面板保存和同步。
-        授权面板内嵌在本页：生成链接后可切到「桌面」tab 登录，再切回粘贴授权码。
+        在槽内运行官方 Claude Code 的 claude auth
+        login（走本槽出口），凭证由面板保存和同步。
+        生成链接后在浏览器里登录，再把授权码粘贴回来。
       </p>
       <Button
         type='button'
@@ -111,7 +112,7 @@ export function ClaudeLogin({
                 {committed ? '完成收起' : '收起（放弃本次授权）'}
               </Button>
             </div>
-            <p className='text-xs text-muted-foreground wrap-anywhere'>
+            <p className='text-xs wrap-anywhere text-muted-foreground'>
               {vm.name || vm.id}：打开链接完成授权，然后将授权码粘贴回来。
             </p>
             {committed ? (
@@ -159,7 +160,8 @@ export function ClaudeLogin({
                 ) : null}
               </div>
               <p className='text-xs text-muted-foreground'>
-                在使用本槽绑定出口的浏览器中打开链接（「桌面」tab 的浏览器即走本槽出口）。
+                在使用本槽绑定出口的浏览器中打开链接（「桌面」tab
+                的浏览器即走本槽出口）。
               </p>
             </div>
             <form

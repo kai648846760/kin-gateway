@@ -110,7 +110,7 @@ export function importSurfaceFor(vm: Vm | undefined): 'claude' | 'codex' {
   return isCodexVm(vm) ? 'codex' : 'claude'
 }
 
-/** 导入方式。Setup Token 只有 Cookie / 授权链接；OAuth 另加官方 Claude Code。 */
+/** 导入方式。授权链接最稳，排第一、默认选中；OAuth 另有官方 Claude Code 登录；Setup Token 没有。 */
 export type ImportMethod = 'session' | 'link' | 'cc'
 
 export const IMPORT_KINDS: { id: ImportKind; label: string }[] = [
@@ -124,8 +124,11 @@ export function importMethodsFor(
 ): { id: ImportMethod; label: string }[] {
   if (kind === 'apikey') return []
   const methods: { id: ImportMethod; label: string }[] = [
+    {
+      id: 'link',
+      label: kind === 'setup-token' ? '官方 Setup Token' : '授权链接',
+    },
     { id: 'cc', label: 'Claude Code 授权' },
-    { id: 'link', label: kind === 'setup-token' ? '官方 Setup Token' : '授权链接' },
     { id: 'session', label: 'Cookie' },
   ]
   if (kind === 'setup-token') return methods.filter((item) => item.id !== 'cc')
@@ -136,9 +139,8 @@ export function defaultImportKind(): ImportKind {
   return 'oauth'
 }
 
-export function defaultImportMethod(kind: ImportKind): ImportMethod {
-  if (kind === 'oauth') return 'cc'
-  return kind === 'apikey' ? 'link' : 'link'
+export function defaultImportMethod(_kind: ImportKind): ImportMethod {
+  return 'link'
 }
 
 export function resolveImportMethod(

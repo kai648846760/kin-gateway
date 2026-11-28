@@ -55,46 +55,63 @@ test('officialLoginCredentialToOauth keeps a full refresh grant and rejects setu
   )
 })
 
-test('only successful native login exposes its fresh private grant', async () => {
+test('login runs the official claude auth login and only a successful one exposes its private grant', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-auth-login-test-'))
   const bin = path.join(root, 'claude')
+  const argsLog = path.join(root, 'args')
   const config = path.join(root, 'login')
   const launch = nativeLoginLaunch(bin, config)
   assert.equal(
     launch.env.some((pair) => pair.startsWith('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=')),
     false,
   )
+  assert.ok(launch.env.includes('BROWSER=true'))
+  assert.ok(launch.env.includes('ANTHROPIC_BASE_URL='))
   const run = (args, env = process.env) => {
     const { status, stdout } = spawnSync(args[0], args.slice(1), {
       encoding: 'utf8',
       env,
-      input: 'pasted-code\n',
+      input: 'pasted-code#pasted-state\n',
     })
     return { exitCode: status, stdout }
   }
   const env = { ...process.env, ...Object.fromEntries(launch.env.map((pair) => pair.split('='))) }
-  const workerReply = JSON.stringify({
-    ok: true,
-    credential: {
-      access_token: 'new-access',
-      refresh_token: 'new-refresh',
-      expires_at: Date.now() + 3600_000,
-      scope: 'user:profile user:inference',
+  // A stand-in for Claude Code: prints the link, reads the pasted code, writes
+  // the official credential + profile files into CLAUDE_CONFIG_DIR.
+  const grant = JSON.stringify({
+    claudeAiOauth: {
+      accessToken: 'new-access',
+      refreshToken: 'new-refresh',
+      expiresAt: Date.now() + 3600_000,
+      scopes: ['user:inference', 'user:profile', 'user:sessions:claude_code'],
     },
   })
-  const stub = "#!/bin/sh\nprintf '%s\\n' " + `'${workerReply}'\n`
+  const profile = JSON.stringify({ oauthAccount: { emailAddress: 'login@example.com', accountUuid: 'acct-1' } })
+  const stub = (exit) =>
+    '#!/bin/sh\n' +
+    `echo "$@" > '${argsLog}'\n` +
+    'echo "If the browser didn\'t open, visit: https://claude.ai/oauth/authorize?z-test"\n' +
+    'read code\n' +
+    (exit
+      ? `exit ${exit}\n`
+      : `printf '%s' '${grant}' > "$CLAUDE_CONFIG_DIR/.credentials.json"\nprintf '%s' '${profile}' > "$CLAUDE_CONFIG_DIR/.claude.json"\necho "Login successful."\n`)
   try {
-    fs.writeFileSync(bin, stub + 'exit 1\n', { mode: 0o755 })
+    fs.writeFileSync(bin, stub(1), { mode: 0o755 })
     assert.equal(run(launch.cmd, env).exitCode, 1)
+    assert.equal(fs.readFileSync(argsLog, 'utf8').trim(), 'auth login --claudeai')
     await assert.rejects(readNativeLoginOauth(run, config), { code: 'auth_login_incomplete' })
+    // A leftover directory is refused rather than reused.
+    assert.notEqual(run(launch.cmd, env).exitCode, 0)
     fs.rmSync(config, { recursive: true, force: true })
-    fs.writeFileSync(bin, stub)
+    fs.writeFileSync(bin, stub(0))
     assert.equal(run(launch.cmd, env).exitCode, 0)
     assert.equal(fs.statSync(config).mode & 0o777, 0o700)
+    assert.ok(fs.existsSync(path.join(config, 'complete')))
     const oauth = await readNativeLoginOauth(run, config)
     assert.equal(oauth.refresh_token, 'new-refresh')
+    assert.equal(oauth.email, 'login@example.com')
     assert.equal(oauth.source, 'claude-auth-login')
-    assert.equal(resolveAuthLoginClaude({ id: 'vm-01', dataplane: 'open' }), '/usr/local/bin/kin-worker')
+    assert.equal(resolveAuthLoginClaude({ id: 'vm-01', dataplane: 'open' }), '/usr/local/bin/claude')
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -173,7 +190,7 @@ test('auth readiness refuses stopped containers and never falls back to cli-node
         inspect: () => ({ running: true }),
         cliExists: async (bin) => fs.existsSync(path.join(home, path.posix.relative('/home/kincli/.kin', bin))),
       }),
-      { code: 'worker_missing' },
+      { code: 'claude_cli_missing' },
     )
   } finally {
     fs.rmSync(root, { recursive: true, force: true })

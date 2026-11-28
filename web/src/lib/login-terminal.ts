@@ -7,6 +7,23 @@ const CALLBACK_ORIGINS: Record<string, true> = {
 const CODE_PART = /^[A-Za-z0-9._~+/%=-]+$/
 const URL_TAIL = 4096
 
+/**
+ * Full links carry `state`; Claude Code 2.1.3xx prints a short link instead
+ * (`/oauth/authorize?z-<id>`, the parameters held server side).
+ */
+function isCompleteAuthUrl(candidate: string): boolean {
+  let url: URL
+  try {
+    url = new URL(candidate)
+  } catch {
+    return false
+  }
+  return (
+    Boolean(url.searchParams.get('state')) ||
+    /^\?z-[A-Za-z0-9_-]{16,}$/.test(url.search)
+  )
+}
+
 /** The manual authorize URL Claude prints or copies. */
 export function loginAuthUrl(raw = '', complete = true): string {
   const text = raw.replace(/&\r?\n[ \t]*(?=[\w-]+=)/g, '&')
@@ -16,7 +33,7 @@ export function loginAuthUrl(raw = '', complete = true): string {
     if (!complete && (match.index ?? 0) + match[0].length === text.length)
       continue
     const candidate = match[0].replace(/[)\]}>.,]+$/, '')
-    if (!new URL(candidate).searchParams.get('state')) continue
+    if (!isCompleteAuthUrl(candidate)) continue
     url = candidate
   }
   return url
@@ -69,8 +86,7 @@ export function captureLoginAuthUrl(
   return { url: loginAuthUrl(text, false), pending: text.slice(-URL_TAIL) }
 }
 
-export type LoginCommit = {
-}
+export type LoginCommit = {}
 
 type TerminalFrame =
   | { t: 'exit'; code?: number | null }

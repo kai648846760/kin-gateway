@@ -20,6 +20,7 @@ import { getVm } from './vm-registry.mjs'
 import {
   assertAuthLoginReady,
   nativeLoginLaunch,
+  resolveAuthLoginClaude,
   readNativeLoginOauth,
 } from '../oauth/claude-auth-login.mjs'
 import { prepareClaudeClientCredentials } from '../transport/go-worker-client.mjs'
@@ -250,12 +251,9 @@ const SYSTEM_FACTS_RC = [
  * sysfs; missing optional probes become
  * unknown/未采集 and must not prevent the prompt.
  */
-/** Resolve the native Claude Code executable inside the slot. */
-export function terminalClaudeBin(vm) {
-  return slotHost(vm).bins?.claude || process.env.KIN_CLAUDE_BIN || '/usr/local/bin/claude'
-}
+/** The slot's official Claude Code CLI (the same one login runs). */
+export const terminalClaudeBin = resolveAuthLoginClaude
 
-/** @returns {{ cmd: string[], rc: string }} */
 export function panelShellLaunch(cliBin) {
   const rc = [
     'if [ -n "${BASH_VERSION:-}" ]; then [ -f /etc/bash.bashrc ] && . /etc/bash.bashrc; [ -f ~/.bashrc ] && . ~/.bashrc; fi',
@@ -559,6 +557,10 @@ export function createSlotShell({
       })
       if (inspectStalled) {
         sendError(LOGIN_COMMIT_TIMEOUT_MESSAGE)
+      } else if (size.login && Number.isInteger(info?.ExitCode) && info.ExitCode !== 0 && info.ExitCode !== 124) {
+        // `claude auth login` exited non-zero: it already printed why (code not
+        // accepted, expired, cancelled); nothing was written to import.
+        sendError('登录没有成功：授权码未被接受或已过期（原因见下方终端），请重新生成授权链接')
       } else if (size.login && info?.ExitCode !== 124) {
         try {
           // readNativeLoginOauth + importOauth both cross the node SSH link.

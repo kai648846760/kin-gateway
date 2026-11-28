@@ -534,10 +534,10 @@ export function OnboardFlow() {
           title={current && isCodexVm(current) ? '导入 GPT 账号' : '账号'}
           lead={
             !current || !hasProxy
-              ? '出口绑好后在这里换票：Cookie、授权链接或官方 Claude Code。'
+              ? '出口绑好后在这里换票：授权链接、官方 Claude Code 或 Cookie。'
               : isCodexVm(current)
                 ? 'Codex OAuth 或账号文件（auth.json）。不要用 Setup Token / Console Key。'
-                : 'Cookie、授权链接或官方 Claude Code，都经刚绑的出口。成功后留在本页看初装。'
+                : '授权链接、官方 Claude Code 或 Cookie，都经刚绑的出口。成功后留在本页看初装。'
           }
         >
           {current && hasProxy && !pinned ? (

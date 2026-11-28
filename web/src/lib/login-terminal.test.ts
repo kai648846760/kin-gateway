@@ -12,6 +12,15 @@ describe('login terminal shortcuts', () => {
   it('extracts the authorize URL from terminal text', () => {
     expect(loginAuthUrl(`Browser didn't open? ${url}\nPaste code`)).toBe(url)
     expect(loginAuthUrl('https://example.com/nope')).toBe('')
+    // Claude Code 2.1.3xx prints a short link wrapped in an OSC 8 hyperlink.
+    const short =
+      'https://claude.ai/oauth/authorize?z-6QVVIQfxfZHeTCr0-9PpgOCRfsQRGB43c_jiTc8rPLM'
+    expect(
+      loginAuthUrl(
+        `visit:\r\n\x1b]8;;${short}\x07\x1b[94m${short}\x1b[39m\x1b]8;;\x07\r\nPaste code here if prompted > `
+      )
+    ).toBe(short)
+    expect(loginAuthUrl('https://claude.ai/oauth/authorize?z-x')).toBe('')
     expect(captureLoginAuthUrl('', url).url).toBe('')
   })
   it('joins an authorize URL split across terminal frames', () => {
@@ -73,15 +82,11 @@ describe('login terminal shortcuts', () => {
   })
 
   it('confirms commits only on an explicit successful login frame', () => {
-    const result = {
-      official_cc_bootstrap: {
-        scheduled: false,
-        reason: 'already_initialized',
-      },
-    }
-    expect(
-      parseTerminalFrame(JSON.stringify({ t: 'login', ok: true, ...result }))
-    ).toEqual({ t: 'login', result })
+    // kin-gateway's login frame carries no payload (vm2api's CRAG bootstrap field is gone).
+    expect(parseTerminalFrame('{"t":"login","ok":true}')).toEqual({
+      t: 'login',
+      result: {},
+    })
     expect(parseTerminalFrame('{"t":"error","message":"凭证未同步"}')).toEqual({
       t: 'error',
       message: '凭证未同步',
