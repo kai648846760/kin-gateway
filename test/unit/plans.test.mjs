@@ -82,7 +82,8 @@ const MIN = 60e3
 test('阶段反推:你的例子——网关花 $10、账号显示 20% → 正好 $50', () => {
   const ws = 1_000_000_000_000
   const rows = [{ start: ws + 10 * MIN, end: ws + 11 * MIN, cost: 10 }]
-  const { solid, provisional } = bestCapEstimate([{ u: 0.2, first: ws + 30 * MIN, last: ws + 30 * MIN }], rows, { windowStart: ws })
+  // 30 分钟内就读到 20%:网关从窗口开头就在看,窗口起点可当 0% 读数。
+  const { solid, provisional } = bestCapEstimate([{ u: 0.2, first: ws + 30 * MIN, last: ws + 30 * MIN }], rows, { windowStart: ws, windowMs: 5 * H })
   assert.ok(Math.abs(solid.cap - 50) < 1e-9, JSON.stringify(solid))
   assert.equal(provisional, null)
 })
@@ -166,11 +167,11 @@ test('校准落库:按账号共用,读数变化时重算,只取最大下界;重�
     { start: ws5 + 2 * H, end: ws5 + 2 * H + MIN, cost: 10 },
   ]
   const repo = { listVmSpendRows: (vm, since) => rows.filter((r) => r.start >= Date.parse(since)) }
-  // 第一次读数:5h 30%(此时只花了 $3,其余是网关外用量)→ 起点阶段 3/0.30 = $10
+  // 第一次读数:窗口过去 1 小时才读到 30%(网关只花了 $3,其余是接入前的用量)。
+  // 窗口起点不能当 0% 读数(旧规则得出 3/0.30 = $10,实际总额是 $100,低估 10 倍),
+  // 只有一个读数时没有阶段,不出推算。
   s.observeAccount(calAccount({ u5: 0.3, at: ws5 + 1 * H, reset5, reset7 }), { usageRepo: repo, now })
-  const first = s.getCalibration('acc-1', '5h')
-  assert.ok(Math.abs(first.cap_usd - 10) < 1e-3, JSON.stringify(first))
-  assert.equal(first.quality, 'solid')
+  assert.equal(s.getCalibration('acc-1', '5h'), null)
   // 第二次读数:网关再花 $10,账号涨到 40% → 阶段 30%→40%:10 / 0.10 = $100
   s.observeAccount(calAccount({ u5: 0.4, at: ws5 + 3 * H, reset5, reset7 }), { usageRepo: repo, now })
   const second = s.getCalibration('acc-1', '5h')
@@ -217,12 +218,12 @@ test('auto 门控:打到校准总额才拒绝;402 错误体只给剩余百分比
   const reset7 = now + 24 * H
   const rows = [{ start: now - 3 * H, end: now - 3 * H + MIN, cost: 10.1 }]
   const repo = { listVmSpendRows: () => rows }
-  // 5h/7d 都校准成 10.1 / 0.2 = 50.5
-  s.observeAccount(calAccount({ u5: 0.2, u7: 0.2, at: now - H, reset5, reset7 }), { usageRepo: repo, now })
+  // 第一次读数 8%(≤10%,窗口起点可当 0% 读数):5h/7d 都校准成 10.1 / 0.08 = 126.25
+  s.observeAccount(calAccount({ u5: 0.08, u7: 0.08, at: now - H, reset5, reset7 }), { usageRepo: repo, now })
   const plan = s.create({ name: '对齐3', mode_5h: 'auto', account_id_5h: 'acc-1', mode_7d: 'auto', account_id_7d: 'acc-1' })
-  const accountsRepo = { get: () => calAccount({ u5: 0.2, u7: 0.2, at: now - H, reset5, reset7 }) }
-  assert.equal(assertPlanAvailable(plan, 'u1', { accountsRepo, usageRepo: { sumUserCost: () => 30 }, plansRepo: s, now }).ok, true)
-  const deny = assertPlanAvailable(plan, 'u1', { accountsRepo, usageRepo: { sumUserCost: () => 50.2 }, plansRepo: s, now })
+  const accountsRepo = { get: () => calAccount({ u5: 0.08, u7: 0.08, at: now - H, reset5, reset7 }) }
+  assert.equal(assertPlanAvailable(plan, 'u1', { accountsRepo, usageRepo: { sumUserCost: () => 100 }, plansRepo: s, now }).ok, true)
+  const deny = assertPlanAvailable(plan, 'u1', { accountsRepo, usageRepo: { sumUserCost: () => 125.5 }, plansRepo: s, now })
   assert.equal(deny.ok, false)
   const err = makePlanGateErrorBody(deny)
   assert.equal(err.status, 402)
@@ -482,4 +483,37 @@ test('套餐配了 Fable 窗口:fable 花费不占 5h/7d 预算,也不开启 5h/
   // 5h/7d 总额校准不含 fable 花费(fable 走 extra usage,不推动 5h/7d 用量比例)
   const spend = logs.listVmSpendRows('vm-02', new Date(now - 3 * 3600e3).toISOString())
   assert.deepEqual(spend.map((r) => r.cost).sort(), [2, 2])
+})
+
+test('账号中途接入网关:第一次读数已很高时不把窗口起点当 0% 读数(vm-02 的 $0.12 Fable 总额)', () => {
+  const D7 = 7 * 24 * H
+  const reset = Date.parse('2026-11-30T14:00:00Z')
+  const ws = reset - D7
+  // 网关 11-28 06:52 才接入,读到 Fable 已用 47%;此时网关在窗口内只花了 $0.057。
+  const rows = [{ start: Date.parse('2026-11-28T07:20:00Z'), end: Date.parse('2026-11-28T07:21:00Z'), cost: 0.0568 }]
+  const points = [{ u: 0.47, first: Date.parse('2026-11-28T07:15:36Z'), last: Date.parse('2026-11-28T07:28:06Z') }]
+  const { solid, provisional } = bestCapEstimate(points, rows, { windowStart: ws, windowMs: D7 })
+  assert.equal(solid, null, '旧规则:0.0568 / 0.47 = $0.12')
+  assert.equal(provisional, null)
+  // 之后网关继续用、比例从 47% 涨到 52%:阶段 47%→52% 才是有效样本。
+  const more = [...rows, { start: Date.parse('2026-11-28T09:00:00Z'), end: Date.parse('2026-11-28T09:30:00Z'), cost: 4 }]
+  const later = [...points, { u: 0.52, first: Date.parse('2026-11-28T10:00:00Z'), last: Date.parse('2026-11-28T10:00:00Z') }]
+  const est = bestCapEstimate(later, more, { windowStart: ws, windowMs: D7 })
+  assert.ok(est.solid && est.solid.cap > 50, JSON.stringify(est))
+})
+
+test('rebuildCalibration 用已存读数按当前规则重算并替换(不取最大值)', (t) => {
+  const s = store(t)
+  const now = Date.now()
+  const reset5 = now + H
+  const reset7 = now + 3 * 24 * H
+  const ws5 = reset5 - 5 * H
+  const rows = [{ start: ws5 + 2 * H, end: ws5 + 2 * H + MIN, cost: 3 }]
+  const repo = { listVmSpendRows: (vm, since) => rows.filter((r) => r.start >= Date.parse(since)) }
+  s.observeAccount(calAccount({ u5: 0.3, at: ws5 + 3 * H, reset5, reset7 }), { usageRepo: repo, now })
+  // 模拟旧规则留下的偏低总额
+  s.db.prepare("INSERT INTO plan_calibrations (account_id, window_key, cap_usd, basis_util, basis_usd, window_reset, sample_from, sample_to, provisional_cap_usd, provisional_basis_util, provisional_basis_usd, updated_at) VALUES ('acc-1','5h',10,0.3,3,0,0,0,0,0,0,'x') ON CONFLICT (account_id, window_key) DO UPDATE SET cap_usd = 10").run()
+  assert.equal(s.getCalibration('acc-1', '5h').cap_usd, 10)
+  s.rebuildCalibration(calAccount({ u5: 0.3, at: ws5 + 3 * H, reset5, reset7 }), { usageRepo: repo, now })
+  assert.equal(s.getCalibration('acc-1', '5h'), null, '只有一个窗口中途读数:不出推算')
 })

@@ -27,6 +27,10 @@ export const CALIBRATION_EPS = 0.01
 export const CALIBRATION_MIN_DU = 0.01
 /** 比例增长达到这么多才算正式推算(取整误差 ≤ ±20%)。 */
 export const CALIBRATION_SOLID_DU = 0.05
+/** 窗口起点可当 0% 读数的条件:第一次读数 ≤ 10%,或在窗口开头 10%(至少 30 分钟)内读到。 */
+export const ANCHOR_MAX_FIRST_UTIL = 0.1
+export const ANCHOR_MAX_FIRST_DELAY = 0.1
+const ANCHOR_MIN_DELAY_MS = 30 * 60_000
 /** 同一窗口 reset 的抖动容差(官方 resets_at 带请求时刻的亚秒尾数)。 */
 const RESET_TOLERANCE_MS = 10 * 60_000
 
@@ -115,11 +119,28 @@ export function accountWindowNow(account, key, now = Date.now()) {
 export function bestCapEstimate(
   points,
   rows,
-  { windowStart, eps = CALIBRATION_EPS, minDu = CALIBRATION_MIN_DU, solidDu = CALIBRATION_SOLID_DU } = {},
+  {
+    windowStart,
+    windowMs: spanMs = null,
+    eps = CALIBRATION_EPS,
+    minDu = CALIBRATION_MIN_DU,
+    solidDu = CALIBRATION_SOLID_DU,
+  } = {},
 ) {
-  const anchors = [{ u: 0, first: windowStart, last: windowStart }, ...points]
-    .filter((p) => Number.isFinite(p.first) && p.first >= windowStart)
-    .sort((a, b) => a.u - b.u || a.first - b.first)
+  const seen = points.filter((p) => Number.isFinite(p.first) && p.first >= windowStart).sort((a, b) => a.first - b.first)
+  // 窗口起点(0%)只有在网关从窗口开头就在看这个账号时才是读数:第一次读数本身接近 0,
+  // 或来得足够早。账号中途接入网关时(第一次读数已是 47%、窗口已过去几天),
+  // 0% → 47% 的增长几乎全是接入前的用量,当成网关花费换来的会把总额算低几十倍。
+  const earliest = seen[0]
+  const watchedFromStart =
+    !earliest ||
+    earliest.u <= ANCHOR_MAX_FIRST_UTIL + 1e-9 ||
+    (Number.isFinite(spanMs) &&
+      spanMs > 0 &&
+      earliest.first - windowStart <= Math.max(spanMs * ANCHOR_MAX_FIRST_DELAY, ANCHOR_MIN_DELAY_MS))
+  const anchors = [...(watchedFromStart ? [{ u: 0, first: windowStart, last: windowStart }] : []), ...seen].sort(
+    (a, b) => a.u - b.u || a.first - b.first,
+  )
   const doneBy = (t) => rows.reduce((s, r) => (r.end <= t ? s + r.cost : s), 0)
   // 起点:每个比例值最早见到的时刻;终点:最后见到的时刻(同一比例下计入的花费最多)。
   const from = anchors.map((p) => ({ u: p.u, t: p.first, s: doneBy(p.first) }))
@@ -218,6 +239,26 @@ export class PlanCalibration {
     return raised
   }
 
+  /**
+   * 用已存的读数重算该账号所有窗口的总额(替换,不取最大值)。估算规则改动后
+   * 用它纠正以前按旧规则算出、只增不减而卡住的偏低总额。
+   */
+  rebuildFromReadings(account, { usageRepo, now = Date.now() } = {}) {
+    const accountId = account?.account_id
+    if (!accountId || !account?.vm_id) return false
+    this.db.prepare('DELETE FROM plan_calibrations WHERE account_id = ?').run(accountId)
+    let any = false
+    for (const key of CALIBRATION_WINDOWS) {
+      const latest = this.db
+        .prepare('SELECT MAX(window_reset) AS r FROM plan_usage_readings WHERE account_id = ? AND window_key = ?')
+        .get(accountId, key)
+      const resetMs = Number(latest?.r)
+      if (!Number.isFinite(resetMs) || resetMs <= 0) continue
+      if (this._recompute(account, key, resetMs, { usageRepo, now })) any = true
+    }
+    return any
+  }
+
   _record(accountId, key, r) {
     const bp = Math.round(r.utilization * 1e4)
     // 同一窗口 reset 抖动归并到已存的那个值上。
@@ -263,7 +304,7 @@ export class PlanCalibration {
     // Fable 窗口只看 fable 花费;5h/7d 在 Fable 是全模型子额度的账号上也算 fable 花费。
     const fable = key === 'fable' ? 'only' : hasWeeklyFable(account) ? 'include' : 'exclude'
     const spend = usageRepo?.listVmSpendRows?.(account.vm_id, new Date(windowStart).toISOString(), { fable }) || []
-    const { solid, provisional } = bestCapEstimate(points, spend, { windowStart })
+    const { solid, provisional } = bestCapEstimate(points, spend, { windowStart, windowMs: ms })
     if (!solid && !provisional) return false
     const row =
       this.db.prepare('SELECT * FROM plan_calibrations WHERE account_id = ? AND window_key = ?').get(accountId, key) || null

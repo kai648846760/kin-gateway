@@ -1130,7 +1130,34 @@ function accountReadingMs(account) {
   const ts = [u.headers?.sampled_at, u.official?.updated_at, u.last_probe?.at].map((v) => Date.parse(v || '')).filter(Number.isFinite)
   return ts.length ? Math.max(...ts) : 0
 }
+// Estimator rule revisions: totals already stored under an older rule only ever
+// rise, so a too-low one would stick. Rebuild every account's totals from its
+// stored readings once per revision (v2: no 0% window-start anchor for an
+// account first seen mid-window).
+const PLAN_CALIBRATION_RULE = 2
+const PLAN_CALIBRATION_RULE_KEY = 'plan_calibration_rule'
+let planCalibrationRuleChecked = false
+function rebuildPlanCalibrationsOnce() {
+  if (planCalibrationRuleChecked) return
+  planCalibrationRuleChecked = true
+  try {
+    const settings = new SettingsRepo()
+    if (Number(settings.get(PLAN_CALIBRATION_RULE_KEY, 0)) >= PLAN_CALIBRATION_RULE) return
+    let rebuilt = 0
+    for (const account of accountQuota.repo.list?.() || []) {
+      if (!account?.vm_id) continue
+      plansStore.rebuildCalibration(account, { usageRepo: requestLog.repo })
+      rebuilt += 1
+    }
+    settings.set(PLAN_CALIBRATION_RULE_KEY, PLAN_CALIBRATION_RULE)
+    console.log(JSON.stringify({ event: 'plan-calibration-rebuilt', rule: PLAN_CALIBRATION_RULE, accounts: rebuilt }))
+  } catch (e) {
+    planCalibrationRuleChecked = false
+    console.warn('[plan-calibration] rebuild failed', e?.message || e)
+  }
+}
 function planCalibrationTick(now = Date.now()) {
+  rebuildPlanCalibrationsOnce()
   for (const accountId of plansStore.alignedAccountIds()) {
     const account = accountQuota.repo.get(accountId)
     if (!account?.vm_id) continue

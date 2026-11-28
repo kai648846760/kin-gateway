@@ -80,6 +80,10 @@ export class PlanStore {
     this.calibration.reset(accountId)
   }
 
+  rebuildCalibration(account, opts = {}) {
+    return this.calibration.rebuildFromReadings(account, opts)
+  }
+
   /**
    * 用户在某套餐某窗口的当前窗口起点(ms);没有进行中的窗口返回 null。
    * 规则同官方 5 小时会话:用户在本套餐下第一笔有花费的请求开启窗口,窗口到期后
