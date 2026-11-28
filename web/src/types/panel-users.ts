@@ -4,6 +4,10 @@ import type { PlanWindowStatus } from './plans'
 export type PanelUserPlan = {
   id: string
   name: string
+  /** 到期时间(ISO);null = 永久。 */
+  expires_at?: string | null
+  expired?: boolean
+  days_left?: number | null
   windows: Record<'5h' | '7d' | 'fable', PlanWindowStatus>
 }
 

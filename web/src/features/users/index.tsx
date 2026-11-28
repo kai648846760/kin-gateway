@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { VIEW_TITLES } from '@/config/nav'
 import type { PanelRole } from '@/types/panel-auth'
 import type { PanelUser } from '@/types/panel-users'
+import type { Plan, PlanWindowKey, PlanWindowStatus } from '@/types/plans'
 import { KeyRound, Pencil, Plus, ShieldOff, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
@@ -42,24 +43,14 @@ import { PageHeader } from '@/components/page-header'
 import { TableSkeleton } from '@/components/page-skeletons'
 import { PasswordInput } from '@/components/password-input'
 import { QueryGate } from '@/components/query-gate'
-import { usersQueryOptions } from '@/features/users/queries'
-import { plansQueryOptions } from '@/features/plans/queries'
-import { PlanMultiPicker } from '@/features/users/plan-picker'
 import { remainingPctText, usd } from '@/features/plans/plan-format'
-import type { Plan, PlanWindowKey, PlanWindowStatus } from '@/types/plans'
-
-/** 管理员悬停看美元明细(用户侧只有百分比)。 */
-function planUsdTitle(windows?: Partial<Record<PlanWindowKey, PlanWindowStatus>>): string {
-  const label: Record<PlanWindowKey, string> = { '5h': '5h', '7d': '7d', fable: 'Fable' }
-  return (['5h', '7d', 'fable'] as const)
-    .map((k) => {
-      const st = windows?.[k]
-      if (!st || st.mode === 'off' || st.limit_usd == null || !(st.limit_usd > 0)) return null
-      return `${label[k]} 已用 ${usd(st.used_usd ?? 0)} / 共 ${usd(st.limit_usd)}`
-    })
-    .filter(Boolean)
-    .join('\n')
-}
+import { plansQueryOptions } from '@/features/plans/queries'
+import {
+  PlanMultiPicker,
+  planExpiryLabel,
+  type PlanExpiries,
+} from '@/features/users/plan-picker'
+import { usersQueryOptions } from '@/features/users/queries'
 import {
   CONCURRENCY_DEFAULT,
   CONCURRENCY_MAX,
@@ -67,6 +58,31 @@ import {
   concurrencyLabel,
   parseConcurrency,
 } from '@/features/users/user-concurrency'
+
+/** 管理员悬停看美元明细(用户侧只有百分比)。 */
+function planUsdTitle(
+  windows?: Partial<Record<PlanWindowKey, PlanWindowStatus>>
+): string {
+  const label: Record<PlanWindowKey, string> = {
+    '5h': '5h',
+    '7d': '7d',
+    fable: 'Fable',
+  }
+  return (['5h', '7d', 'fable'] as const)
+    .map((k) => {
+      const st = windows?.[k]
+      if (
+        !st ||
+        st.mode === 'off' ||
+        st.limit_usd == null ||
+        !(st.limit_usd > 0)
+      )
+        return null
+      return `${label[k]} 已用 ${usd(st.used_usd ?? 0)} / 共 ${usd(st.limit_usd)}`
+    })
+    .filter(Boolean)
+    .join('\n')
+}
 
 // Mirrors assertPassword() in src/lib/admin/panel-users.mjs.
 const PASSWORD_MIN = 8
@@ -179,11 +195,25 @@ export function UsersPage() {
                         <div className='space-y-1 text-xs'>
                           {u.plans!.map((p) => (
                             <div key={p.id} title={planUsdTitle(p.windows)}>
-                              <div>{p.name}</div>
+                              <div>
+                                {p.name}
+                                <span
+                                  className={
+                                    p.expired
+                                      ? 'ms-1.5 text-destructive'
+                                      : p.days_left != null && p.days_left <= 3
+                                        ? 'ms-1.5 text-[color:var(--status-warn)]'
+                                        : 'ms-1.5 text-muted-foreground'
+                                  }
+                                >
+                                  {planExpiryLabel(p.expires_at)}
+                                </span>
+                              </div>
                               <div className='text-muted-foreground tabular-nums'>
                                 5h {remainingPctText(p.windows?.['5h'])} · 7d{' '}
                                 {remainingPctText(p.windows?.['7d'])}
-                                {p.windows?.fable && p.windows.fable.mode !== 'off'
+                                {p.windows?.fable &&
+                                p.windows.fable.mode !== 'off'
                                   ? ` · Fable ${remainingPctText(p.windows.fable)}`
                                   : ''}
                               </div>
@@ -191,7 +221,9 @@ export function UsersPage() {
                           ))}
                         </div>
                       ) : (
-                        <span className='text-xs text-muted-foreground'>不限</span>
+                        <span className='text-xs text-muted-foreground'>
+                          不限
+                        </span>
                       )}
                     </TableCell>
                     <TableCell className='tabular-nums'>
@@ -329,6 +361,7 @@ function CreateUserDialog({
   const [confirm, setConfirm] = useState('')
   const [role, setRole] = useState<PanelRole>('user')
   const [planIds, setPlanIds] = useState<string[]>([])
+  const [planExpires, setPlanExpires] = useState<PlanExpiries>({})
   const [concurrency, setConcurrency] = useState(String(CONCURRENCY_DEFAULT))
   const [enabled, setEnabled] = useState(true)
   const plans = useQuery(plansQueryOptions()).data?.items ?? []
@@ -341,6 +374,7 @@ function CreateUserDialog({
     setConfirm('')
     setRole('user')
     setPlanIds([])
+    setPlanExpires({})
     setConcurrency(String(CONCURRENCY_DEFAULT))
     setEnabled(true)
   }
@@ -355,6 +389,7 @@ function CreateUserDialog({
           role,
           enabled,
           plan_ids: planIds,
+          plan_expires: pickExpiries(planIds, planExpires),
           concurrency: concurrencyValue,
         }),
       }),
@@ -411,6 +446,8 @@ function CreateUserDialog({
             setEnabled={setEnabled}
             planIds={planIds}
             setPlanIds={setPlanIds}
+            planExpires={planExpires}
+            setPlanExpires={setPlanExpires}
             plans={plans}
             concurrency={concurrency}
             setConcurrency={setConcurrency}
@@ -481,6 +518,11 @@ function EditUserForm({
   const [role, setRole] = useState<PanelRole>(user.role)
   const [enabled, setEnabled] = useState(user.enabled !== false)
   const [planIds, setPlanIds] = useState<string[]>(user.plan_ids ?? [])
+  const [planExpires, setPlanExpires] = useState<PlanExpiries>(
+    Object.fromEntries(
+      (user.plans ?? []).map((p) => [p.id, p.expires_at ?? null])
+    )
+  )
   const plans = useQuery(plansQueryOptions()).data?.items ?? []
   // Only an edited value is sent, so saving other fields never rewrites the limit.
   const initialConcurrency = String(user.concurrency ?? 0)
@@ -497,6 +539,7 @@ function EditUserForm({
           role,
           enabled,
           plan_ids: planIds,
+          plan_expires: pickExpiries(planIds, planExpires),
           ...(concurrencyDirty ? { concurrency: concurrencyValue } : {}),
         }),
       }),
@@ -526,6 +569,8 @@ function EditUserForm({
         setEnabled={setEnabled}
         planIds={planIds}
         setPlanIds={setPlanIds}
+        planExpires={planExpires}
+        setPlanExpires={setPlanExpires}
         plans={plans}
         concurrency={concurrency}
         setConcurrency={setConcurrency}
@@ -719,6 +764,8 @@ export function RoleFields({
   setEnabled,
   planIds,
   setPlanIds,
+  planExpires,
+  setPlanExpires,
   plans,
   concurrency,
   setConcurrency,
@@ -731,6 +778,8 @@ export function RoleFields({
   setEnabled: (on: boolean) => void
   planIds: string[]
   setPlanIds: (ids: string[]) => void
+  planExpires?: PlanExpiries
+  setPlanExpires?: (next: PlanExpiries) => void
   plans: Plan[]
   concurrency: string
   setConcurrency: (raw: string) => void
@@ -764,10 +813,15 @@ export function RoleFields({
             plans={plans}
             value={planIds}
             onChange={setPlanIds}
+            expires={planExpires}
+            onExpiresChange={setPlanExpires}
             describedBy='user-plan-help'
           />
           <p id='user-plan-help' className='text-xs text-muted-foreground'>
-            可多选:请求花费按勾选顺序排队扣套餐,前面的打满后自动走下一个,全部打满才拒绝(当前额度不足)。Fable 模型只扣套餐的 Fable 额度。套餐在「套餐」页维护。
+            可多选:请求花费按勾选顺序排队扣套餐,前面的打满后自动走下一个,全部打满才拒绝(当前额度不足)。勾选时默认
+            1
+            个月后到期,到期的套餐不再使用;全部到期后请求返回「套餐已到期」。Fable
+            模型只扣套餐的 Fable 额度。套餐在「套餐」页维护。
           </p>
         </div>
       </Field>
@@ -816,4 +870,9 @@ export function RoleFields({
       ) : null}
     </>
   )
+}
+
+/** 只发勾选中的套餐的到期时间(null = 永久)。 */
+function pickExpiries(ids: string[], expires: PlanExpiries): PlanExpiries {
+  return Object.fromEntries(ids.map((id) => [id, expires[id] ?? null]))
 }

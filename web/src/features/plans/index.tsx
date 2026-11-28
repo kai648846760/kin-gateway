@@ -65,6 +65,7 @@ import {
   planAccountsQueryOptions,
   plansQueryOptions,
 } from '@/features/plans/queries'
+import { planExpiryLabel } from '@/features/users/plan-picker'
 import { riskFg, UsageMeter } from '@/features/vm/usage-meter'
 
 export function PlansPage() {
@@ -245,7 +246,7 @@ function AdminPlansPage() {
         open={!!recalibrating}
         onOpenChange={(open) => !open && setRecalibrating(null)}
         title={`重新校准「${recalibrating?.name ?? ''}」的对齐账号`}
-        desc='清空该账号已推算的 5 小时 / 7 天总额,从接下来的读数重新累计。对齐同一账号的其他套餐也会一起重算;重新推算出来之前,已用过的窗口按无额度处理。账号换了订阅档位或推算明显不对时再用。'
+        desc='清空该账号已推算的 5 小时 / 7 天总额,从接下来的读数重新累计。对齐同一账号的其他套餐也会一起重算;重新推算出来之前,总额按下限 $5 计。账号换了订阅档位或推算明显不对时再用。'
         confirmText='重新校准'
         isLoading={recalibrate.isPending}
         handleConfirm={() => recalibrating && recalibrate.mutate(recalibrating)}
@@ -351,9 +352,25 @@ function MyPlansPage() {
             {items.map((plan, index) => (
               <Card key={plan.id} className='gap-4 py-4'>
                 <CardHeader className='flex items-center justify-between gap-2 px-4'>
-                  <CardTitle className='truncate text-sm' title={plan.name}>
-                    {plan.name}
-                  </CardTitle>
+                  <div className='min-w-0'>
+                    <CardTitle className='truncate text-sm' title={plan.name}>
+                      {plan.name}
+                    </CardTitle>
+                    <p
+                      className={cn(
+                        'mt-0.5 text-[11px]',
+                        plan.expired
+                          ? 'text-destructive'
+                          : plan.days_left != null && plan.days_left <= 3
+                            ? 'text-[color:var(--status-warn)]'
+                            : 'text-muted-foreground'
+                      )}
+                    >
+                      {plan.expired
+                        ? '已到期,不再使用'
+                        : planExpiryLabel(plan.expires_at)}
+                    </p>
+                  </div>
                   {items.length > 1 ? (
                     <span className='shrink-0 text-[11px] text-muted-foreground'>
                       第 {index + 1} 顺位
@@ -412,9 +429,11 @@ function accountEstimateText(
   if (!est) return '暂无读数'
   if (key === 'fable' && est.enabled === false) return '该账号未开通 Fable 额度'
   const total =
-    est.estimate != null
+    est.estimate != null && est.estimate > (est.min_usd ?? 5)
       ? `推算总额 ${usd(est.estimate)}${est.quality === 'provisional' ? '(初步)' : ''}`
-      : '总额推算中'
+      : est.estimate != null
+        ? `推算 ${usd(est.estimate)} 不足 $5,按 $5`
+        : '尚未推算,按下限 $5'
   return `账号已用 ${pct(est.utilization)} · ${total}`
 }
 
@@ -645,10 +664,13 @@ function PlanForm({
               账号只决定总额。每位成员的窗口从他自己第一次使用开始计时、到点重置,在这个总额内各自计花费。
             </p>
             <p>
-              还没推算出总额时按无额度处理;账号窗口用量为
-              0(全新窗口)时按满额放行。
+              推算不足 $5 或还没推算出来时,总额按 $5
+              计,避免数据不足时用不了;推算超过 $5 后按推算金额。
             </p>
-            <p>Fable 对齐的是账号官方 extra usage 额度:直接取官方月度上限。</p>
+            <p>
+              Fable:Team 高级席位对齐账号自己的 Fable 7 天额度(与 5 小时 / 7
+              天一样推算);其他账号对齐官方 extra usage,有月度上限时直接取上限。
+            </p>
           </CollapsibleContent>
         </Collapsible>
       ) : null}

@@ -1,6 +1,6 @@
 import { queryOptions } from '@tanstack/react-query'
-import { api } from '@/lib/api'
 import type { PlanAccountsPayload, PlansPayload } from '@/types/plans'
+import { api } from '@/lib/api'
 
 export function plansQueryOptions() {
   return queryOptions({

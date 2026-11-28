@@ -31,7 +31,6 @@ type PolicyPayload = {
   image_tools?: { id: string; display_name: string; enabled: boolean }[]
 }
 
-
 function catalogFrom(data: PolicyPayload | undefined): CatalogItem[] {
   const pol = data?.policy?.models
   if (pol && Object.keys(pol).length) {
@@ -76,8 +75,28 @@ export function AllowedModelsCard({ vm }: { vm: Vm }) {
     ...modelPolicyQueryOptions(gpt ? 'openai' : 'anthropic'),
     enabled: canEdit,
   })
+  // 本账号自己的 Claude Code 目录：账号用不了的模型（如 Team 标准席位上需要
+  // usage credits 的 Fable）不出现在白名单里。读不到时退回全局矩阵。
+  const accountModels = useQuery({
+    queryKey: ['panel', 'vm', vm.id, 'account-models'],
+    queryFn: () =>
+      api<{ models: string[] | null; source: string }>(
+        `/api/panel/vms/${encodeURIComponent(vm.id)}/account-models`
+      ),
+    enabled: canEdit && !gpt,
+    staleTime: 5 * 60_000,
+  })
+  const supported =
+    accountModels.data?.models ??
+    (Array.isArray(vm.account_models) ? vm.account_models : null)
   const items = [
-    ...catalogForVm(catalogFrom(policy.data), vm),
+    ...catalogForVm(catalogFrom(policy.data), vm).filter(
+      (m) =>
+        gpt ||
+        !supported?.length ||
+        m.id === 'auto' ||
+        supported.some((id) => matchesAllowedModel(m.id, id))
+    ),
     ...(gpt
       ? (policy.data?.image_tools || [])
           .filter((model) => model.enabled)
@@ -133,8 +152,13 @@ export function AllowedModelsCard({ vm }: { vm: Vm }) {
           {inherit
             ? gpt
               ? '未限制，继承 GPT 模型矩阵'
-              : '未限制，继承全局模型矩阵'
+              : supported?.length
+                ? '未限制：可用本账号支持的全部模型'
+                : '未限制，继承全局模型矩阵'
             : '仅下列模型可打入此凭证'}
+          {!gpt && supported?.length
+            ? ' · 只列出本账号 Claude Code 目录里能用的模型'
+            : ''}
         </p>
         {!canEdit ? (
           inherit ? null : (
@@ -142,7 +166,7 @@ export function AllowedModelsCard({ vm }: { vm: Vm }) {
               {allowedListOf(vm)?.join(' · ')}
             </p>
           )
-        ) : policy.isLoading ? (
+        ) : policy.isLoading || accountModels.isLoading ? (
           <p className='text-xs text-muted-foreground'>矩阵加载中…</p>
         ) : items.length ? (
           <div className='flex flex-wrap gap-x-4 gap-y-2'>

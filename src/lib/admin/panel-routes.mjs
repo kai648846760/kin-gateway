@@ -1852,9 +1852,14 @@ export function createPanelHandler(ctx) {
               reset_at: st.reset_at,
               idle: !!st.idle,
             })
-            const mine = (plansStore?.listUserPlans(req.panelUserId, { includeStatus: true, ...planDeps }) || []).map((plan) => ({
+            const mine = (
+              plansStore?.listUserPlans(req.panelUserId, { includeStatus: true, includeExpired: true, ...planDeps }) || []
+            ).map((plan) => ({
               id: plan.id,
               name: plan.name,
+              expires_at: plan.expires_at || null,
+              expired: !!plan.expired,
+              days_left: plan.days_left ?? null,
               windows: Object.fromEntries(Object.entries(plan.windows).map(([k, st]) => [k, strip(st)])),
             }))
             return json(res, 200, panel.ok({ items: mine }))
@@ -1948,13 +1953,21 @@ export function createPanelHandler(ctx) {
           panel.ok({
             items: items.map((item) => {
               // 多套餐:每个套餐带该用户视角的三窗口用量(预算只计归属该套餐的花费)。
-              const plans = plansStore?.listUserPlans(item.id, { includeStatus: true, ...planDeps }) || []
+              const plans = plansStore?.listUserPlans(item.id, { includeStatus: true, includeExpired: true, ...planDeps }) || []
               return {
                 ...item,
                 two_factor: !!twoFactor.get(item.username),
                 plan_ids: plans.map((p) => p.id),
+                plan_expires: Object.fromEntries(plans.map((p) => [p.id, p.expires_at || null])),
                 plan_name: plans.length ? plans.map((p) => p.name).join('、') : null,
-                plans: plans.map((p) => ({ id: p.id, name: p.name, windows: p.windows })),
+                plans: plans.map((p) => ({
+                  id: p.id,
+                  name: p.name,
+                  expires_at: p.expires_at || null,
+                  expired: !!p.expired,
+                  days_left: p.days_left ?? null,
+                  windows: p.windows,
+                })),
               }
             }),
           }),
@@ -1974,7 +1987,7 @@ export function createPanelHandler(ctx) {
             enabled: body.enabled !== false,
             concurrency: body.concurrency,
           })
-          plansStore?.setUserPlans(rec.id, planIds)
+          plansStore?.setUserPlans(rec.id, planIds, { expires: body.plan_expires })
           return json(res, 201, panel.ok({ item: publicUserView(rec) }))
         } catch (e) {
           const status = e.code === 'username_exists' ? 409 : 400
@@ -1994,7 +2007,7 @@ export function createPanelHandler(ctx) {
         try {
           const before = panelUsers.getById(id)
           const rec = panelUsers.update(id, body || {}, { actorId: req.panelUserId })
-          if (patchPlans) plansStore?.setUserPlans(id, patchPlans)
+          if (patchPlans) plansStore?.setUserPlans(id, patchPlans, { expires: body.plan_expires })
           if (!rec) return json(res, 404, { ok: false, error: { message: 'user not found' } })
           // Sessions cache the role from login time, so a role or enable change must log them out.
           if (before && (before.role !== rec.role || !!before.enabled !== !!rec.enabled)) {
@@ -4543,6 +4556,27 @@ export function createPanelHandler(ctx) {
         })
       }
 
+      // The models this account can use (its own Claude Code catalog, minus
+      // usage-credit models without extra usage). Reads the catalog Claude Code
+      // keeps; the CLI is only run when that file is stale. Records it on the slot.
+      if (req.method === 'GET' && /^\/api\/panel\/vms\/[^/]+\/account-models$/.test(p)) {
+        const id = p.split('/')[4]
+        const vm = getVm(cfg.paths.project, id)
+        if (!vm) return json(res, 404, { ok: false, error: { code: 'vm_not_found', message: 'vm not found' } })
+        if (isCodexVm(vm)) return json(res, 200, panel.ok({ models: null, source: 'codex' }))
+        const exec = workerExecForVm(id)
+        const { runSlotOauth } = await import('../transport/slot-oauth.mjs')
+        const { recordAccountModels } = await import('./catalog-monitor.mjs')
+        const reply = await runSlotOauth(exec, 'models', { timeoutMs: 90_000 }).catch(() => null)
+        if (reply?.ok && Array.isArray(reply.body?.models)) {
+          const models = recordAccountModels(cfg.paths.project, id, reply.body)
+          return json(res, 200, panel.ok({ models, extra_usage_enabled: reply.body.extra_usage_enabled === true, source: 'catalog' }))
+        }
+        // Slot down / not signed in: fall back to the last recorded list.
+        const saved = Array.isArray(vm.account_models) ? vm.account_models : null
+        return json(res, 200, panel.ok({ models: saved, source: saved ? 'recorded' : 'unknown' }))
+      }
+
       if (req.method === 'GET' && /^\/api\/panel\/vms\/[^/]+\/package$/.test(p)) {
         const id = p.split('/')[4]
         const result = exportVmPackage(cfg.paths.project, id, proxyPool)
@@ -6445,6 +6479,21 @@ export function createPanelHandler(ctx) {
             dispatched: result?.dispatched || [],
           }),
         )
+      }
+      // 立即发送一次每日套餐到期报告(不影响当天的定时推送)。
+      if (req.method === 'POST' && p === '/api/panel/notify/plan-expiry') {
+        if (typeof ctx.sendPlanExpiryReport !== 'function') {
+          return json(res, 501, { ok: false, error: { code: 'unavailable', message: '到期报告不可用' } })
+        }
+        const out = await ctx.sendPlanExpiryReport({ force: true })
+        if (out.skipped === 'no_channel') {
+          return json(res, 400, { ok: false, error: { code: 'no_channel', message: '还没有可用的通知渠道' } })
+        }
+        if (!out.ok) {
+          const detail = (out.results || []).map((r) => `${r.channel}: ${r.error || 'failed'}`).join('; ')
+          return json(res, 502, { ok: false, error: { code: 'notify_failed', message: detail || '发送失败' } })
+        }
+        return json(res, 200, panel.ok(out))
       }
       if (req.method === 'POST' && p === '/api/panel/notify/test') {
         const body = await readBody(req, 64 * 1024)

@@ -166,6 +166,18 @@ export function vmWindows(vm: Vm): WindowReadout[] {
       reset: vm.reset_7d,
     },
   ]
+  // Team 高级席位：Fable 有自己的 7 天额度（只有支持的账号有这个读数）。
+  const fable = vm.utilization_7d_fable
+  if (vm.has_token && fable != null && Number.isFinite(Number(fable))) {
+    windows.push({
+      key: 'fable',
+      label: 'FABLE',
+      pct: Math.max(0, Math.min(100, Number(fable) * 100)),
+      note: null,
+      reset: vm.reset_7d_fable ?? null,
+      windowMinutes: 7 * 24 * 60,
+    })
+  }
   return windows
 }
 

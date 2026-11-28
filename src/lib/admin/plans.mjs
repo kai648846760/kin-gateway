@@ -31,6 +31,15 @@ function windowMs(key, { weeklyFable = false } = {}) {
   return key === '7d' ? WINDOW_7D_MS : WINDOW_5H_MS
 }
 export const PLAN_LOW_RATIO = 0.01 // 剩余低于 1% 直接拒绝
+/**
+ * 对齐账号的窗口总额下限(美元)。读数不够、推算偏低或还没推算出来时按这个金额,
+ * 避免因数据不足用不了;推算超过它就按推算。账号失效 / 没开通 Fable 不适用。
+ */
+export const PLAN_AUTO_MIN_USD = 5
+function withAutoFloor(cap) {
+  const n = Number(cap) || 0
+  return n > PLAN_AUTO_MIN_USD ? n : PLAN_AUTO_MIN_USD
+}
 
 function nowIso() {
   return new Date().toISOString()
@@ -199,12 +208,19 @@ export class PlanStore {
     return this.repo.update(next)
   }
 
-  /** 用户名下套餐(多套餐),按绑定顺序返回;花费排队:先归属第一个有剩余的套餐。 */
-  listUserPlans(userId, { includeStatus = false, usageRepo, accountsRepo } = {}) {
-    const rows = this.db
-      .prepare('SELECT plan_id FROM user_plans WHERE user_id = ? ORDER BY position, plan_id')
-      .all(String(userId || ''))
-    const plans = rows.map((r) => this.get(r.plan_id)).filter(Boolean)
+  /**
+   * 用户名下套餐(多套餐),按绑定顺序返回;花费排队:先归属第一个有剩余的套餐。
+   * 默认只返回未到期的;includeExpired 时连已到期的一起返回(带 expires_at / expired)。
+   */
+  listUserPlans(userId, { includeStatus = false, includeExpired = false, usageRepo, accountsRepo, now = Date.now() } = {}) {
+    const rows = this.userPlanRows(userId, { now })
+    const plans = rows
+      .filter((r) => includeExpired || !r.expired)
+      .map((r) => {
+        const plan = this.get(r.plan_id)
+        return plan ? { ...plan, expires_at: r.expires_at, expired: r.expired, days_left: r.days_left } : null
+      })
+      .filter(Boolean)
     if (!includeStatus) return plans
     return plans.map((plan) => ({
       ...plan,
@@ -214,15 +230,67 @@ export class PlanStore {
     }))
   }
 
-  /** 覆盖式绑定用户套餐列表;非法/已删除的套餐 id 忽略。 */
-  setUserPlans(userId, ids) {
+  /** 用户的套餐绑定行:{ plan_id, position, expires_at, expired, days_left }。 */
+  userPlanRows(userId, { now = Date.now() } = {}) {
+    return this.db
+      .prepare('SELECT plan_id, position, expires_at FROM user_plans WHERE user_id = ? ORDER BY position, plan_id')
+      .all(String(userId || ''))
+      .map((r) => {
+        const exp = r.expires_at ? Date.parse(r.expires_at) : NaN
+        const has = Number.isFinite(exp)
+        return {
+          plan_id: r.plan_id,
+          position: Number(r.position) || 0,
+          expires_at: has ? new Date(exp).toISOString() : null,
+          expired: has && exp <= now,
+          days_left: has ? Math.ceil((exp - now) / 86_400_000) : null,
+        }
+      })
+  }
+
+  /**
+   * 覆盖式绑定用户套餐列表;非法/已删除的套餐 id 忽略。
+   * expires:{ [planId]: ISO 时间 | null(永久) };没给的套餐保留原到期时间(新绑定 = 永久)。
+   */
+  setUserPlans(userId, ids, { expires } = {}) {
+    const uid = String(userId || '')
     const clean = [...new Set((Array.isArray(ids) ? ids : []).map((v) => String(v || '').trim()).filter(Boolean))]
     const valid = clean.filter((id) => !!this.get(id))
+    const previous = new Map(this.userPlanRows(uid).map((r) => [r.plan_id, r.expires_at]))
+    const given = expires && typeof expires === 'object' && !Array.isArray(expires) ? expires : {}
+    const expiryOf = (id) => {
+      if (!Object.hasOwn(given, id)) return previous.get(id) ?? null
+      const raw = given[id]
+      if (raw == null || raw === '') return null
+      const t = Date.parse(String(raw))
+      if (!Number.isFinite(t)) {
+        const err = new Error('套餐到期时间无效')
+        err.code = 'plan_expiry_invalid'
+        throw err
+      }
+      return new Date(t).toISOString()
+    }
+    const rows = valid.map((id) => [id, expiryOf(id)])
     const del = this.db.prepare('DELETE FROM user_plans WHERE user_id = ?')
-    const ins = this.db.prepare('INSERT INTO user_plans (user_id, plan_id, position) VALUES (?, ?, ?)')
-    del.run(String(userId || ''))
-    valid.forEach((id, i) => ins.run(String(userId || ''), id, i))
+    const ins = this.db.prepare('INSERT INTO user_plans (user_id, plan_id, position, expires_at) VALUES (?, ?, ?, ?)')
+    del.run(uid)
+    rows.forEach(([id, exp], i) => ins.run(uid, id, i, exp))
     return valid
+  }
+
+  /** 所有有套餐的用户的到期情况(每日到期报告用)。 */
+  planExpiryReport({ now = Date.now(), usernameOf = (id) => id } = {}) {
+    const users = this.db.prepare('SELECT DISTINCT user_id FROM user_plans').all().map((r) => r.user_id)
+    const out = []
+    for (const uid of users) {
+      const name = usernameOf(uid)
+      if (!name) continue
+      const plans = this.userPlanRows(uid, { now })
+        .map((r) => ({ ...r, name: this.get(r.plan_id)?.name || null }))
+        .filter((r) => r.name)
+      if (plans.length) out.push({ user_id: uid, username: name, plans })
+    }
+    return out
   }
 
   clearUserPlans(userId) {
@@ -325,7 +393,7 @@ function userWindow(plan, key, { userId, usageRepo, plansRepo, now, weeklyFable 
 
 const roundRatio = (n) => Math.round(Math.min(1, Math.max(0, n)) * 1e4) / 1e4
 
-function statusOf({ mode, state, usedUsd = null, cap = null, utilization = null, reset = null, label = '', accountId, calibration = null, idle = false, accountReset = null }) {
+function statusOf({ mode, state, usedUsd = null, cap = null, utilization = null, reset = null, label = '', accountId, calibration = null, idle = false, accountReset = null, floored = false }) {
   const limited = cap != null && cap > 0
   const remaining = limited ? roundRatio((cap - (usedUsd || 0)) / cap) : state === 'fresh' || state === 'unset' ? null : 0
   return {
@@ -349,6 +417,7 @@ function statusOf({ mode, state, usedUsd = null, cap = null, utilization = null,
     ...(state === 'fable_disabled' ? { fable_disabled: true } : {}),
     ...(idle ? { idle: true } : {}),
     ...(accountReset ? { account_reset_at: accountReset } : {}),
+    ...(floored ? { floored: true } : {}),
   }
 }
 
@@ -357,7 +426,7 @@ function statusOf({ mode, state, usedUsd = null, cap = null, utilization = null,
  * 到期后下一笔请求再开启),reset_at 是用户自己的重置时间。总额:fixed = 美元上限;
  * auto = 对齐账号校准出的窗口总额(账号只决定总额,不决定用户的计时)。预算只统计
  * 归属到本套餐的花费(多套餐排队);fable 窗口只统计 claude-fable* 模型。
- * state:ok 正常 | fresh 账号窗口未开始(放行) | pending 总额未校准(按无额度)
+ * state:ok 正常(对齐账号的总额不足 $5 或还没推算出来时按 $5,floored=true)
  *   | unset 未配置 | missing 对齐账号失效 | fable_disabled 账号没开通 Fable 额度。
  * idle=true:用户在这个窗口还没有进行中的计时(已用 0%)。
  * remaining/used_ratio 为 0..1;remaining=null 表示不参与门控。
@@ -385,23 +454,27 @@ export function planWindowStatus(plan, windowKey, { userId, usageRepo, accountsR
   if (key === 'fable' && !weeklyFable) {
     const fable = accountFableUsage(account, now)
     if (!fable.enabled) return statusOf({ ...base, state: 'fable_disabled', utilization: 0 })
-    const cap = fableCapUsd(fable)
-    const state = cap > 0 ? 'ok' : fable.utilization > 0 ? 'pending' : 'fresh'
-    return statusOf({ ...base, ...own, state, cap: cap > 0 ? cap : null, utilization: fable.utilization, accountReset: fable.reset })
+    // 官方月度上限是准确值,原样使用;只有反推 / 未知时套 $5 下限。
+    const exact = fable.monthly_limit_usd > 0
+    const estimated = fableCapUsd(fable)
+    const cap = exact ? fable.monthly_limit_usd : withAutoFloor(estimated)
+    const floored = !exact && estimated < PLAN_AUTO_MIN_USD
+    return statusOf({ ...base, ...own, state: 'ok', cap, utilization: fable.utilization, accountReset: fable.reset, floored })
   }
   const w = accountWindowNow(account, key, now)
   const cal = plansRepo?.getCalibration?.(account.account_id, key) || null
-  const cap = cal?.cap_usd > 0 ? cal.cap_usd : 0
+  const estimated = cal?.cap_usd > 0 ? cal.cap_usd : 0
   const calibration = cal
     ? { quality: cal.quality, basis_util: cal.basis_util, basis_usd: cal.basis_usd, updated_at: cal.updated_at }
     : null
-  // 还没校准出总额:账号窗口已经用过就当无额度;账号用量还是 0 说明窗口全新,按满额放行。
-  const state = cap > 0 ? 'ok' : w.utilization > 0 ? 'pending' : 'fresh'
+  // 推算不足 $5(含还没推算出来)按 $5,超过按推算。
+  const cap = withAutoFloor(estimated)
   return statusOf({
     ...base,
     ...own,
-    state,
-    cap: cap > 0 ? cap : null,
+    state: 'ok',
+    floored: estimated < PLAN_AUTO_MIN_USD,
+    cap,
     utilization: w.utilization,
     accountReset: w.elapsed ? null : w.reset,
     calibration,
@@ -476,6 +549,8 @@ export function accountWindowEstimate(account, key, { plansRepo = null, now = Da
     utilization: w.utilization,
     reset_at: w.elapsed ? null : w.reset || null,
     estimate: cal?.cap_usd > 0 ? cal.cap_usd : null,
+    effective: withAutoFloor(cal?.cap_usd),
+    min_usd: PLAN_AUTO_MIN_USD,
     quality: cal?.quality ?? null,
     basis_util: cal?.basis_util ?? null,
     basis_usd: cal?.basis_usd ?? null,
@@ -501,4 +576,32 @@ export function makePlanGateErrorBody(decision) {
       },
     },
   }
+}
+
+/**
+ * 每日套餐到期报告的文字。已到期 / 3 天内到期的排前面;永久套餐也列出。
+ * timeZone:日期按这个时区显示。
+ */
+export function formatPlanExpiryReport(report, { now = Date.now(), timeZone = 'Asia/Shanghai' } = {}) {
+  const day = (iso) =>
+    new Intl.DateTimeFormat('zh-CN', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(iso))
+  const rank = (p) => (p.expired ? 0 : p.days_left != null && p.days_left <= 3 ? 1 : p.expires_at ? 2 : 3)
+  const rows = []
+  for (const user of report || []) {
+    for (const p of user.plans || []) rows.push({ user: user.username, ...p })
+  }
+  rows.sort((a, b) => rank(a) - rank(b) || (a.days_left ?? 1e9) - (b.days_left ?? 1e9) || a.user.localeCompare(b.user))
+  const expired = rows.filter((r) => r.expired).length
+  const soon = rows.filter((r) => !r.expired && r.days_left != null && r.days_left <= 3).length
+  const lines = [`【KIN】每日套餐到期`, '', `${report?.length || 0} 位用户 · ${rows.length} 个套餐 · 已到期 ${expired} · 3 天内到期 ${soon}`, '']
+  for (const r of rows) {
+    const when = r.expired
+      ? `已到期(${day(r.expires_at)})`
+      : r.expires_at
+        ? `剩 ${r.days_left} 天(${day(r.expires_at)} 到期)`
+        : '永久'
+    const mark = r.expired ? '⛔' : r.days_left != null && r.days_left <= 3 ? '⚠️' : '·'
+    lines.push(`${mark} ${r.user} · ${r.name} · ${when}`)
+  }
+  return lines.join('\n')
 }

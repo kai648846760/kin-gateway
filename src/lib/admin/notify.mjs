@@ -56,7 +56,24 @@ export const DEFAULT_NOTIFY = Object.freeze({
     webhook: '',
     secret: '',
   }),
+  // 每天定时推送每个用户的套餐到期情况(走上面已配置的渠道)。
+  plan_expiry: Object.freeze({
+    enabled: true,
+    hour: 9,
+    timezone: 'Asia/Shanghai',
+  }),
 })
+
+function validTimeZone(value, fallback) {
+  const tz = String(value || '').trim()
+  if (!tz) return fallback
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz })
+    return tz
+  } catch {
+    return fallback
+  }
+}
 
 const WECOM_WEBHOOK_BASE = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key='
 const WECOM_TEXT_MAX_BYTES = 2048
@@ -133,6 +150,7 @@ export function normalizeNotifyConfig(raw = {}) {
   const tgSrc = src.telegram && typeof src.telegram === 'object' ? src.telegram : {}
   const wecomSrc = src.wecom && typeof src.wecom === 'object' ? src.wecom : {}
   const feishuSrc = src.feishu && typeof src.feishu === 'object' ? src.feishu : {}
+  const expirySrc = src.plan_expiry && typeof src.plan_expiry === 'object' ? src.plan_expiry : {}
   const evSrc = src.events && typeof src.events === 'object' ? src.events : {}
   const port = clampInt(emailSrc.port, 1, 65535, DEFAULT_NOTIFY.email.port)
   return {
@@ -194,6 +212,11 @@ export function normalizeNotifyConfig(raw = {}) {
         .slice(0, 500),
       secret: String(feishuSrc.secret || '').trim(),
     },
+    plan_expiry: {
+      enabled: asBool(expirySrc.enabled, DEFAULT_NOTIFY.plan_expiry.enabled),
+      hour: clampInt(expirySrc.hour, 0, 23, DEFAULT_NOTIFY.plan_expiry.hour),
+      timezone: validTimeZone(expirySrc.timezone, DEFAULT_NOTIFY.plan_expiry.timezone),
+    },
   }
 }
 
@@ -212,6 +235,7 @@ export function mergeNotifyConfig(previous = {}, patch = {}) {
     telegram: { ...prev.telegram, ...tgPatch },
     wecom: { ...prev.wecom, ...wecomPatch },
     feishu: { ...prev.feishu, ...feishuPatch },
+    plan_expiry: { ...prev.plan_expiry, ...(nextSrc.plan_expiry && typeof nextSrc.plan_expiry === 'object' ? nextSrc.plan_expiry : {}) },
   })
   if (isSecretKeep(emailPatch.pass)) merged.email.pass = prev.email.pass
   if (isSecretKeep(tgPatch.bot_token)) merged.telegram.bot_token = prev.telegram.bot_token

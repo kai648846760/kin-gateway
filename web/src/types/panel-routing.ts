@@ -341,6 +341,8 @@ export type NotifyConfig = {
   wecom: NotifyWecomConfig
   feishu: NotifyFeishuConfig
   email?: NotifyEmailConfig
+  /** 每天定时推送每个用户的套餐到期情况。 */
+  plan_expiry?: { enabled: boolean; hour: number; timezone: string }
 }
 
 export type NotifyStatus = {

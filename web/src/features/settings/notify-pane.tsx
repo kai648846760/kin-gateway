@@ -112,6 +112,12 @@ function notifyConfig(value: NotifyConfig | undefined): NormalizedNotifyConfig {
       secret: '',
       ...(value?.feishu || {}),
     },
+    plan_expiry: {
+      enabled: true,
+      hour: 9,
+      timezone: 'Asia/Shanghai',
+      ...(value?.plan_expiry || {}),
+    },
   }
 }
 
@@ -251,8 +257,26 @@ export function NotifyPane({
     onError: (error: Error) => toast.error(error.message),
   })
 
+  const sendPlanExpiry = useMutation({
+    mutationFn: () =>
+      api<{ users?: number }>('/api/panel/notify/plan-expiry', {
+        method: 'POST',
+        body: '{}',
+      }),
+    onSuccess: (data) =>
+      toast.success(`已发送套餐到期报告(${data?.users ?? 0} 位用户)`),
+    onError: (error: Error) => toast.error(error.message),
+  })
+
   const patch = (next: Partial<NotifyConfig>) =>
     onChange({ ...config, ...next })
+  const planExpiry = config.plan_expiry ?? {
+    enabled: true,
+    hour: 9,
+    timezone: 'Asia/Shanghai',
+  }
+  const patchPlanExpiry = (next: Partial<typeof planExpiry>) =>
+    patch({ plan_expiry: { ...planExpiry, ...next } })
   const patchEmail = (next: Partial<NotifyEmailConfig>) =>
     patch({ email: { ...email, ...next } })
   const patchTelegram = (next: Partial<NotifyTelegramConfig>) =>
@@ -352,6 +376,35 @@ export function NotifyPane({
               aria-label='启用通知'
               onCheckedChange={(enabled) => patch({ enabled })}
             />
+          </SettingRow>
+          <SettingRow
+            label='每日套餐到期'
+            desc={`每天 ${planExpiry.hour}:00(${planExpiry.timezone})推送每个用户的套餐到期时间与剩余天数;已到期、3 天内到期的排在前面。需要先启用通知并配置至少一个渠道。`}
+          >
+            <div className='flex flex-wrap items-center justify-end gap-2'>
+              <NumberField
+                ariaLabel='每日套餐到期推送时间（点）'
+                value={planExpiry.hour}
+                min={0}
+                max={23}
+                fallback={9}
+                onChange={(hour) => patchPlanExpiry({ hour })}
+              />
+              <Switch
+                checked={planExpiry.enabled}
+                aria-label='每日套餐到期推送'
+                onCheckedChange={(enabled) => patchPlanExpiry({ enabled })}
+              />
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={sendPlanExpiry.isPending}
+                onClick={() => sendPlanExpiry.mutate()}
+              >
+                立即发送一次
+              </Button>
+            </div>
           </SettingRow>
           <SettingRow
             label='启动即检查'

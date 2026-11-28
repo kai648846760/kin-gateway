@@ -502,6 +502,8 @@ export type Vm = {
   weight?: number
   inflight?: number
   allowed_models?: string[] | null
+  /** 本账号 Claude Code 目录里能用的模型（目录同步时记录）。 */
+  account_models?: string[] | null
   requests?: number
   tokens_in?: number
   tokens_out?: number

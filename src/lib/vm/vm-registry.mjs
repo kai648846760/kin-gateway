@@ -152,6 +152,7 @@ export function summarizeVm(vm, projectRoot = null, routing = null) {
       Array.isArray(vm.policy?.allowed_models) && vm.policy.allowed_models.length
         ? vm.policy.allowed_models.map((id) => String(id || '').trim()).filter(Boolean)
         : null,
+    account_models: kind.kind === 'codex' || !Array.isArray(vm.account_models) ? null : vm.account_models,
     weight: vm.policy?.weight ?? 1,
     schedule_level_manual: manualScheduleLevelOf(vm),
     active_hours: activeHoursOf(vm),

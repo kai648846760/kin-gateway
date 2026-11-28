@@ -1,0 +1,88 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import os from 'node:os'
+import path from 'node:path'
+import fs from 'node:fs'
+import { createDatabase } from '../../src/lib/db/database.mjs'
+import { PlanStore, formatPlanExpiryReport } from '../../src/lib/admin/plans.mjs'
+import { accountSupportedModels } from '../../src/lib/admin/catalog-monitor.mjs'
+import { slotAllowsModel } from '../../src/lib/pool/slot-model-gate.mjs'
+import { normalizeNotifyConfig, mergeNotifyConfig } from '../../src/lib/admin/notify.mjs'
+
+function store(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-expiry-'))
+  const db = createDatabase({ dbPath: path.join(dir, 'p.db') })
+  t.after(() => db.close?.())
+  return new PlanStore({ db })
+}
+const FIXED = { mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 100 }
+
+test('user plans carry an expiry; expired ones drop out of the active list; omitted expiry is kept', (t) => {
+  const s = store(t)
+  const a = s.create({ name: 'A', ...FIXED })
+  const b = s.create({ name: 'B', ...FIXED })
+  const now = Date.now()
+  const past = new Date(now - 3600e3).toISOString()
+  const future = new Date(now + 10 * 86400e3).toISOString()
+  s.setUserPlans('u1', [a.id, b.id], { expires: { [a.id]: past, [b.id]: future } })
+  assert.deepEqual(s.listUserPlans('u1').map((p) => p.name), ['B'])
+  const all = s.listUserPlans('u1', { includeExpired: true })
+  assert.deepEqual(all.map((p) => [p.name, p.expired]), [['A', true], ['B', false]])
+  assert.equal(all[1].days_left, 10)
+  // Re-saving the list without expires keeps each plan's expiry.
+  s.setUserPlans('u1', [b.id, a.id])
+  assert.equal(s.listUserPlans('u1', { includeExpired: true }).find((p) => p.id === b.id).expires_at, new Date(future).toISOString())
+  // null = permanent
+  s.setUserPlans('u1', [b.id], { expires: { [b.id]: null } })
+  assert.equal(s.listUserPlans('u1')[0].expires_at, null)
+  assert.throws(() => s.setUserPlans('u1', [b.id], { expires: { [b.id]: 'not-a-date' } }), /到期时间无效/)
+})
+
+test('daily expiry report lists every user plan, expired and expiring first', (t) => {
+  const s = store(t)
+  const a = s.create({ name: '标准', ...FIXED })
+  const b = s.create({ name: '高级', ...FIXED })
+  const now = Date.parse('2026-11-28T01:00:00Z')
+  s.setUserPlans('u1', [a.id], { expires: { [a.id]: '2026-11-30T15:59:59Z' } })
+  s.setUserPlans('u2', [b.id], { expires: { [b.id]: '2026-11-27T15:59:59Z' } })
+  s.setUserPlans('u3', [a.id], { expires: { [a.id]: null } })
+  const names = { u1: 'alice', u2: 'bob', u3: 'carol' }
+  const report = s.planExpiryReport({ now, usernameOf: (id) => names[id] })
+  const text = formatPlanExpiryReport(report, { now, timeZone: 'Asia/Shanghai' })
+  const lines = text.split('\n')
+  assert.match(text, /3 位用户 · 3 个套餐 · 已到期 1 · 3 天内到期 1/)
+  const body = lines.filter((l) => / · /.test(l) && /(到期|永久)/.test(l) && !/位用户/.test(l))
+  assert.match(body[0], /bob · 高级 · 已到期\(2026\/11\/27\)/)
+  assert.match(body[1], /alice · 标准 · 剩 3 天\(2026\/11\/30 到期\)/)
+  assert.match(body[2], /carol · 标准 · 永久/)
+})
+
+test('notify config carries the daily expiry report settings', () => {
+  const cfg = normalizeNotifyConfig({})
+  assert.deepEqual(cfg.plan_expiry, { enabled: true, hour: 9, timezone: 'Asia/Shanghai' })
+  const merged = mergeNotifyConfig(cfg, { plan_expiry: { hour: 21, timezone: 'Not/AZone' } })
+  assert.equal(merged.plan_expiry.hour, 21)
+  assert.equal(merged.plan_expiry.timezone, 'Asia/Shanghai')
+})
+
+test('an account supports only what its own catalog offers it', () => {
+  const catalog = {
+    extra_usage_enabled: false,
+    models: [
+      { id: 'claude-opus-5-5' },
+      { id: 'claude-fable-5-2', billing: 'usage_credits' },
+      { id: 'claude-haiku-4-5-20251001' },
+    ],
+  }
+  // Team Standard: Fable needs usage credits and extra usage is off.
+  assert.deepEqual(accountSupportedModels(catalog), ['claude-opus-5-5', 'claude-haiku-4-5-20251001'])
+  // Team Premium (no usage_credits badge) or extra usage on: Fable is usable.
+  assert.ok(accountSupportedModels({ ...catalog, extra_usage_enabled: true }).includes('claude-fable-5-2'))
+  const standard = { id: 'vm-01', account_models: accountSupportedModels(catalog) }
+  assert.deepEqual(slotAllowsModel({ vm: standard, model: 'claude-fable-5-2' }), { ok: false, reason: 'model_not_supported' })
+  assert.equal(slotAllowsModel({ vm: standard, model: 'claude-opus-5-5' }).ok, true)
+  // Alias resolves to the dated id the catalog lists.
+  assert.equal(slotAllowsModel({ vm: standard, model: 'claude-haiku-4-5' }).ok, true)
+  // No record yet → no restriction.
+  assert.equal(slotAllowsModel({ vm: { id: 'vm-9' }, model: 'claude-fable-5-2' }).ok, true)
+})

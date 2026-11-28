@@ -197,17 +197,24 @@ test('校准落库:按账号共用,读数变化时重算,只取最大下界;重�
   assert.equal(s.getCalibration('acc-1', '5h'), null)
 })
 
-test('auto 门控:未校准且账号已用过 → 无额度;账号窗口全新 → 放行;账号失效 → 无额度', (t) => {
+test('auto 门控:推算不足 $5(含未推算)按 $5,超过按推算;账号失效 → 无额度', (t) => {
   const s = store(t)
   const now = Date.now()
   const plan = s.create({ name: '对齐2', mode_5h: 'auto', account_id_5h: 'acc-1', mode_7d: 'auto', account_id_7d: 'acc-1' })
   const used = { get: () => calAccount({ u5: 0.3, u7: 0.3, at: now - MIN, reset5: now + H, reset7: now + 24 * H }) }
-  const pending = assertPlanAvailable(plan, 'u1', { accountsRepo: used, usageRepo: { sumUserCost: () => 0 }, plansRepo: s, now })
-  assert.equal(pending.ok, false)
-  assert.equal(pending.limit_type, 'plan_5h')
-  assert.equal(planWindowStatus(plan, '5h', { userId: 'u1', accountsRepo: used, usageRepo: { sumUserCost: () => 0 }, plansRepo: s, now }).state, 'pending')
+  const st = planWindowStatus(plan, '5h', { userId: 'u1', accountsRepo: used, usageRepo: { sumUserCost: () => 0 }, plansRepo: s, now })
+  assert.equal(st.state, 'ok')
+  assert.equal(st.limit, 5)
+  assert.equal(st.floored, true)
+  // 花 $4 剩 20% 放行;花 $4.99 剩 0.2% < 1% 拒绝
+  assert.equal(assertPlanAvailable(plan, 'u1', { accountsRepo: used, usageRepo: { sumUserCost: () => 4 }, plansRepo: s, now }).ok, true)
+  const deny = assertPlanAvailable(plan, 'u1', { accountsRepo: used, usageRepo: { sumUserCost: () => 4.99 }, plansRepo: s, now })
+  assert.equal(deny.ok, false)
+  assert.equal(deny.limit_type, 'plan_5h')
+  // 账号窗口全新同样按 $5
   const fresh = { get: () => calAccount({ u5: 0, u7: 0, at: now - MIN, reset5: now + H, reset7: now + 24 * H }) }
-  assert.equal(assertPlanAvailable(plan, 'u1', { accountsRepo: fresh, usageRepo: { sumUserCost: () => 999 }, plansRepo: s, now }).ok, true)
+  assert.equal(planWindowStatus(plan, '5h', { userId: 'u1', accountsRepo: fresh, usageRepo: { sumUserCost: () => 0 }, plansRepo: s, now }).limit, 5)
+  // 对齐账号失效:不套下限,无额度
   assert.equal(assertPlanAvailable(plan, 'u1', { accountsRepo: { get: () => null }, plansRepo: s }).ok, false)
 })
 

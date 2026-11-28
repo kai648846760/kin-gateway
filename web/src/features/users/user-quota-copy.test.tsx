@@ -1,6 +1,6 @@
+import type { Plan } from '@/types/plans'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { Plan } from '@/types/plans'
 
 let RoleFields: typeof import('./index').RoleFields
 

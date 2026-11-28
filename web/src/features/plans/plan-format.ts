@@ -11,18 +11,29 @@ export function pct(ratio: number | null | undefined): string {
   return `${Math.round(ratio * 100)}%`
 }
 
-type AnyWindow = Pick<PlanWindowStatus, 'mode' | 'state' | 'remaining' | 'used_ratio'> &
-  Partial<Pick<PlanWindowStatus, 'unset' | 'missing' | 'fable_disabled' | 'sampled' | 'utilization'>>
+type AnyWindow = Pick<
+  PlanWindowStatus,
+  'mode' | 'state' | 'remaining' | 'used_ratio'
+> &
+  Partial<
+    Pick<
+      PlanWindowStatus,
+      'unset' | 'missing' | 'fable_disabled' | 'sampled' | 'utilization'
+    >
+  >
 
 /** 兼容旧响应(没有 state 字段)推出窗口状态。 */
-export function windowState(st?: AnyWindow | MyPlanWindow | null): NonNullable<PlanWindowStatus['state']> {
+export function windowState(
+  st?: AnyWindow | MyPlanWindow | null
+): NonNullable<PlanWindowStatus['state']> {
   if (!st) return 'unset'
   if (st.state) return st.state
   const s = st as AnyWindow
   if (st.mode === 'off' || s.unset) return 'unset'
   if (s.missing) return 'missing'
   if (s.fable_disabled) return 'fable_disabled'
-  if (st.mode === 'auto' && !s.sampled) return (s.utilization ?? 0) > 0 ? 'pending' : 'fresh'
+  if (st.mode === 'auto' && !s.sampled)
+    return (s.utilization ?? 0) > 0 ? 'pending' : 'fresh'
   return 'ok'
 }
 
@@ -33,11 +44,15 @@ export function usedRatio(st?: AnyWindow | MyPlanWindow | null): number | null {
   if (state === 'fresh') return 0
   if (state !== 'ok') return null
   if (st.used_ratio != null) return Math.min(1, Math.max(0, st.used_ratio))
-  return st.remaining != null ? Math.min(1, Math.max(0, 1 - st.remaining)) : null
+  return st.remaining != null
+    ? Math.min(1, Math.max(0, 1 - st.remaining))
+    : null
 }
 
 /** 窗口不可用时给用户看的一句话;可用时为 null。 */
-export function windowNote(st?: AnyWindow | MyPlanWindow | null): string | null {
+export function windowNote(
+  st?: AnyWindow | MyPlanWindow | null
+): string | null {
   switch (windowState(st)) {
     case 'unset':
       return '未配置'
@@ -71,7 +86,8 @@ export function windowSummary(st?: PlanWindowStatus | null): string {
   if (st.mode === 'auto') {
     if (state === 'missing') return '对齐账号已失效(按无额度)'
     const base = `对齐 ${st.label || st.account_id || '--'}`
-    if (state === 'pending') return `${base} · 总额校准中,暂按无额度 · 账号已用 ${pct(st.utilization)}`
+    if (state === 'pending')
+      return `${base} · 总额校准中,暂按无额度 · 账号已用 ${pct(st.utilization)}`
     if (state === 'fresh') return `${base} · 账号窗口未开始使用,按满额放行`
     const basis = st.calibration
       ? `(${st.calibration.quality === 'provisional' ? '初步推算,' : ''}依据:账号用量 +${pct(st.calibration.basis_util)} 期间网关花费 ${usd(st.calibration.basis_usd)})`
@@ -82,20 +98,47 @@ export function windowSummary(st?: PlanWindowStatus | null): string {
 }
 
 /** 管理员表格单元格的分行展示:主数字 / 对齐账号与当前用量 / 推算依据。 */
-export type WindowCellParts = { main: string; sub?: string; hint?: string; muted?: boolean; warn?: boolean }
+export type WindowCellParts = {
+  main: string
+  sub?: string
+  hint?: string
+  muted?: boolean
+  warn?: boolean
+}
 
 export function windowCellParts(st?: PlanWindowStatus | null): WindowCellParts {
   const state = windowState(st)
   if (!st || state === 'unset') return { main: '未配置', muted: true }
-  if (state === 'fable_disabled') return { main: '无额度', sub: '账号未开通 Fable 额度', warn: true }
-  if (state === 'missing') return { main: '无额度', sub: '对齐账号已失效', warn: true }
+  if (state === 'fable_disabled')
+    return { main: '无额度', sub: '账号未开通 Fable 额度', warn: true }
+  if (state === 'missing')
+    return { main: '无额度', sub: '对齐账号已失效', warn: true }
   if (st.mode !== 'auto') return { main: usd(st.limit ?? 0), sub: '固定额度' }
   const sub = `对齐 ${st.label || st.account_id || '--'} · 账号已用 ${pct(st.utilization)}`
-  if (state === 'pending') return { main: '校准中', sub, hint: '推算出来前按无额度', warn: true }
-  if (state === 'fresh') return { main: '满额放行', sub, hint: '账号窗口还没开始用' }
+  if (state === 'pending')
+    return { main: '校准中', sub, hint: '推算出来前按无额度', warn: true }
+  if (state === 'fresh')
+    return { main: '满额放行', sub, hint: '账号窗口还没开始用' }
   const c = st.calibration
-  const basis = c ? `账号 +${pct(c.basis_util)} 期间网关花 ${usd(c.basis_usd)}` : undefined
+  if (st.floored) {
+    return {
+      main: `${usd(st.limit ?? 5)}(下限)`,
+      sub,
+      hint: c ? '推算不足 $5,按下限 $5' : '尚未推算出总额,按下限 $5',
+    }
+  }
+  const basis = c
+    ? `账号 +${pct(c.basis_util)} 期间网关花 ${usd(c.basis_usd)}`
+    : undefined
   if (c?.quality === 'provisional')
-    return { main: `${usd(st.limit ?? 0)}(初步)`, sub, hint: `初步推算:${basis},用量再涨会更准` }
-  return { main: usd(st.limit ?? 0), sub, hint: basis ? `依据:${basis}` : undefined }
+    return {
+      main: `${usd(st.limit ?? 0)}(初步)`,
+      sub,
+      hint: `初步推算:${basis},用量再涨会更准`,
+    }
+  return {
+    main: usd(st.limit ?? 0),
+    sub,
+    hint: basis ? `依据:${basis}` : undefined,
+  }
 }

@@ -54,7 +54,7 @@ import { createUsageProbeMonitor, normalizeUsageProbeConfig } from './lib/oauth/
 import { createCatalogMonitor, withCatalogSyncOnLogin } from './lib/admin/catalog-monitor.mjs'
 import { invalidateLiveCredentialCache } from './lib/admin/panel-live-credentials.mjs'
 import { normalizeHealthProbeConfig, createHealthProbeMonitor, HEALTH_REAL_HEADER } from './lib/admin/health-probe.mjs'
-import { normalizeNotifyConfig, createNotifyMonitor } from './lib/admin/notify.mjs'
+import { normalizeNotifyConfig, createNotifyMonitor, dispatchNotify, notifyChannelsReady } from './lib/admin/notify.mjs'
 import { snapshotVmConnectivity } from './lib/admin/vm-connectivity.mjs'
 import { runVmTestChat } from './lib/admin/vm-test-chat.mjs'
 import { VmTestScheduleRunner } from './lib/admin/vm-test-schedule.mjs'
@@ -72,7 +72,7 @@ import { ApiScheduler } from './lib/pool/api-scheduler.mjs'
 import { apiScheduleScope, resolveInferenceBackend } from './lib/pool/api-protocol.mjs'
 import { bootApiKernel, apiKernelSnapshot } from './lib/transport/api-kernel-client.mjs'
 import { PanelUserStore } from './lib/admin/panel-users.mjs'
-import { PlanStore, assertPlanAvailable, makePlanGateErrorBody, plansForKey } from './lib/admin/plans.mjs'
+import { PlanStore, assertPlanAvailable, formatPlanExpiryReport, makePlanGateErrorBody, plansForKey } from './lib/admin/plans.mjs'
 import { RequestLogStore } from './lib/admin/request-log.mjs'
 import {
   bindVmProxy,
@@ -808,6 +808,45 @@ notifyMonitor = createNotifyMonitor({
     }),
 })
 
+// --- Daily plan-expiry report (notify channels; once per local day at the set hour) ---
+const PLAN_EXPIRY_SENT_KEY = 'plan_expiry_report_sent_on'
+function localClock(timeZone, now = new Date()) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' })
+      .formatToParts(now)
+      .map((p) => [p.type, p.value]),
+  )
+  return { day: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) }
+}
+async function sendPlanExpiryReport({ force = false } = {}) {
+  const notify = normalizeNotifyConfig(routingConfig.notify)
+  const cfgExpiry = notify.plan_expiry
+  if (!force && !(notify.enabled && cfgExpiry.enabled)) return { ok: false, skipped: 'disabled' }
+  if (!notifyChannelsReady(notify).any) return { ok: false, skipped: 'no_channel' }
+  const report = plansStore.planExpiryReport({ usernameOf: (id) => panelUsers.getById(id)?.username || null })
+  if (!report.length && !force) return { ok: true, skipped: 'no_plans' }
+  const message = report.length
+    ? formatPlanExpiryReport(report, { timeZone: cfgExpiry.timezone })
+    : '【KIN】每日套餐到期\n\n当前没有用户绑定套餐。'
+  const result = await dispatchNotify(notify, message)
+  return { ok: result.ok, users: report.length, results: result.results }
+}
+async function planExpiryTick() {
+  try {
+    const notify = normalizeNotifyConfig(routingConfig.notify)
+    if (!notify.enabled || !notify.plan_expiry.enabled) return
+    const { day, hour } = localClock(notify.plan_expiry.timezone)
+    if (hour < notify.plan_expiry.hour) return
+    const settings = new SettingsRepo()
+    if (settings.get(PLAN_EXPIRY_SENT_KEY, '') === day) return
+    settings.set(PLAN_EXPIRY_SENT_KEY, day)
+    const out = await sendPlanExpiryReport()
+    console.log(JSON.stringify({ event: 'plan-expiry-report', day, ...out, results: undefined }))
+  } catch (e) {
+    console.warn('[plan-expiry] report failed', e?.message || e)
+  }
+}
+
 // --- Local backup service (auto schedule default ON; no S3 by design) ---
 const backupService = new BackupService({
   dataDir,
@@ -1094,8 +1133,14 @@ const handleKeySelf = createKeySelfHandler({
  * 顺序排队,第一个适用窗口有剩余的套餐归属本次请求;全部打满返回 402 错误体。
  */
 function planQuotaGate(userId, model, keyRecord = null) {
-  let plans = plansStore.listUserPlans(userId)
+  const all = plansStore.listUserPlans(userId, { includeExpired: true })
+  let plans = all.filter((plan) => !plan.expired)
   const bound = parseKeyPlanIds(keyRecord?.plan_ids)
+  // Plans were assigned but every one has expired: no quota, not unlimited.
+  if (all.length && !plans.length) {
+    const gate = makePlanGateErrorBody({ message: '套餐已到期', limit_type: 'plan_expired', mode: null, remaining: 0 })
+    return { ok: false, status: gate.status, body: gate.body, message: '套餐已到期', limit_type: 'plan_expired' }
+  }
   // No plans = unlimited, but only for a key that is not tied to plans: a key
   // bound to plans the user no longer has must not gain access when the last
   // plan is taken away (it already gets plan_unbound while any other plan remains).
@@ -1330,6 +1375,7 @@ for (const vm of listVms(cfg.paths.project)) {
 
 const integrationTokenStore = new IntegrationTokenStore()
 const handlePanel = createPanelHandler({
+  sendPlanExpiryReport: (opts) => sendPlanExpiryReport(opts),
   getDb,
   integrationTokenStore,
   json,
@@ -1973,6 +2019,7 @@ server.listen(cfg.port, cfg.host, () => {
         } catch (e) {
           console.warn('[plan-calibration] tick failed', e?.message || e)
         }
+        void planExpiryTick()
       }, PLAN_CALIBRATION_TICK_MS)
       timer.unref?.()
       onLeaderStop(() => clearInterval(timer))

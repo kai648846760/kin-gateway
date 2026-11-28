@@ -7,7 +7,7 @@
 import path from 'node:path'
 import { SettingsRepo } from '../db/repos/settings-repo.mjs'
 import { runSlotOauth } from '../transport/slot-oauth.mjs'
-import { getVm, listVms, vmHasClaudeCredential } from '../vm/vm-registry.mjs'
+import { getVm, listVms, patchVmRecord, vmHasClaudeCredential } from '../vm/vm-registry.mjs'
 import { isCodexVm } from '../vm/vm-kind.mjs'
 import { vmHasProxyPath } from '../oauth/credential-refresh-monitor.mjs'
 import { seedModelCatalog } from '../protocol/models.mjs'
@@ -53,6 +53,31 @@ function claudeCatalogTargets(projectRoot) {
 }
 
 /**
+ * The models one account can actually use: its own Claude Code catalog, minus
+ * models billed to usage credits when the account has no extra usage (Team
+ * Standard lists Fable as "Requires usage credits"; Team Premium includes it).
+ */
+export function accountSupportedModels(body = {}) {
+  const list = Array.isArray(body?.models) ? body.models : []
+  const extraUsage = body?.extra_usage_enabled === true
+  return [
+    ...new Set(
+      list
+        .filter((model) => model?.id && !(model.billing === 'usage_credits' && !extraUsage))
+        .map((model) => String(model.id).toLowerCase()),
+    ),
+  ]
+}
+
+/** Remember an account's supported models on its slot (whitelist choices + scheduling). */
+export function recordAccountModels(projectRoot, vmId, body) {
+  const ids = accountSupportedModels(body)
+  if (!ids.length) return null
+  patchVmRecord(projectRoot, vmId, { account_models: ids, account_models_at: new Date().toISOString() })
+  return ids
+}
+
+/**
  * The Claude model list is what the accounts can use today: each account's
  * Claude Code catalog (the worker's `oauth models`, read from the file Claude
  * Code keeps; refreshed through the CLI when stale), unioned. A model billed
@@ -81,6 +106,9 @@ export async function syncClaudeCatalog({ projectRoot, runOauth = runSlotOauth, 
       continue
     }
     successes++
+    try {
+      recordAccountModels(projectRoot, vm.id, res.body)
+    } catch {}
     const extraUsage = res.body.extra_usage_enabled === true
     for (const model of list) {
       const id = String(model?.id || '').toLowerCase()

@@ -31,6 +31,8 @@ export type PlanWindowStatus = {
   /** 对齐账号自己的窗口重置时间(仅管理员视图参考;用户的重置看 reset_at)。 */
   account_reset_at?: string | null
   calibration?: PlanCalibrationBasis | null
+  /** 对齐账号的推算不足 $5(或尚未推算),总额按下限 $5。 */
+  floored?: boolean
   used: number | null
   limit: number | null
   remaining: number | null
@@ -54,6 +56,9 @@ export type PlanEstimate = {
   reset_at: string | null
   /** 校准出的窗口总额(美元);未校准为 null。 */
   estimate: number | null
+  /** 实际生效的总额:推算与下限 $5 取大。 */
+  effective?: number
+  min_usd?: number
   quality?: 'solid' | 'provisional' | null
   basis_util?: number | null
   basis_usd?: number | null
@@ -99,6 +104,10 @@ export type MyPlanWindow = {
 export type MyPlan = {
   id: string
   name: string
+  /** 到期时间(ISO);null = 永久。 */
+  expires_at?: string | null
+  expired?: boolean
+  days_left?: number | null
   windows: Record<PlanWindowKey, MyPlanWindow>
 }
 

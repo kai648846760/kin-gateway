@@ -117,5 +117,12 @@ export function slotAllowsModel({ vm, account = null, model } = {}) {
   if (allowed && !modelMatchesAllowlist(modelKey, allowed)) {
     return { ok: false, reason: 'model_not_allowed' }
   }
+  // The account's own catalog (recorded by catalog sync): a model it cannot use
+  // (e.g. Fable on a Team Standard seat without extra usage) is not routed there.
+  // No record yet → no restriction.
+  const supported = !isCodexVm(vm) && Array.isArray(vm?.account_models) && vm.account_models.length ? vm.account_models : null
+  if (supported && canonical !== 'auto' && !modelMatchesAllowlist(modelKey, supported)) {
+    return { ok: false, reason: 'model_not_supported' }
+  }
   return { ok: true }
 }

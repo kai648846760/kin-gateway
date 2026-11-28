@@ -1967,6 +1967,7 @@ function enrichVm(v, accountQuota, active, extras = {}) {
     openai_quota_policy: isCodex ? v.quota_policy || null : null,
     rpm: isCodex ? openAIRuntimeSignals(v.id).rpmCount : (acc?.rpm ?? 0),
     allowed_models: Array.isArray(v.allowed_models) ? v.allowed_models : null,
+    account_models: Array.isArray(v.account_models) ? v.account_models : null,
     weight: v.weight ?? 1,
     schedule_level: scheduleLevel.level,
     schedule_level_mode: scheduleLevel.mode,
