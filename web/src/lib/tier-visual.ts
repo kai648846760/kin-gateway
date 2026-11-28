@@ -1,6 +1,6 @@
 import type { Vm } from '@/types/panel-vm'
 import { isCodexVm } from '@/lib/vm-kind'
-import { claudeTier } from '@/lib/vm-status'
+import { claudeSeatShort, claudeTier } from '@/lib/vm-status'
 
 export type TierKey =
   | 'free'
@@ -35,7 +35,10 @@ const NEUTRAL: TierVisual = {
   badge: 'bg-muted text-muted-foreground',
 }
 
-const SKIN: Record<'pro' | 'max' | 'team' | 'enterprise' | 'codex', TierVisual> = {
+const SKIN: Record<
+  'pro' | 'max' | 'team' | 'premium' | 'enterprise' | 'codex',
+  TierVisual
+> = {
   pro: {
     key: 'pro',
     label: 'Pro',
@@ -57,6 +60,14 @@ const SKIN: Record<'pro' | 'max' | 'team' | 'enterprise' | 'codex', TierVisual> 
     badge:
       'bg-[color:var(--tier-team-solid)] text-[color:var(--tier-team-solid-fg)]',
   },
+  // Team 高级席位：同属 team 等级，换琥珀金色相，一眼和 Team 标准分开。
+  premium: {
+    key: 'team',
+    label: 'Team 高级',
+    row: 'border-l-2 border-l-[color:var(--tier-premium-border)] hover:bg-[color:var(--tier-premium-surface-hover)]',
+    badge:
+      'bg-[color:var(--tier-premium-solid)] text-[color:var(--tier-premium-solid-fg)]',
+  },
   enterprise: {
     key: 'enterprise',
     label: 'Enterprise',
@@ -76,6 +87,8 @@ const SKIN: Record<'pro' | 'max' | 'team' | 'enterprise' | 'codex', TierVisual> 
 export function tierVisual(vm: Vm | undefined): TierVisual {
   if (isCodexVm(vm)) return SKIN.codex
   const { key, label } = claudeTier(vm)
+  if (key === 'team' && claudeSeatShort(vm?.seat_tier) === '高级')
+    return { ...SKIN.premium, label: label || SKIN.premium.label }
   if (key === 'pro' || key === 'max' || key === 'team' || key === 'enterprise')
     return { ...SKIN[key], label: label || SKIN[key].label }
   if (key === 'free' || key === 'unknown')

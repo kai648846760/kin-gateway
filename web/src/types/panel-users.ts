@@ -1,5 +1,5 @@
 import type { PanelRole } from './panel-auth'
-import type { PlanWindowStatus } from './plans'
+import type { PlanLapse, PlanWindowStatus } from './plans'
 
 export type PanelUserPlan = {
   id: string
@@ -20,6 +20,8 @@ export type PanelUser = {
   plan_ids?: string[]
   plan_name?: string | null
   plans?: PanelUserPlan[]
+  /** 套餐已全部到期被自动回收,请求按「套餐已到期」拦截;null = 没有。 */
+  plan_lapse?: PlanLapse | null
   /** 该用户所有 Key 的在途请求合计上限；管理员不受限。 */
   concurrency?: number
   /** 该账号是否已开启两步验证（只读，管理员可重置）。 */

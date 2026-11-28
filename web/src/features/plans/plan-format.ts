@@ -1,4 +1,4 @@
-import type { MyPlanWindow, PlanWindowStatus } from '@/types/plans'
+import type { MyPlanWindow, PlanLapse, PlanWindowStatus } from '@/types/plans'
 
 export function usd(n: number): string {
   const v = Number(n)
@@ -141,4 +141,22 @@ export function windowCellParts(st?: PlanWindowStatus | null): WindowCellParts {
     sub,
     hint: basis ? `依据:${basis}` : undefined,
   }
+}
+
+/** 「基础版、Team 版 已于 2026-12-01 到期回收」。 */
+export function planLapseText(lapse: PlanLapse | null | undefined): string {
+  if (!lapse) return ''
+  const names = lapse.plans.map((p) => p.name).filter(Boolean)
+  const last = lapse.plans
+    .map((p) => Date.parse(p.expires_at))
+    .filter(Number.isFinite)
+    .sort((a, b) => b - a)[0]
+  const day = last
+    ? new Date(last).toLocaleDateString('zh-CN', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      })
+    : ''
+  return `${names.length ? names.join('、') : '套餐'}${day ? ` 已于 ${day} 到期回收` : ' 已到期回收'}`
 }

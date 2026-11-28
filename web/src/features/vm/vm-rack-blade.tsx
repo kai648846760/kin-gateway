@@ -73,7 +73,7 @@ export function TierBadge({ vm, className }: { vm: Vm; className?: string }) {
 export const BLADE_STATE_CLASS: Record<BladeState, string> = {
   live: 'bg-muted/50',
   unprobed: 'bg-muted/50',
-  dead: 'bg-[color:color-mix(in_oklch,var(--status-bad-bg)_35%,var(--card))]',
+  dead: 'bg-[color:color-mix(in_oklab,var(--status-bad-bg)_35%,var(--card))]',
   vacant: 'bg-transparent shadow-[inset_0_0_0_1px_var(--border)]',
 }
 
@@ -339,22 +339,16 @@ function BladeUsage({
   accounts?: UsageAccountRow[]
   now: number
 }) {
+  // 窄卡：额度在上、成本账在下；够宽（≥26rem）才左右并排，成本账不挤压额度条。
   return (
-    <div className='@container grid min-w-0 content-start gap-1.5'>
-      <div className='grid min-w-0 gap-x-3 gap-y-2 @min-[24rem]:grid-cols-[minmax(0,1fr)_auto]'>
+    <div className='@container min-w-0'>
+      <div className='grid min-w-0 content-start gap-x-4 gap-y-2 @min-[26rem]:grid-cols-[minmax(0,1fr)_auto]'>
         <VmUsageWindows vm={vm} now={now} quiet />
         <VmCostLedger
           vm={vm}
           accounts={accounts}
-          className='border-t border-[color:var(--hairline)] pt-2 @min-[24rem]:border-s @min-[24rem]:border-t-0 @min-[24rem]:ps-3 @min-[24rem]:pt-0'
+          className='border-t border-[color:var(--hairline)] pt-2 @min-[26rem]:border-s @min-[26rem]:border-t-0 @min-[26rem]:ps-4 @min-[26rem]:pt-0'
         />
-      </div>
-      <div
-        className='-ms-1.5'
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => e.stopPropagation()}
-      >
-        <VmQuotaActions vm={vm} now={now} />
       </div>
     </div>
   )
@@ -417,6 +411,15 @@ export const VmBlade = memo(function VmBlade({
       )}
       <div className='hairline-t flex min-h-9 min-w-0 items-center gap-2 pt-1.5 text-[11.5px] text-muted-foreground'>
         <VmSeats vm={vm} />
+        {state === 'live' ? (
+          <div
+            className='min-w-0'
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            <VmQuotaActions vm={vm} now={now} />
+          </div>
+        ) : null}
         <BladeControls vm={vm} />
       </div>
     </article>

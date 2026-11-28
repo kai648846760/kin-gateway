@@ -104,6 +104,11 @@
   --tier-team-border: oklch(0.79 0.08 195);
   --tier-team-solid: oklch(0.66 0.12 195);
   --tier-team-solid-fg: oklch(0.17 0.03 195);
+  /* Team 高级席位：琥珀金，和 Team 标准的青色区分（同属组织席位，带 Fable 周额度）。 */
+  --tier-premium-surface-hover: oklch(0.955 0.03 75);
+  --tier-premium-border: oklch(0.8 0.12 75);
+  --tier-premium-solid: oklch(0.78 0.15 75);
+  --tier-premium-solid-fg: oklch(0.2 0.04 75);
   --tier-enterprise-surface-hover: oklch(0.952 0.006 258);
   --tier-enterprise-border: oklch(0.78 0.02 258);
   --tier-enterprise-solid: oklch(0.45 0.03 258);
@@ -254,6 +259,10 @@
   --tier-team-border: oklch(0.47 0.09 195);
   --tier-team-solid: oklch(0.66 0.12 195);
   --tier-team-solid-fg: oklch(0.17 0.03 195);
+  --tier-premium-surface-hover: oklch(0.245 0.04 75);
+  --tier-premium-border: oklch(0.52 0.11 75);
+  --tier-premium-solid: oklch(0.78 0.15 75);
+  --tier-premium-solid-fg: oklch(0.2 0.04 75);
   --tier-enterprise-surface-hover: oklch(0.24 0.01 258);
   --tier-enterprise-border: oklch(0.46 0.02 258);
   --tier-enterprise-solid: oklch(0.52 0.03 258);

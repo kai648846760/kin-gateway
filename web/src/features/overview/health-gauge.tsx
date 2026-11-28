@@ -1,78 +1,67 @@
 import { cn } from '@/lib/utils'
 
 /**
- * 环形健康度。对齐 index.html 的 `donut(score, label)`：颜色按分档
- * （≥80 ok / ≥50 caution / 其余 bad），中心显示原始分数（非百分号）。
- * `CircularProgress` 不支持自定义中心文案（只会渲染百分比），健康分需要
- * 「纯数字 + 下方标签」两行版式，故这里保留一个专用的小 SVG 而不硬套它。
+ * 环形健康度：颜色按分档（≥80 良好 / ≥50 注意 / 其余 异常），环内只放分数，
+ * 标签与状态词放在环下方——以前标签也塞在环里，分数一变宽或字体回退时会和数字叠在一起。
  */
 export function HealthDonut({
   score,
   label,
-  size = 92,
+  size = 84,
 }: {
   score: number
   label: string
   size?: number
 }) {
-  const p = Math.max(0, Math.min(100, Number(score) || 0))
+  const p = Math.max(0, Math.min(100, Math.round(Number(score) || 0)))
   const r = 30
   const c = 2 * Math.PI * r
-  const color =
+  const tone =
     p >= 80
-      ? 'var(--status-ok)'
+      ? { color: 'var(--status-ok)', word: '良好' }
       : p >= 50
-        ? 'var(--status-caution)'
-        : 'var(--status-bad)'
+        ? { color: 'var(--status-caution)', word: '注意' }
+        : { color: 'var(--status-bad)', word: '异常' }
   return (
-    <svg
-      viewBox='0 0 72 72'
-      width={size}
-      height={size}
+    <div
+      className='flex shrink-0 flex-col items-center gap-1.5'
       role='img'
-      aria-label={`${label} ${p}%`}
-      className='shrink-0'
+      aria-label={`${label} ${p} 分，${tone.word}`}
     >
-      <circle
-        cx={36}
-        cy={36}
-        r={r}
-        fill='none'
-        stroke='var(--border)'
-        strokeWidth={5}
-      />
-      <circle
-        cx={36}
-        cy={36}
-        r={r}
-        fill='none'
-        stroke={color}
-        strokeWidth={5}
-        strokeLinecap='round'
-        strokeDasharray={c.toFixed(1)}
-        strokeDashoffset={(c * (1 - p / 100)).toFixed(1)}
-        transform='rotate(-90 36 36)'
-      />
-      <text
-        x={36}
-        y={32.5}
-        textAnchor='middle'
-        dominantBaseline='central'
-        className='fill-foreground text-[19px] font-semibold'
-        style={{ letterSpacing: '-0.04em' }}
-      >
-        {p}
-      </text>
-      <text
-        x={36}
-        y={50.5}
-        textAnchor='middle'
-        className='fill-muted-foreground'
-        style={{ fontSize: 8.5 }}
-      >
-        {label}
-      </text>
-    </svg>
+      <div className='relative' style={{ width: size, height: size }}>
+        <svg viewBox='0 0 72 72' width={size} height={size} aria-hidden>
+          <circle
+            cx={36}
+            cy={36}
+            r={r}
+            fill='none'
+            stroke='var(--border)'
+            strokeWidth={5}
+          />
+          <circle
+            cx={36}
+            cy={36}
+            r={r}
+            fill='none'
+            stroke={tone.color}
+            strokeWidth={5}
+            strokeLinecap='round'
+            strokeDasharray={c.toFixed(1)}
+            strokeDashoffset={(c * (1 - p / 100)).toFixed(1)}
+            transform='rotate(-90 36 36)'
+          />
+        </svg>
+        <span className='absolute inset-0 grid place-items-center text-[22px] leading-none font-semibold tracking-[-0.04em] tabular-nums'>
+          {p}
+        </span>
+      </div>
+      <span className='text-[11.5px] leading-none whitespace-nowrap text-muted-foreground'>
+        {label} ·{' '}
+        <b className='font-semibold' style={{ color: tone.color }}>
+          {tone.word}
+        </b>
+      </span>
+    </div>
   )
 }
 

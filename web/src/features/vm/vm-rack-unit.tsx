@@ -96,7 +96,7 @@ export const VmUnit = memo(function VmUnit({
       {...open}
     >
       <div className='col-span-2 min-w-0'>
-        <VmAccountIdentity vm={vm} />
+        <VmAccountIdentity vm={vm} compact />
       </div>
       {state === 'live' && windows.length > 0 ? (
         <span className='flex items-end gap-1.5'>

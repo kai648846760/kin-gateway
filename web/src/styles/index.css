@@ -34,6 +34,12 @@
   html.dark {
     color-scheme: dark;
   }
+  /* 顶栏是文档滚动里的 sticky：macOS / iOS 滚到顶或底时的橡皮筋回弹会把整页连同顶栏一起拖动。
+     关掉根滚动的回弹，顶栏就始终钉在原位。 */
+  html,
+  body {
+    overscroll-behavior: none;
+  }
   body {
     @apply min-h-svh w-full bg-background text-foreground has-[div[data-variant='inset']]:bg-sidebar;
   }

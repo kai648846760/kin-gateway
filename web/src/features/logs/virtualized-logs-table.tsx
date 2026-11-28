@@ -25,6 +25,13 @@ import {
   StatusBadge,
   ThinkingEffortDisplay,
 } from './log-cells'
+import {
+  colStyle,
+  logColumnWidths,
+  minTableWidth,
+  type ColumnWidth,
+  type LogColumnKey,
+} from './log-column-widths'
 import { cacheWriteSplit, copyText, hasFastMode } from './log-display'
 import { ProviderCell } from './provider-chain-popover'
 import { usageLogsBatchQueryOptions } from './queries'
@@ -49,15 +56,21 @@ const TTL_BADGE =
 
 function HeadCell({
   className,
+  w,
   title,
   children,
 }: {
-  className: string
+  className?: string
+  w: ColumnWidth
   title?: string
   children: string
 }) {
   return (
-    <div className={cn('truncate px-1.5', className)} title={title ?? children}>
+    <div
+      className={cn('truncate px-1.5', className)}
+      style={colStyle(w)}
+      title={title ?? children}
+    >
       {children}
     </div>
   )
@@ -108,12 +121,15 @@ function CostBadges({ row }: { row: UsageLogRow }) {
 function LogRow({
   row,
   hidden,
+  widths,
   onOpenDetail,
 }: {
   row: UsageLogRow
   hidden: (column: LogsTableColumn) => boolean
+  widths: Record<LogColumnKey, ColumnWidth>
   onOpenDetail: OpenDetail
 }) {
+  const w = (k: LogColumnKey) => colStyle(widths[k])
   const nonBilling = isNonBillingEndpoint(row.endpoint)
   const cache = cacheWriteSplit({
     total: row.cacheCreationInputTokens,
@@ -126,12 +142,13 @@ function LogRow({
 
   return (
     <>
-      <div className='min-w-[56px] flex-[0.6] truncate pr-1.5 pl-3 font-mono text-xs'>
+      <div className='truncate pr-1.5 pl-3 font-mono text-xs' style={w('time')}>
         <RelativeTime date={row.createdAt} fallback='-' />
       </div>
       {hidden('user') ? null : (
         <div
-          className='min-w-[50px] flex-[0.8] truncate px-1.5 text-sm'
+          className='truncate px-1.5 text-sm'
+          style={w('user')}
           title={row.userName ?? undefined}
         >
           {row.userName || '-'}
@@ -139,14 +156,15 @@ function LogRow({
       )}
       {hidden('key') ? null : (
         <div
-          className='min-w-[50px] flex-[0.6] truncate px-1.5 font-mono text-xs'
+          className='truncate px-1.5 font-mono text-xs'
+          style={w('key')}
           title={row.keyName ?? undefined}
         >
           {row.keyName || '-'}
         </div>
       )}
       {hidden('sessionId') ? null : (
-        <div className='min-w-[80px] flex-[0.8] px-1.5'>
+        <div className='min-w-0 px-1.5' style={w('sessionId')}>
           {row.sessionId ? (
             <Tooltip delayDuration={300}>
               <TooltipTrigger asChild>
@@ -176,7 +194,7 @@ function LogRow({
         </div>
       )}
       {hidden('ip') ? null : (
-        <div className='min-w-[90px] flex-[0.8] overflow-hidden px-1.5'>
+        <div className='overflow-hidden px-1.5' style={w('ip')}>
           {row.clientIp ? (
             <button
               type='button'
@@ -194,7 +212,7 @@ function LogRow({
         </div>
       )}
       {hidden('provider') ? null : (
-        <div className='min-w-[100px] flex-[1.5] px-1.5'>
+        <div className='min-w-0 px-1.5' style={w('provider')}>
           <ProviderCell
             row={row}
             onChainItemClick={(chainIndex) =>
@@ -203,7 +221,7 @@ function LogRow({
           />
         </div>
       )}
-      <div className='min-w-[100px] flex-[1.3] px-1.5 font-mono text-xs'>
+      <div className='min-w-0 px-1.5 font-mono text-xs' style={w('model')}>
         <Tooltip>
           <TooltipTrigger asChild>
             <div className='flex min-w-0 cursor-help items-center gap-1 truncate'>
@@ -221,12 +239,15 @@ function LogRow({
         </Tooltip>
       </div>
       {hidden('reasoningEffort') ? null : (
-        <div className='relative z-20 min-w-[64px] flex-[0.6] overflow-visible px-1.5 font-mono text-xs'>
+        <div
+          className='relative z-20 overflow-visible px-1.5 font-mono text-xs'
+          style={w('reasoningEffort')}
+        >
           <ThinkingEffortDisplay effort={row.reasoningEffort} />
         </div>
       )}
       {hidden('tokens') ? null : (
-        <div className='min-w-[70px] flex-[0.7] px-1.5 text-right font-mono text-xs'>
+        <div className='px-1.5 text-right font-mono text-xs' style={w('tokens')}>
           <Tooltip delayDuration={250}>
             <TooltipTrigger asChild>
               <div className='flex cursor-help flex-col items-end leading-tight tabular-nums'>
@@ -244,7 +265,7 @@ function LogRow({
         </div>
       )}
       {hidden('cache') ? null : (
-        <div className='min-w-[70px] flex-[0.8] px-1.5 text-right font-mono text-xs'>
+        <div className='px-1.5 text-right font-mono text-xs' style={w('cache')}>
           <Tooltip delayDuration={250}>
             <TooltipTrigger asChild>
               <div className='flex cursor-help flex-col items-end leading-tight tabular-nums'>
@@ -276,7 +297,7 @@ function LogRow({
         </div>
       )}
       {hidden('cost') ? null : (
-        <div className='min-w-[50px] flex-[0.6] px-1.5 text-right font-mono text-xs'>
+        <div className='px-1.5 text-right font-mono text-xs' style={w('cost')}>
           {nonBilling || row.costUsd == null ? (
             '-'
           ) : (
@@ -295,7 +316,7 @@ function LogRow({
         </div>
       )}
       {hidden('performance') ? null : (
-        <div className='min-w-[80px] flex-[0.8] px-1.5 text-right font-mono text-xs'>
+        <div className='px-1.5 text-right font-mono text-xs' style={w('performance')}>
           <Tooltip delayDuration={250}>
             <TooltipTrigger asChild>
               <div className='flex cursor-help flex-col items-end'>
@@ -330,7 +351,7 @@ function LogRow({
           </Tooltip>
         </div>
       )}
-      <div className='min-w-[70px] flex-[0.7] truncate pr-3 pl-1.5'>
+      <div className='truncate pr-3 pl-1.5' style={w('status')}>
         <Button
           type='button'
           variant='ghost'
@@ -427,6 +448,35 @@ export function VirtualizedLogsTable({
     (column: LogsTableColumn) => hiddenColumns?.includes(column) ?? false,
     [hiddenColumns]
   )
+  const widths = useMemo(() => logColumnWidths(allLogs), [allLogs])
+  // 表格最小宽度 = 可见列的内容宽度之和；窄屏横向滚动，不再挤压截断。
+  const minWidth = useMemo(() => {
+    const keys: LogColumnKey[] = [
+      'time',
+      'user',
+      'key',
+      'sessionId',
+      'ip',
+      'provider',
+      'model',
+      'reasoningEffort',
+      'tokens',
+      'cache',
+      'cost',
+      'performance',
+      'status',
+    ]
+    const visible = keys
+      .filter(
+        (k) =>
+          k === 'time' ||
+          k === 'model' ||
+          k === 'status' ||
+          !isHidden(k as LogsTableColumn)
+      )
+      .map((k) => widths[k])
+    return minTableWidth(visible)
+  }, [widths, isHidden])
 
   if (query.isLoading) {
     return (
@@ -486,63 +536,63 @@ export function VirtualizedLogsTable({
         </div>
       )}
       <div className='overflow-x-auto'>
-        <div className='min-w-[900px]'>
+        <div style={{ minWidth }}>
           {/* Same scrollbar gutter as the body below so flex columns resolve to the same widths. */}
           <div className='sticky top-0 z-10 [scrollbar-gutter:stable] overflow-y-hidden border-b bg-muted/30'>
             <div className='flex h-8 items-center text-[11px] font-medium tracking-wide text-muted-foreground/80'>
-              <HeadCell className='min-w-[56px] flex-[0.6] pr-1.5 pl-3'>
+              <HeadCell className='pr-1.5 pl-3' w={widths.time}>
                 时间
               </HeadCell>
               {isHidden('user') ? null : (
-                <HeadCell className='min-w-[50px] flex-[0.8]'>用户</HeadCell>
+                <HeadCell w={widths.user}>用户</HeadCell>
               )}
               {isHidden('key') ? null : (
-                <HeadCell className='min-w-[50px] flex-[0.6]'>密钥</HeadCell>
+                <HeadCell w={widths.key}>密钥</HeadCell>
               )}
               {isHidden('sessionId') ? null : (
                 <HeadCell
-                  className='min-w-[80px] flex-[0.8]'
+                  w={widths.sessionId}
                   title='实际发往上游的会话 id'
                 >
                   出站 Session
                 </HeadCell>
               )}
               {isHidden('ip') ? null : (
-                <HeadCell className='min-w-[90px] flex-[0.8]'>IP</HeadCell>
+                <HeadCell w={widths.ip}>IP</HeadCell>
               )}
               {isHidden('provider') ? null : (
-                <HeadCell className='min-w-[100px] flex-[1.5]'>虚拟机</HeadCell>
+                <HeadCell w={widths.provider}>虚拟机</HeadCell>
               )}
-              <HeadCell className='min-w-[100px] flex-[1.3]'>计费模型</HeadCell>
+              <HeadCell w={widths.model}>计费模型</HeadCell>
               {isHidden('reasoningEffort') ? null : (
                 <HeadCell
-                  className='min-w-[64px] flex-[0.6]'
+                  w={widths.reasoningEffort}
                   title='发往槽位的思考强度，含模型缺省'
                 >
                   思考强度
                 </HeadCell>
               )}
               {isHidden('tokens') ? null : (
-                <HeadCell className='min-w-[70px] flex-[0.7] text-right'>
+                <HeadCell className='text-right' w={widths.tokens}>
                   Tokens
                 </HeadCell>
               )}
               {isHidden('cache') ? null : (
-                <HeadCell className='min-w-[70px] flex-[0.8] text-right'>
+                <HeadCell className='text-right' w={widths.cache}>
                   缓存
                 </HeadCell>
               )}
               {isHidden('cost') ? null : (
-                <HeadCell className='min-w-[50px] flex-[0.6] text-right'>
+                <HeadCell className='text-right' w={widths.cost}>
                   成本
                 </HeadCell>
               )}
               {isHidden('performance') ? null : (
-                <HeadCell className='min-w-[80px] flex-[0.8] text-right'>
+                <HeadCell className='text-right' w={widths.performance}>
                   性能
                 </HeadCell>
               )}
-              <HeadCell className='min-w-[70px] flex-[0.7] pr-3 pl-1.5'>
+              <HeadCell className='pr-3 pl-1.5' w={widths.status}>
                 状态
               </HeadCell>
             </div>
@@ -612,6 +662,7 @@ export function VirtualizedLogsTable({
                     <LogRow
                       row={row}
                       hidden={isHidden}
+                      widths={widths}
                       onOpenDetail={onOpenDetail}
                     />
                   </div>

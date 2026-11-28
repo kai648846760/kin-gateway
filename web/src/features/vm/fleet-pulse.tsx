@@ -195,8 +195,10 @@ export function FleetPulse({
                   aria-pressed={filter === z.key}
                   onClick={() => onFilter(filter === z.key ? 'all' : z.key)}
                   className={cn(
-                    "flex h-8 min-w-max items-center gap-1.5 overflow-hidden rounded-[7px] px-2.5 text-xs font-semibold whitespace-nowrap before:h-3.5 before:w-[3px] before:shrink-0 before:rounded-[2px] before:bg-[color:var(--zc)] before:content-[''] motion-safe:transition-[flex-grow,opacity] motion-safe:duration-500 motion-safe:ease-[cubic-bezier(0.16,1,0.3,1)]",
-                    'bg-[color:color-mix(in_oklch,var(--zc)_20%,var(--card))] shadow-[inset_0_0_0_1px_color-mix(in_oklch,var(--zc)_40%,transparent)]',
+                    "flex h-8 min-w-max items-center gap-1.5 overflow-hidden rounded-[7px] px-2.5 text-xs font-semibold whitespace-nowrap before:size-2 before:shrink-0 before:rounded-full before:bg-[color:var(--zc)] before:content-[''] motion-safe:transition-[flex-grow,opacity] motion-safe:duration-500 motion-safe:ease-[cubic-bezier(0.16,1,0.3,1)]",
+                    // 必须在 oklab 里混：深色 --card 是 oklch(0.255 0 0)，在 oklch 里混会从绿相插值到 0°（红），
+                    // 在池段就成了「内红外绿」。
+                    'bg-[color:color-mix(in_oklab,var(--zc)_16%,var(--card))] shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--zc)_45%,transparent)]',
                     focused && filter !== z.key && 'opacity-35'
                   )}
                   style={
@@ -207,9 +209,12 @@ export function FleetPulse({
                     } as React.CSSProperties
                   }
                 >
-                  <span className='tabular-nums'>{pulse.counts[z.key]}</span>
-                  <span className='font-medium text-muted-foreground'>
-                    {z.label}
+                  <span className='text-[13px] text-[color:var(--zc)] tabular-nums'>
+                    {pulse.counts[z.key]}
+                  </span>
+                  <span className='font-medium text-foreground'>{z.label}</span>
+                  <span className='hidden font-normal text-muted-foreground sm:inline'>
+                    {z.brief}
                   </span>
                 </button>
               </TooltipTrigger>

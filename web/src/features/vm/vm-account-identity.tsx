@@ -29,57 +29,63 @@ export function PlatformMark({ vm }: { vm: Vm }) {
   )
 }
 
-export function VmAccountIdentity({ vm }: { vm: Vm }) {
+/**
+ * 卡片抬头：名称 + 等级徽标一行；邮箱单独一行（长了截断，悬停看全）；
+ * 运行时 · 凭证 · 节点 一行灰字。所有槽都是 claude code cli 驱动，不再单独挂标签。
+ */
+export function VmAccountIdentity({
+  vm,
+  compact = false,
+}: {
+  vm: Vm
+  compact?: boolean
+}) {
   const email = slotRawEmail(vm)
   const registration = credentialRegistrationOf(vm)
   const node = vm.node_name || vm.node_id || 'local'
+  const tier = claudeTier(vm)
+  const meta = [
+    vm.runtime_type === 'kvm' ? 'kvm' : 'vm',
+    registration === 'none' ? '无凭证' : registration,
+    node,
+  ].join(' · ')
   return (
-    <div className='min-w-0 space-y-0.5'>
+    <div className='grid min-w-0 gap-0.5'>
       <div className='flex min-w-0 items-center gap-1.5 text-[11px]'>
         <PlatformMark vm={vm} />
         <span
-          className='truncate font-mono font-medium'
+          className='min-w-0 truncate font-mono font-semibold'
           title={vm.name ? `${vm.name} · ${vm.id}` : vm.id}
         >
           {clipLabel(vm.name || vm.id, 16)}
         </span>
-      </div>
-      <div className='flex min-w-0 items-center gap-1.5'>
-        <div
-          className='min-w-0 break-all text-xs font-semibold leading-tight'
-          title={email || undefined}
-        >
-          {email ? formatSlotEmail(email) : '未绑定邮箱'}
-        </div>
         <ActiveVmBadge vm={vm} />
+        {tier.label && tier.label !== '—' ? (
+          <span
+            className={cn(
+              'ms-auto shrink-0 rounded px-1.5 text-[10px] leading-[1.6] font-semibold whitespace-nowrap',
+              tierVisual(vm).badge
+            )}
+            title={tier.text || undefined}
+          >
+            {tier.label}
+          </span>
+        ) : null}
       </div>
-      <div className='flex min-w-0 flex-wrap items-center gap-x-1.5 text-[11px] text-muted-foreground'>
-        <span
-          className={cn('rounded px-1 font-semibold', tierVisual(vm).badge)}
-          title={claudeTier(vm).text || undefined}
-        >
-          {claudeTier(vm).label}
-        </span>
-        <span aria-hidden='true'>|</span>
-        <span>
-          {vm.runtime_type === 'kvm' ? 'kvm' : 'vm'}
-        </span>
-        <span aria-hidden='true'>|</span>
-        <span>{registration === 'none' ? '无凭证' : registration}</span>
+      <div
+        className={cn(
+          'min-w-0 truncate font-semibold leading-tight',
+          compact ? 'text-[11.5px]' : 'text-xs'
+        )}
+        title={email || undefined}
+      >
+        {email ? formatSlotEmail(email) : '未绑定邮箱'}
       </div>
-      <div className='flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground'>
-        <span
-          className={cn(
-            'shrink-0 rounded px-1.5 py-0.5 text-[10px] leading-none font-semibold',
-            'bg-zinc-200 text-zinc-700 dark:bg-zinc-300/20 dark:text-zinc-300'
-          )}
-          title='推理驱动：claude code cli'
-        >
-          cc cli
-        </span>
-        <span className='truncate' title={node}>
-          {node}
-        </span>
+      <div
+        className='min-w-0 truncate text-[11px] text-muted-foreground'
+        title={`推理驱动：claude code cli · ${meta}`}
+      >
+        {meta}
       </div>
     </div>
   )

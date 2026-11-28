@@ -93,7 +93,7 @@ function WindowCell({
           <>
             {win.remainAccounts.toFixed(1)}
             <small className='ml-1 text-[13px] font-medium text-muted-foreground'>
-              / {win.capacity} 账号
+              / {win.capacity} {win.key === 'fable' ? '高级席位' : '账号'}
             </small>
           </>
         ) : (
@@ -163,7 +163,13 @@ export function PoolQuota({ vms }: { vms: Vm[] }) {
       title='号池额度'
       meta={`${eligible} 张有效凭证 / 共 ${withToken} · 无效与 revoke 不计`}
     >
-      <div className='grid gap-px bg-border/60 sm:grid-cols-2'>
+      <div
+        className={
+          windows.length > 2
+            ? 'grid gap-px bg-border/60 sm:grid-cols-2 xl:grid-cols-3'
+            : 'grid gap-px bg-border/60 sm:grid-cols-2'
+        }
+      >
         {windows.map((w) => (
           <WindowCell key={w.key} win={w} live={live} now={now} />
         ))}

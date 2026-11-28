@@ -11,6 +11,7 @@ import { api, resetUserTwoFactorRequest } from '@/lib/api'
 import { fmtAgo } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -43,7 +44,11 @@ import { PageHeader } from '@/components/page-header'
 import { TableSkeleton } from '@/components/page-skeletons'
 import { PasswordInput } from '@/components/password-input'
 import { QueryGate } from '@/components/query-gate'
-import { remainingPctText, usd } from '@/features/plans/plan-format'
+import {
+  planLapseText,
+  remainingPctText,
+  usd,
+} from '@/features/plans/plan-format'
 import { plansQueryOptions } from '@/features/plans/queries'
 import {
   PlanMultiPicker,
@@ -219,6 +224,18 @@ export function UsersPage() {
                               </div>
                             </div>
                           ))}
+                        </div>
+                      ) : u.plan_lapse ? (
+                        <div
+                          className='space-y-0.5 text-xs'
+                          title={`回收于 ${new Date(u.plan_lapse.reclaimed_at).toLocaleString()}`}
+                        >
+                          <div className='font-medium text-destructive'>
+                            套餐已到期回收 · 请求被拦截
+                          </div>
+                          <div className='text-muted-foreground'>
+                            {planLapseText(u.plan_lapse)}
+                          </div>
                         </div>
                       ) : (
                         <span className='text-xs text-muted-foreground'>
@@ -524,6 +541,8 @@ function EditUserForm({
     )
   )
   const plans = useQuery(plansQueryOptions()).data?.items ?? []
+  // 套餐全部到期被回收的用户:不勾套餐保存仍保持拦截,勾了「改为不限额」才解除。
+  const [liftLapse, setLiftLapse] = useState(false)
   // Only an edited value is sent, so saving other fields never rewrites the limit.
   const initialConcurrency = String(user.concurrency ?? 0)
   const [concurrency, setConcurrency] = useState(initialConcurrency)
@@ -540,6 +559,7 @@ function EditUserForm({
           enabled,
           plan_ids: planIds,
           plan_expires: pickExpiries(planIds, planExpires),
+          ...(liftLapse && planIds.length === 0 ? { plan_lapse_clear: true } : {}),
           ...(concurrencyDirty ? { concurrency: concurrencyValue } : {}),
         }),
       }),
@@ -577,6 +597,25 @@ function EditUserForm({
         concurrencyInvalid={concurrencyInvalid}
         lockSelf={isSelf}
       />
+      {user.plan_lapse && role === 'user' ? (
+        <div className='space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs'>
+          <p className='font-medium text-destructive'>
+            {planLapseText(user.plan_lapse)},该用户的请求目前被拦截。
+          </p>
+          <p className='text-muted-foreground'>
+            勾选新套餐保存即恢复使用;不分配套餐时保存仍保持拦截。
+          </p>
+          {planIds.length === 0 ? (
+            <label className='flex items-center gap-2'>
+              <Checkbox
+                checked={liftLapse}
+                onCheckedChange={(v) => setLiftLapse(v === true)}
+              />
+              解除拦截,改为不限额
+            </label>
+          ) : null}
+        </div>
+      ) : null}
       <DialogFooter>
         <Button
           type='submit'

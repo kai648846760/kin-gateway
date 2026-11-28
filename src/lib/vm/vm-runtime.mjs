@@ -5,6 +5,7 @@
  * dials origin directly. Missing bound proxy refuses start.
  */
 import { workerSessionPolicy } from './worker-policy.mjs'
+import { resolveClaudeBin } from './claude-cli.mjs'
 import { execFile, execFileSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -52,7 +53,12 @@ import { kernelCpuCommand, usesKernelCpuLimit } from './kernel-cpu.mjs'
 
 export const RUNTIME = 'docker'
 const WORKER_BIN = process.env.KIN_WORKER_BIN || '/opt/kin-gateway/bin/kin-worker'
-const CLAUDE_BIN = process.env.KIN_CLAUDE_BIN || '/usr/local/bin/claude'
+
+/** 槽位挂进去的 claude：面板更新过就是 data/cli 里那份，否则镜像自带的；文件不在返回 null。 */
+function slotClaudeBin(projectRoot) {
+  const bin = resolveClaudeBin(projectRoot)
+  return fs.existsSync(bin) ? bin : null
+}
 const GID = String(process.env.KIN_VM_GID || 987)
 const UID_BASE = Number(process.env.KIN_VM_UID_BASE || 10000)
 const KVM_MEMORY_OVERHEAD_MIB = 512
@@ -903,7 +909,7 @@ export function ensureSlotGuestBinDir(projectRoot, { workerBin, claudeBin, kerne
 /** Re-point an existing staging dir after host binaries were replaced (e.g. on control start). */
 export function refreshSlotGuestBinDir(projectRoot) {
   if (!projectRoot) return null
-  return ensureSlotGuestBinDir(projectRoot, { workerBin: WORKER_BIN, claudeBin: CLAUDE_BIN })
+  return ensureSlotGuestBinDir(projectRoot, { workerBin: WORKER_BIN, claudeBin: resolveClaudeBin(projectRoot) })
 }
 
 /**
@@ -1040,7 +1046,7 @@ export function buildKvmRunArgs({
     `${hostOf(kvmDir)}:/slot/kvm`,
     ...slotGuestBinMountArgs({
       workerBin,
-      claudeBin: fs.existsSync(CLAUDE_BIN) ? CLAUDE_BIN : null,
+      claudeBin: slotClaudeBin(projectRoot),
       kernelBin,
       guestBinDir: '/opt/kin-guest/usr/local/bin',
       hostOf,
@@ -1304,7 +1310,7 @@ async function startVmRuntimeAdmitted(
       `${hostOf(worker.runDir)}:/run/kin`,
       ...slotGuestBinMountArgs({
         workerBin: fs.existsSync(WORKER_BIN) ? WORKER_BIN : null,
-        claudeBin: fs.existsSync(CLAUDE_BIN) ? CLAUDE_BIN : null,
+        claudeBin: slotClaudeBin(projectRoot),
         kernelBin: null,
         guestBinDir: '/usr/local/bin',
         hostOf,

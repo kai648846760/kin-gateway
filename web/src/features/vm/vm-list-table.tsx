@@ -76,12 +76,25 @@ const ROW_INTERACTIVE =
   'button, a, input, select, textarea, label, [role="switch"], [role="menuitem"], [data-row-stop]'
 
 /**
- * 固定网格：一行 38px，主读数常显，次要信息（邮箱、代理、成功数、倒计时、
- * 菜单）悬停 / 聚焦 / 展开时才显示。槽位名和打开按钮横向滚动时固定在左边。
+ * 网格列宽由 `COLS[i].w` 拼出来（槽位列 + 数据列 + 操作列），列数永远与单元格一致。
+ * 槽位名和打开按钮横向滚动时固定在左边。
  */
-const GRID: CSSProperties = {
-  gridTemplateColumns:
-    '34px minmax(240px,1.5fr) minmax(250px,1.3fr) minmax(190px,0.95fr) repeat(3,minmax(104px,0.55fr)) 48px 46px 40px 40px 80px 60px 62px 64px 56px',
+const OPEN_W = 34
+const SLOT_W = 268
+const ACTIONS_W = 64
+
+function gridOf(cols: Col[]): { style: CSSProperties; minWidth: number } {
+  return {
+    style: {
+      gridTemplateColumns: [
+        `${OPEN_W}px`,
+        `minmax(${SLOT_W}px,1.5fr)`,
+        ...cols.map((c) => c.w),
+        `${ACTIONS_W}px`,
+      ].join(' '),
+    },
+    minWidth: OPEN_W + SLOT_W + ACTIONS_W + cols.reduce((n, c) => n + c.min, 0),
+  }
 }
 
 /** 悬停才出现的次要信息。 */
@@ -350,6 +363,7 @@ type SortKey =
   | 'health'
   | '5h'
   | '7d'
+  | 'fable'
   | 'today'
   | 'seats'
   | 'queue'
@@ -363,6 +377,7 @@ const SORT_VALUE: Record<SortKey, (r: RowData) => number | null> = {
   health: (r) => r.health,
   '5h': (r) => r.win['5h']?.pct ?? null,
   '7d': (r) => r.win['7d']?.pct ?? null,
+  fable: (r) => r.win.fable?.pct ?? null,
   today: (r) => r.today,
   seats: (r) => (r.seatsMax ? r.seatsUsed / r.seatsMax : null),
   queue: (r) => r.queue,
@@ -378,6 +393,13 @@ const ASC_FIRST: ReadonlySet<SortKey> = new Set(['health'])
 
 type Col = {
   label: string
+  /** grid 轨道（px 或 minmax）。 */
+  w: string
+  /** 轨道最小宽度，用来算表格最小宽度。 */
+  min: number
+  /** 只在有账号用得上时显示（Fable 周额度）。 */
+  optional?: 'fable'
+  title?: string
   sort?: SortKey
   num?: boolean
   dim?: boolean
@@ -387,31 +409,57 @@ type Col = {
 const COLS: Col[] = [
   {
     label: '调度 · 优先级',
+    w: 'minmax(196px,1fr)',
+    min: 196,
     cell: (r) => <SchedCell vm={r.vm} />,
   },
   {
     label: '健康 · 24h',
+    w: 'minmax(168px,0.8fr)',
+    min: 168,
     sort: 'health',
     cell: (r) => <HealthCell vm={r.vm} />,
   },
   {
     label: '5H',
+    w: 'minmax(100px,0.55fr)',
+    min: 100,
     sort: '5h',
     cell: (r, now) => <QuotaCell vm={r.vm} w={r.win['5h']} now={now} />,
   },
   {
     label: '7D',
+    w: 'minmax(100px,0.55fr)',
+    min: 100,
     sort: '7d',
     cell: (r, now) => <QuotaCell vm={r.vm} w={r.win['7d']} now={now} />,
   },
   {
+    label: 'FABLE',
+    w: 'minmax(100px,0.55fr)',
+    min: 100,
+    optional: 'fable',
+    title: 'Team 高级席位的 Fable 7 天额度；其他账号不适用',
+    sort: 'fable',
+    cell: (r, now) =>
+      r.win.fable ? (
+        <QuotaCell vm={r.vm} w={r.win.fable} now={now} />
+      ) : (
+        <span className={TERT}>—</span>
+      ),
+  },
+  {
     label: '今日请求数',
+    w: '82px',
+    min: 82,
     sort: 'today',
     num: true,
     cell: (r) => (r.today ? fmtNum(r.today) : <span className={TERT}>0</span>),
   },
   {
     label: '席位',
+    w: '58px',
+    min: 58,
     sort: 'seats',
     num: true,
     cell: (r) =>
@@ -432,6 +480,8 @@ const COLS: Col[] = [
   },
   {
     label: '排队',
+    w: '50px',
+    min: 50,
     sort: 'queue',
     num: true,
     cell: (r) =>
@@ -443,12 +493,16 @@ const COLS: Col[] = [
   },
   {
     label: '请求中',
+    w: '58px',
+    min: 58,
     sort: 'inflight',
     num: true,
     cell: (r) => (r.inflight ? r.inflight : <span className={TERT}>0</span>),
   },
   {
     label: '7 天窗口花费',
+    w: '98px',
+    min: 98,
     sort: 'spend',
     num: true,
     cell: (r) =>
@@ -456,6 +510,8 @@ const COLS: Col[] = [
   },
   {
     label: 'Token',
+    w: '78px',
+    min: 78,
     sort: 'tokens',
     num: true,
     dim: true,
@@ -463,6 +519,8 @@ const COLS: Col[] = [
   },
   {
     label: '$/请求',
+    w: '70px',
+    min: 70,
     sort: 'perReq',
     num: true,
     dim: true,
@@ -470,6 +528,8 @@ const COLS: Col[] = [
   },
   {
     label: '总费用',
+    w: '70px',
+    min: 70,
     sort: 'total',
     num: true,
     dim: true,
@@ -477,6 +537,7 @@ const COLS: Col[] = [
   },
 ]
 
+/** 槽位列两行：名称 + 等级；邮箱 · 节点 · 代理。长邮箱截断，悬停看全。 */
 function ProdCell({ vm }: { vm: Vm }) {
   const tier = claudeTier(vm)
   const plan = tier.label
@@ -484,63 +545,45 @@ function ProdCell({ vm }: { vm: Vm }) {
   const node = vm.node_name || vm.node_id || 'local'
   const email = slotRawEmail(vm)
   return (
-    <>
-      <PlatformMark vm={vm} />
-      <span
-        className='min-w-0 truncate font-mono font-semibold'
-        title={vm.name ? `${vm.name} · ${vm.id}` : vm.id}
-      >
-        {clipLabel(vm.name || vm.id, 16)}
-      </span>
-      {plan && plan !== '—' ? (
+    <div className='grid min-w-0 flex-1 gap-0.5'>
+      <div className='flex min-w-0 items-center gap-1.5'>
+        <PlatformMark vm={vm} />
+        <span
+          className='shrink-0 font-mono font-semibold'
+          title={vm.name ? `${vm.name} · ${vm.id}` : vm.id}
+        >
+          {clipLabel(vm.name || vm.id, 16)}
+        </span>
+        {plan && plan !== '—' ? (
+          <span
+            className={cn(
+              'shrink-0 rounded-[3px] px-1 text-[10px] leading-[1.5] font-semibold whitespace-nowrap',
+              tierVisual(vm).badge
+            )}
+            title={tier.text || undefined}
+          >
+            {plan}
+          </span>
+        ) : null}
         <span
           className={cn(
-            'shrink-0 rounded-[3px] px-1 font-mono text-[10px] leading-[1.5] font-semibold',
-            tierVisual(vm).badge
+            'ms-auto min-w-0 truncate text-[11px] text-muted-foreground',
+            SEC
           )}
-          title={tier.text || undefined}
+          title={`${vm.runtime_type === 'kvm' ? 'kvm' : 'vm'} · ${registration === 'none' ? '无凭证' : registration} · ${node}`}
         >
-          {plan}
+          {registration === 'none' ? '无凭证' : registration} · {node}
         </span>
-      ) : null}
-      <span
-        className={cn(
-          'shrink-0 rounded-[3px] px-1 font-mono text-[10px] leading-[1.5] font-semibold',
-          'bg-zinc-200 text-zinc-700 dark:bg-zinc-300/20 dark:text-zinc-300'
-        )}
-        title='推理驱动：claude code cli'
-      >
-        cc cli
-      </span>
-      <span
-        className={cn(
-          'min-w-0 flex-1 break-all text-[11.5px] leading-tight text-muted-foreground',
-          SEC
-        )}
-        title={email}
-      >
-        {email ? formatSlotEmail(email) : '未绑定邮箱'}
-      </span>
-      <span
-        className={cn(
-          'flex min-w-0 shrink items-center gap-1 overflow-hidden text-[11px] text-muted-foreground',
-          SEC
-        )}
-      >
-        <span>
-          {vm.runtime_type === 'kvm' ? 'kvm' : 'vm'}
+      </div>
+      <div className='flex min-w-0 items-center gap-1.5 text-[11.5px] leading-tight text-muted-foreground'>
+        <span className='min-w-0 truncate' title={email || undefined}>
+          {email ? formatSlotEmail(email) : '未绑定邮箱'}
         </span>
-        <span aria-hidden>·</span>
-        <span>{registration === 'none' ? '无凭证' : registration}</span>
-        <span aria-hidden>·</span>
-        <span className='max-w-[96px] truncate' title={node}>
-          {node}
+        <span className={cn('ms-auto min-w-0 shrink-0', SEC)}>
+          <ProxyChip vm={vm} compact />
         </span>
-      </span>
-      <span className={cn('min-w-0 shrink overflow-hidden', SEC)}>
-        <ProxyChip vm={vm} compact />
-      </span>
-    </>
+      </div>
+    </div>
   )
 }
 
@@ -752,6 +795,13 @@ export function VmTable({
   }, [vms, accounts, sort])
 
   const total = useMemo(() => aggregate(rows), [rows])
+  // Fable 列只在有账号带 Fable 周额度时出现。
+  const hasFable = rows.some((r) => r.win.fable)
+  const cols = useMemo(
+    () => COLS.filter((c) => c.optional !== 'fable' || hasFable),
+    [hasFable]
+  )
+  const grid = useMemo(() => gridOf(cols), [cols])
   const sections = grouped
     ? ZONES.map(({ key: k }) => {
         const list = rows.filter((r) => zoneOf(r.vm) === k)
@@ -829,15 +879,17 @@ export function VmTable({
         className='group/tbl overflow-x-auto rounded-lg border border-border/60 bg-card text-[12.5px]'
       >
         <div
-          className='min-w-[1408px]'
           role='table'
           aria-label='槽位列表'
-          style={zoom === 100 ? undefined : { zoom: zoom / 100 }}
+          style={{
+            minWidth: grid.minWidth,
+            ...(zoom === 100 ? null : { zoom: zoom / 100 }),
+          }}
         >
           <div
             role='row'
             className='sticky top-0 z-[6] grid h-8 border-b bg-muted/40 text-[11.5px] text-muted-foreground [--row-bg:var(--card)]'
-            style={GRID}
+            style={grid.style}
           >
             <div role='columnheader' className={cn(stickyLeft, 'left-0')}>
               <span className='sr-only'>详情页</span>
@@ -848,7 +900,7 @@ export function VmTable({
             >
               槽位
             </div>
-            {COLS.map((c) => {
+            {cols.map((c) => {
               const active = sort && c.sort === sort.key
               return (
                 <div
@@ -866,6 +918,7 @@ export function VmTable({
                     c.num && 'justify-end',
                     active && 'font-semibold text-foreground'
                   )}
+                  title={c.title}
                 >
                   {c.sort ? (
                     <button
@@ -968,11 +1021,11 @@ export function VmTable({
                             aria-expanded={open}
                             aria-label={`${vm.id}，${label}。Enter 展开明细，Shift+Enter 打开详情`}
                             className={cn(
-                              'group relative grid min-h-[38px] h-auto cursor-pointer border-b border-[color:var(--hairline)] bg-[var(--row-bg)] outline-none [--row-bg:var(--card)] hover:[--row-bg:color-mix(in_oklab,var(--muted)_55%,var(--card))] focus-visible:after:pointer-events-none focus-visible:after:absolute focus-visible:after:inset-0 focus-visible:after:z-[4] focus-visible:after:border-2 focus-visible:after:border-ring',
+                              'group relative grid min-h-[42px] cursor-pointer border-b border-[color:var(--hairline)] bg-[var(--row-bg)] outline-none [--row-bg:var(--card)] hover:[--row-bg:color-mix(in_oklab,var(--muted)_55%,var(--card))] focus-visible:after:pointer-events-none focus-visible:after:absolute focus-visible:after:inset-0 focus-visible:after:z-[4] focus-visible:after:border-2 focus-visible:after:border-ring',
                               open &&
                                 '[--row-bg:color-mix(in_oklab,var(--muted)_75%,var(--card))]'
                             )}
-                            style={GRID}
+                            style={grid.style}
                             onClick={(e) => onRowClick(e, vm)}
                             onKeyDown={(e) => onRowKey(e, vm)}
                           >
@@ -1001,13 +1054,13 @@ export function VmTable({
                               role='cell'
                               className={cn(
                                 stickyLeft,
-                                'left-[34px] flex min-w-0 items-center gap-1.5 overflow-hidden px-2 py-1 whitespace-normal',
+                                'left-[34px] flex min-w-0 items-center overflow-hidden px-2 py-1',
                                 dim && 'opacity-50'
                               )}
                             >
                               <ProdCell vm={vm} />
                             </div>
-                            {COLS.map((c, i) => (
+                            {cols.map((c, i) => (
                               <div
                                 key={c.label}
                                 role='cell'

@@ -266,6 +266,8 @@ export type ActiveUsageQueryResult = {
   account_tier_source?: string
   five_hour?: ActiveUsageWindowReading
   seven_day?: ActiveUsageWindowReading
+  /** Team 高级席位的 Fable 7 天额度；其他账号为 null。 */
+  seven_day_fable?: ActiveUsageWindowReading
   reconciled?: boolean
   force_reconcile?: boolean
   reconciled_windows?: Array<'5h' | '7d'>

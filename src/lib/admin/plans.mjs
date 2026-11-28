@@ -252,7 +252,7 @@ export class PlanStore {
    * 覆盖式绑定用户套餐列表;非法/已删除的套餐 id 忽略。
    * expires:{ [planId]: ISO 时间 | null(永久) };没给的套餐保留原到期时间(新绑定 = 永久)。
    */
-  setUserPlans(userId, ids, { expires } = {}) {
+  setUserPlans(userId, ids, { expires, clearLapse = false } = {}) {
     const uid = String(userId || '')
     const clean = [...new Set((Array.isArray(ids) ? ids : []).map((v) => String(v || '').trim()).filter(Boolean))]
     const valid = clean.filter((id) => !!this.get(id))
@@ -275,7 +275,75 @@ export class PlanStore {
     const ins = this.db.prepare('INSERT INTO user_plans (user_id, plan_id, position, expires_at) VALUES (?, ?, ?, ?)')
     del.run(uid)
     rows.forEach(([id, exp], i) => ins.run(uid, id, i, exp))
+    // 重新分配了套餐(或管理员明确改为不限额)才解除到期拦截;只改别的字段、套餐仍为空时保持拦截。
+    if (valid.length || clearLapse) this.clearPlanLapse(uid)
     return valid
+  }
+
+  /**
+   * 回收到期套餐:删掉 expires_at 已过的绑定行,写回收记录。返回 [{ user_id, plans, blocked }],
+   * blocked = 回收后用户名下已没有套餐(之后的请求按「套餐已到期」拦截)。
+   */
+  reclaimExpiredPlans({ now = Date.now() } = {}) {
+    const nowIso = new Date(now).toISOString()
+    const rows = this.db
+      .prepare('SELECT user_id, plan_id, expires_at FROM user_plans WHERE expires_at IS NOT NULL ORDER BY user_id, position')
+      .all()
+      .filter((r) => {
+        const t = Date.parse(r.expires_at)
+        return Number.isFinite(t) && t <= now
+      })
+    if (!rows.length) return []
+    const byUser = new Map()
+    for (const r of rows) {
+      if (!byUser.has(r.user_id)) byUser.set(r.user_id, [])
+      byUser.get(r.user_id).push(r)
+    }
+    const del = this.db.prepare('DELETE FROM user_plans WHERE user_id = ? AND plan_id = ?')
+    const out = []
+    for (const [uid, list] of byUser) {
+      const reclaimed = list.map((r) => ({
+        plan_id: r.plan_id,
+        name: this.get(r.plan_id)?.name || r.plan_id,
+        expires_at: new Date(Date.parse(r.expires_at)).toISOString(),
+      }))
+      for (const r of list) del.run(uid, r.plan_id)
+      const prev = this.planLapse(uid)
+      const merged = [...(prev?.plans || []).filter((p) => !reclaimed.some((x) => x.plan_id === p.plan_id)), ...reclaimed]
+      this.db
+        .prepare(
+          `INSERT INTO user_plan_lapses (user_id, plans, reclaimed_at) VALUES (?, ?, ?)
+           ON CONFLICT (user_id) DO UPDATE SET plans = excluded.plans, reclaimed_at = excluded.reclaimed_at`,
+        )
+        .run(uid, JSON.stringify(merged.slice(-20)), nowIso)
+      const left = this.db.prepare('SELECT COUNT(*) AS n FROM user_plans WHERE user_id = ?').get(uid)
+      out.push({ user_id: uid, plans: reclaimed, blocked: !(Number(left?.n) > 0) })
+    }
+    return out
+  }
+
+  /** 到期回收记录:{ reclaimed_at, plans:[{plan_id,name,expires_at}] };没有为 null。 */
+  planLapse(userId) {
+    const row = this.db.prepare('SELECT plans, reclaimed_at FROM user_plan_lapses WHERE user_id = ?').get(String(userId || ''))
+    if (!row) return null
+    let plans = []
+    try {
+      const parsed = JSON.parse(row.plans || '[]')
+      if (Array.isArray(parsed)) plans = parsed
+    } catch {}
+    return { reclaimed_at: row.reclaimed_at, plans }
+  }
+
+  /** 用户被到期拦截:名下没有套餐,且有回收记录。 */
+  isPlanLapsed(userId) {
+    const uid = String(userId || '')
+    const left = this.db.prepare('SELECT COUNT(*) AS n FROM user_plans WHERE user_id = ?').get(uid)
+    if (Number(left?.n) > 0) return false
+    return !!this.planLapse(uid)
+  }
+
+  clearPlanLapse(userId) {
+    this.db.prepare('DELETE FROM user_plan_lapses WHERE user_id = ?').run(String(userId || ''))
   }
 
   /** 所有有套餐的用户的到期情况(每日到期报告用)。 */
@@ -290,11 +358,32 @@ export class PlanStore {
         .filter((r) => r.name)
       if (plans.length) out.push({ user_id: uid, username: name, plans })
     }
+    // 套餐已全部到期回收、仍被拦截的用户。
+    for (const row of this.db.prepare('SELECT user_id FROM user_plan_lapses').all()) {
+      if (users.includes(row.user_id) || !this.isPlanLapsed(row.user_id)) continue
+      const name = usernameOf(row.user_id)
+      if (!name) continue
+      const lapse = this.planLapse(row.user_id)
+      out.push({
+        user_id: row.user_id,
+        username: name,
+        lapsed: true,
+        plans: (lapse?.plans || []).map((p) => ({
+          plan_id: p.plan_id,
+          name: p.name,
+          expires_at: p.expires_at,
+          expired: true,
+          reclaimed: true,
+          days_left: null,
+        })),
+      })
+    }
     return out
   }
 
   clearUserPlans(userId) {
     this.db.prepare('DELETE FROM user_plans WHERE user_id = ?').run(String(userId || ''))
+    this.clearPlanLapse(userId)
   }
 
   assignedUserIds(planId) {
@@ -595,7 +684,9 @@ export function formatPlanExpiryReport(report, { now = Date.now(), timeZone = 'A
   const soon = rows.filter((r) => !r.expired && r.days_left != null && r.days_left <= 3).length
   const lines = [`【KIN】每日套餐到期`, '', `${report?.length || 0} 位用户 · ${rows.length} 个套餐 · 已到期 ${expired} · 3 天内到期 ${soon}`, '']
   for (const r of rows) {
-    const when = r.expired
+    const when = r.reclaimed
+      ? `已到期回收(${day(r.expires_at)}),请求被拦截`
+      : r.expired
       ? `已到期(${day(r.expires_at)})`
       : r.expires_at
         ? `剩 ${r.days_left} 天(${day(r.expires_at)} 到期)`

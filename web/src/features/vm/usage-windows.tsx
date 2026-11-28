@@ -24,8 +24,9 @@ export const METRIC_ROW = 'h-5'
 
 const MUTED_NUM = 'text-[color:var(--text-tertiary)]'
 
+// 标签列放得下「FABLE」，倒计时列放得下「6d23h59m」，都不截断。
 const WINDOW_GRID =
-  'grid grid-cols-[2.25rem_minmax(2.5rem,1fr)_2.25rem_3.25rem] items-center gap-x-1'
+  'grid grid-cols-[2.75rem_minmax(2.5rem,1fr)_2.25rem_3.75rem] items-center gap-x-1.5'
 
 function WindowRow({
   w,
@@ -47,7 +48,7 @@ function WindowRow({
   const pct = w.pct
   return (
     <div className={cn(WINDOW_GRID, METRIC_ROW)}>
-      <span className='text-xs font-medium text-muted-foreground'>
+      <span className='text-xs font-medium whitespace-nowrap text-muted-foreground'>
         {w.label}
       </span>
       {w.note ? (
@@ -82,7 +83,7 @@ function WindowRow({
         </>
       )}
       <span
-        className='truncate text-right font-mono text-[11px] text-muted-foreground tabular-nums'
+        className='text-right font-mono text-[11px] whitespace-nowrap text-muted-foreground tabular-nums'
         title={clock}
       >
         {reset ?? ''}
@@ -209,7 +210,7 @@ export function VmUsageWindows({
 
 // 数值列保持完整；金额与 token 靠右成组，不随容器宽度分散。
 const LEDGER_GRID =
-  'grid grid-cols-[2.25rem_minmax(max-content,1fr)_max-content] items-center gap-x-2 gap-y-1'
+  'grid grid-cols-[max-content_minmax(max-content,1fr)_max-content] items-center gap-x-2.5 gap-y-1'
 
 /**
  * 成本账：5H / 7D / 总计 × 费用 · token。整页每台槽位的费用与 token
@@ -240,7 +241,7 @@ export function VmCostLedger({
             <span
               title={r.note}
               className={cn(
-                'text-xs font-medium',
+                'text-xs font-medium whitespace-nowrap',
                 total ? 'text-foreground' : 'text-muted-foreground'
               )}
             >

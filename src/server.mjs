@@ -831,6 +831,24 @@ async function sendPlanExpiryReport({ force = false } = {}) {
   const result = await dispatchNotify(notify, message)
   return { ok: result.ok, users: report.length, results: result.results }
 }
+/** 到期套餐自动回收(60s,随校准循环);回收后用户名下没有套餐的,请求按「套餐已到期」拦截。 */
+function reclaimExpiredPlansTick() {
+  try {
+    const out = plansStore.reclaimExpiredPlans()
+    for (const r of out) {
+      console.log(
+        JSON.stringify({
+          event: 'plan-reclaimed',
+          user_id: r.user_id,
+          plans: r.plans.map((p) => p.name),
+          blocked: r.blocked,
+        }),
+      )
+    }
+  } catch (e) {
+    console.warn('[plan-expiry] reclaim failed', e?.message || e)
+  }
+}
 async function planExpiryTick() {
   try {
     const notify = normalizeNotifyConfig(routingConfig.notify)
@@ -1136,8 +1154,9 @@ function planQuotaGate(userId, model, keyRecord = null) {
   const all = plansStore.listUserPlans(userId, { includeExpired: true })
   let plans = all.filter((plan) => !plan.expired)
   const bound = parseKeyPlanIds(keyRecord?.plan_ids)
-  // Plans were assigned but every one has expired: no quota, not unlimited.
-  if (all.length && !plans.length) {
+  // Plans were assigned but every one has expired (or was already reclaimed by the
+  // expiry sweep): no quota, not unlimited.
+  if ((all.length && !plans.length) || (!all.length && plansStore.isPlanLapsed(userId))) {
     const gate = makePlanGateErrorBody({ message: '套餐已到期', limit_type: 'plan_expired', mode: null, remaining: 0 })
     return { ok: false, status: gate.status, body: gate.body, message: '套餐已到期', limit_type: 'plan_expired' }
   }
@@ -2019,6 +2038,7 @@ server.listen(cfg.port, cfg.host, () => {
         } catch (e) {
           console.warn('[plan-calibration] tick failed', e?.message || e)
         }
+        reclaimExpiredPlansTick()
         void planExpiryTick()
       }, PLAN_CALIBRATION_TICK_MS)
       timer.unref?.()

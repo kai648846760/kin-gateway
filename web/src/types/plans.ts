@@ -111,7 +111,13 @@ export type MyPlan = {
   windows: Record<PlanWindowKey, MyPlanWindow>
 }
 
-export type MyPlansPayload = { items?: MyPlan[] }
+/** 套餐全部到期被自动回收:请求按「套餐已到期」拦截,直到管理员重新分配。 */
+export type PlanLapse = {
+  reclaimed_at: string
+  plans: { plan_id?: string; name: string; expires_at: string }[]
+}
+
+export type MyPlansPayload = { items?: MyPlan[]; lapse?: PlanLapse | null }
 
 export type PlanAccountOption = {
   account_id: string

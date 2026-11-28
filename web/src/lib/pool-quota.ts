@@ -5,7 +5,7 @@ import { accountUsable } from '@/lib/vm-status'
 
 export type PoolQuotaSeg = { id: string; name: string; usedPct: number; probed: boolean; resetAt: number }
 export type PoolWindow = {
-  key: '5h' | '7d'
+  key: '5h' | '7d' | 'fable'
   label: string
   segs: PoolQuotaSeg[]
   capacity: number
@@ -25,14 +25,32 @@ function buildWindow(key: PoolWindow['key'], label: string, segs: PoolQuotaSeg[]
   return { key, label, segs, capacity, usedAccounts, remainAccounts: capacity - usedAccounts, remainPct: capacity ? ((capacity - usedAccounts) / capacity) * 100 : 0 }
 }
 
-export function poolQuota(vms: Vm[]): { windows: [PoolWindow, PoolWindow]; eligible: number; withToken: number } {
+/** 账号带 Team 高级席位的 Fable 7 天窗口（有读数才算）。 */
+function fableUtil(vm: Vm): number | null {
+  const raw = vm.utilization_7d_fable
+  const n = Number(raw)
+  return raw == null || !Number.isFinite(n) ? null : Math.max(0, Math.min(100, n * 100))
+}
+
+export function poolQuota(vms: Vm[]): { windows: PoolWindow[]; eligible: number; withToken: number } {
   const usable = vms.filter(accountUsable)
-  const windows = (['5h', '7d'] as const).map((key) => buildWindow(key, `${key} 窗口`, usable.map((vm) => ({
+  const windows: PoolWindow[] = (['5h', '7d'] as const).map((key) => buildWindow(key, `${key} 窗口`, usable.map((vm) => ({
     id: vm.id,
     name: String(vm.name || vm.id),
     usedPct: usedPctOf(vm, key),
     probed: windowProbed(vm, key),
     resetAt: expiresAtToMs(key === '5h' ? vm.reset_5h : vm.reset_7d),
-  })))) as [PoolWindow, PoolWindow]
+  }))))
+  // Fable 周额度只有 Team 高级席位有；没有这种账号就不画这一格。
+  const fable = usable.filter((vm) => fableUtil(vm) != null)
+  if (fable.length) {
+    windows.push(buildWindow('fable', 'Fable 7d 窗口', fable.map((vm) => ({
+      id: vm.id,
+      name: String(vm.name || vm.id),
+      usedPct: fableUtil(vm) ?? 0,
+      probed: true,
+      resetAt: expiresAtToMs(vm.reset_7d_fable),
+    }))))
+  }
   return { windows, eligible: usable.length, withToken: vms.filter((vm) => vm.has_token).length }
 }

@@ -29,11 +29,14 @@ export type ZoneDef = {
   /** StatusMark 的形状档。 */
   tone: 'ok' | 'warn' | 'off' | 'none' | 'bad'
   color: string
+  /** 状态分区条上的一句短说明。 */
+  brief: string
 }
 
 export const ZONES: readonly ZoneDef[] = [
   {
     key: 'pool',
+    brief: '正在接单',
     label: '在池',
     hint: '正在接单',
     tone: 'ok',
@@ -41,6 +44,7 @@ export const ZONES: readonly ZoneDef[] = [
   },
   {
     key: 'restricted',
+    brief: '暂时出池',
     label: '受限',
     hint: '冷却、熔断或窗口将满，自动出池',
     tone: 'warn',
@@ -48,6 +52,7 @@ export const ZONES: readonly ZoneDef[] = [
   },
   {
     key: 'off',
+    brief: '人工关闭',
     label: '关闭调用',
     hint: '人工关掉了调度',
     tone: 'off',
@@ -55,6 +60,7 @@ export const ZONES: readonly ZoneDef[] = [
   },
   {
     key: 'none',
+    brief: '无凭证',
     label: '未使用',
     hint: '无凭证',
     tone: 'none',
@@ -62,6 +68,7 @@ export const ZONES: readonly ZoneDef[] = [
   },
   {
     key: 'dead',
+    brief: '需人工处理',
     label: '不可调度',
     hint: '凭证失效、组织禁用或配置错误，需人工处理；最近坏的在前',
     tone: 'bad',

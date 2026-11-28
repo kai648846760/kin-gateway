@@ -17,14 +17,15 @@ import { StatisticsChartCard } from './statistics-chart-card'
 import { browserTimeZone, percentChange } from './stats-format'
 import { Link } from '@tanstack/react-router'
 import { plansQueryOptions } from '@/features/plans/queries'
-import { remainingPctText } from '@/features/plans/plan-format'
+import { planLapseText, remainingPctText } from '@/features/plans/plan-format'
 import { TenantUsage } from './tenant-usage'
-import type { MyPlan } from '@/types/plans'
+import type { MyPlan, MyPlansPayload } from '@/types/plans'
 
 /** 租户统计页顶部的套餐卡:替代旧「可用 VM」口径,展示各套餐剩余百分比并链接到套餐页。 */
 function TenantPlansCard() {
   const plans = useQuery(plansQueryOptions())
   const items = (plans.data?.items ?? []) as unknown as MyPlan[]
+  const lapse = (plans.data as MyPlansPayload | undefined)?.lapse ?? null
   return (
     <div className='rounded-lg border p-4'>
       <div className='mb-2 flex items-center justify-between'>
@@ -33,7 +34,11 @@ function TenantPlansCard() {
           查看用量详情
         </Link>
       </div>
-      {items.length === 0 ? (
+      {items.length === 0 && lapse ? (
+        <p className='text-xs text-destructive'>
+          {planLapseText(lapse)},请求会被拒绝,请联系管理员续期。
+        </p>
+      ) : items.length === 0 ? (
         <p className='text-xs text-muted-foreground'>还没有分配套餐。</p>
       ) : (
         <ul className='space-y-1 text-xs'>

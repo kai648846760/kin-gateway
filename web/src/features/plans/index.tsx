@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type {
   MyPlan,
+  MyPlansPayload,
   MyPlanWindow,
   Plan,
   PlanEstimate,
@@ -54,6 +55,7 @@ import { QueryGate } from '@/components/query-gate'
 import { meQueryOptions } from '@/features/auth/queries'
 import {
   pct,
+  planLapseText,
   usd,
   usedRatio,
   windowCellParts,
@@ -337,13 +339,24 @@ function MyPlansPage() {
   const plans = useQuery(plansQueryOptions())
   const now = useNow()
   const items = (plans.data?.items ?? []) as unknown as MyPlan[]
+  const lapse = (plans.data as MyPlansPayload | undefined)?.lapse ?? null
   return (
     <PageHeader
       title='套餐'
       description='你名下的套餐与当前用量。每个窗口从你自己的第一次使用开始计时,到点重置;多个套餐按顺序排队使用,全部用满后请求会被拒绝。'
     >
       <QueryGate loading={plans.isPending} error={plans.error}>
-        {items.length === 0 ? (
+        {items.length === 0 && lapse ? (
+          <div
+            role='alert'
+            className='rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm'
+          >
+            <p className='font-medium text-destructive'>套餐已到期</p>
+            <p className='mt-1 text-muted-foreground'>
+              {planLapseText(lapse)},目前请求会被拒绝。请联系管理员续期或分配新套餐。
+            </p>
+          </div>
+        ) : items.length === 0 ? (
           <p className='text-sm text-muted-foreground'>
             还没有分配套餐,请联系管理员。
           </p>

@@ -86,3 +86,60 @@ test('an account supports only what its own catalog offers it', () => {
   // No record yet → no restriction.
   assert.equal(slotAllowsModel({ vm: { id: 'vm-9' }, model: 'claude-fable-5-2' }).ok, true)
 })
+
+test('expired plans are reclaimed; a user left with none stays blocked until reassigned', (t) => {
+  const s = store(t)
+  const a = s.create({ name: '月卡', ...FIXED })
+  const b = s.create({ name: '周卡', ...FIXED })
+  const now = Date.now()
+  const past = new Date(now - 60e3).toISOString()
+  const future = new Date(now + 5 * 86400e3).toISOString()
+  s.setUserPlans('u1', [a.id, b.id], { expires: { [a.id]: past, [b.id]: future } })
+  s.setUserPlans('u2', [a.id], { expires: { [a.id]: past } })
+  s.setUserPlans('u3', [b.id], { expires: { [b.id]: null } })
+
+  const out = s.reclaimExpiredPlans({ now })
+  assert.deepEqual(
+    out.map((r) => [r.user_id, r.plans.map((p) => p.name), r.blocked]).sort(),
+    [
+      ['u1', ['月卡'], false],
+      ['u2', ['月卡'], true],
+    ],
+  )
+  // u1 keeps the plan that has not expired; u2 has none left but is blocked, not unlimited.
+  assert.deepEqual(s.listUserPlans('u1', { includeExpired: true }).map((p) => p.name), ['周卡'])
+  assert.equal(s.listUserPlans('u2', { includeExpired: true }).length, 0)
+  assert.equal(s.isPlanLapsed('u1'), false)
+  assert.equal(s.isPlanLapsed('u2'), true)
+  assert.equal(s.isPlanLapsed('u3'), false)
+  assert.equal(s.planLapse('u2').plans[0].name, '月卡')
+  // Second sweep is a no-op.
+  assert.deepEqual(s.reclaimExpiredPlans({ now }), [])
+
+  // Saving the user with no plans keeps the block; an explicit lift or a new plan clears it.
+  s.setUserPlans('u2', [])
+  assert.equal(s.isPlanLapsed('u2'), true)
+  s.setUserPlans('u2', [b.id], { expires: { [b.id]: future } })
+  assert.equal(s.isPlanLapsed('u2'), false)
+  assert.equal(s.planLapse('u2'), null)
+  s.setUserPlans('u2', [], {})
+  assert.equal(s.isPlanLapsed('u2'), false, 'removing plans by hand after a reassignment = unlimited again')
+
+  s.setUserPlans('u4', [a.id], { expires: { [a.id]: past } })
+  s.reclaimExpiredPlans({ now })
+  s.setUserPlans('u4', [], { clearLapse: true })
+  assert.equal(s.isPlanLapsed('u4'), false)
+})
+
+test('the daily report lists users whose plans were all reclaimed', (t) => {
+  const s = store(t)
+  const a = s.create({ name: '月卡', ...FIXED })
+  const now = Date.parse('2026-11-28T01:00:00Z')
+  s.setUserPlans('u1', [a.id], { expires: { [a.id]: '2026-11-27T15:59:59Z' } })
+  s.reclaimExpiredPlans({ now })
+  const report = s.planExpiryReport({ now, usernameOf: (id) => ({ u1: 'dave' })[id] })
+  assert.equal(report.length, 1)
+  assert.equal(report[0].lapsed, true)
+  const text = formatPlanExpiryReport(report, { now, timeZone: 'Asia/Shanghai' })
+  assert.match(text, /dave · 月卡 · 已到期回收\(2026\/11\/27\),请求被拦截/)
+})

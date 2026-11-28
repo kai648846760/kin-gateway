@@ -125,7 +125,7 @@ export function WelcomeChecklist({
                         className={cn(
                           'relative z-10 flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background shadow-xs',
                           step.done &&
-                            'border-[color-mix(in_oklch,var(--welcome-success)_30%,transparent)] bg-[color-mix(in_oklch,var(--welcome-success)_10%,var(--background))]'
+                            'border-[color-mix(in_oklch,var(--welcome-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--welcome-success)_10%,var(--background))]'
                         )}
                       >
                         <StatusIcon

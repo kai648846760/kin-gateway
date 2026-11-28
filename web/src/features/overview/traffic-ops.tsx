@@ -1,5 +1,7 @@
 import type { OpsModelRow, OpsWindow } from '@/types/panel-overview'
 import { fmtMs, fmtNum, fmtRate } from '@/lib/format'
+import { cn } from '@/lib/utils'
+import { ModelVendorIcon } from '@/components/model-vendor-icon'
 import { cacheHitPct, fmtHitPct } from '@/lib/vm-usage'
 import { PanelCard, StatCell } from '@/features/overview/panel-card'
 
@@ -35,14 +37,21 @@ const TONE_TEXT: Record<OpsTone, string> = {
   neutral: '',
 }
 
+const FAMILY_GRID =
+  'grid grid-cols-[minmax(6.5rem,1fr)_minmax(7rem,2fr)_repeat(4,minmax(4.5rem,0.8fr))] items-center gap-x-4 px-4'
+
 const MODEL_FAMILIES = [
+  { id: 'fable', label: 'Fable' },
   { id: 'opus', label: 'Opus' },
   { id: 'sonnet', label: 'Sonnet' },
   { id: 'haiku', label: 'Haiku' },
+  // 其余模型（GPT、自定义名）只在有请求时出现。
+  { id: 'other', label: '其他' },
 ] as const
 
 function modelFamilyOf(id: string | undefined): string {
   const s = String(id || '').toLowerCase()
+  if (s.includes('fable')) return 'fable'
   if (s.includes('haiku')) return 'haiku'
   if (s.includes('opus')) return 'opus'
   if (s.includes('sonnet')) return 'sonnet'
@@ -51,6 +60,7 @@ function modelFamilyOf(id: string | undefined): string {
 
 /** 按模型家族聚合 `by_model`。对齐 index.html 的 `opsModelFamilyRows`。 */
 function opsModelFamilyRows(byModel: OpsModelRow[]): {
+  id: string
   model: string
   requests: number
   errors: number
@@ -91,9 +101,12 @@ function opsModelFamilyRows(byModel: OpsModelRow[]): {
       b.durN += samples
     }
   }
-  return MODEL_FAMILIES.map((f) => {
+  return MODEL_FAMILIES.filter(
+    (f) => f.id !== 'other' || bag.other.requests > 0
+  ).map((f) => {
     const b = bag[f.id]
     return {
+      id: f.id,
       model: f.label,
       requests: b.requests,
       errors: b.errors,
@@ -117,6 +130,7 @@ export function TrafficOps({
   const ttft = o.ttft || {}
   const dur = o.duration || {}
   const models = showModels ? opsModelFamilyRows(o.by_model || []) : []
+  const familyTotal = models.reduce((n, m) => n + m.requests, 0)
   const streamPct = o.requests
     ? (((o.stream_requests || 0) / o.requests) * 100).toFixed(0)
     : null
@@ -229,36 +243,58 @@ export function TrafficOps({
       </PanelCard>
       {models.length ? (
         <PanelCard title='模型家族' meta='近 1 小时'>
-          <div className='flex h-8 items-center bg-muted/30 px-4 text-[11px] font-medium text-muted-foreground/80'>
-            <div className='flex-[2]'>模型家族</div>
-            <div className='flex-1 text-right'>请求</div>
-            <div className='flex-1 text-right'>错误</div>
-            <div className='flex-1 text-right'>首字 avg</div>
-            <div className='flex-1 text-right'>耗时 avg</div>
+          <div className={cn(FAMILY_GRID, 'h-8 bg-muted/30 text-[11px] font-medium text-muted-foreground/80')}>
+            <div>模型家族</div>
+            <div>请求占比</div>
+            <div className='text-right'>请求</div>
+            <div className='text-right'>错误</div>
+            <div className='text-right'>首字 avg</div>
+            <div className='text-right'>耗时 avg</div>
           </div>
-          {models.map((m) => (
-            <div
-              key={m.model}
-              className='flex h-9 items-center border-t px-4 text-xs'
-            >
-              <div className='flex-[2] font-mono'>{m.model}</div>
-              <div className='flex-1 text-right tabular-nums'>
-                {fmtNum(m.requests)}
-              </div>
+          {models.map((m) => {
+            const share = familyTotal ? (m.requests / familyTotal) * 100 : 0
+            return (
               <div
-                className='flex-1 text-right tabular-nums'
-                style={m.errors ? { color: 'var(--status-bad)' } : undefined}
+                key={m.model}
+                className={cn(
+                  FAMILY_GRID,
+                  'h-9 border-t text-xs',
+                  !m.requests && 'text-muted-foreground'
+                )}
               >
-                {fmtNum(m.errors)}
+                <div className='flex min-w-0 items-center gap-1.5 font-mono'>
+                  {m.id === 'other' ? null : (
+                    <ModelVendorIcon modelId={`claude-${m.id}`} />
+                  )}
+                  <span className='truncate'>{m.model}</span>
+                </div>
+                <div className='flex min-w-0 items-center gap-2'>
+                  <span className='relative h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-muted'>
+                    <i
+                      className='absolute inset-y-0 left-0 rounded-full bg-primary/70'
+                      style={{ width: `${share}%` }}
+                    />
+                  </span>
+                  <span className='w-9 shrink-0 text-right text-[11px] text-muted-foreground tabular-nums'>
+                    {m.requests ? `${share.toFixed(0)}%` : '—'}
+                  </span>
+                </div>
+                <div className='text-right tabular-nums'>{fmtNum(m.requests)}</div>
+                <div
+                  className='text-right tabular-nums'
+                  style={m.errors ? { color: 'var(--status-bad)' } : undefined}
+                >
+                  {fmtNum(m.errors)}
+                </div>
+                <div className='text-right tabular-nums'>
+                  {fmtMs(m.avg_first_token_ms)}
+                </div>
+                <div className='text-right tabular-nums'>
+                  {fmtMs(m.avg_duration_ms)}
+                </div>
               </div>
-              <div className='flex-1 text-right tabular-nums'>
-                {fmtMs(m.avg_first_token_ms)}
-              </div>
-              <div className='flex-1 text-right tabular-nums'>
-                {fmtMs(m.avg_duration_ms)}
-              </div>
-            </div>
-          ))}
+            )
+          })}
         </PanelCard>
       ) : null}
     </div>

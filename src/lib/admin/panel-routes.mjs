@@ -245,6 +245,7 @@ import {
   padVm,
   discardSlotContainer,
   STANDARD_LOCALE,
+  refreshSlotGuestBinDir,
 } from '../vm/vm-runtime.mjs'
 import {
   startSlotReady,
@@ -292,6 +293,7 @@ import {
 } from '../identity/workstation-fingerprint.mjs'
 import { assignComputerFingerprint } from '../identity/slot-computer.mjs'
 import { runFleetUpdate, fleetStatus } from '../vm/fleet-update.mjs'
+import { claudeCliStatus, resetClaudeCli, startClaudeCliUpdate } from '../vm/claude-cli.mjs'
 import { corsHeadersForRequest } from '../http/cors.mjs'
 import { restartRustKernel, syncClaudeKernelConfigs, writeKernelConfig } from '../transport/rust-kernel-supervisor.mjs'
 
@@ -1862,7 +1864,18 @@ export function createPanelHandler(ctx) {
               days_left: plan.days_left ?? null,
               windows: Object.fromEntries(Object.entries(plan.windows).map(([k, st]) => [k, strip(st)])),
             }))
-            return json(res, 200, panel.ok({ items: mine }))
+            // 套餐全部到期被回收:告诉租户为什么请求被拦截(只给套餐名与到期时间)。
+            const lapse = !mine.length && plansStore?.isPlanLapsed?.(req.panelUserId) ? plansStore.planLapse(req.panelUserId) : null
+            return json(
+              res,
+              200,
+              panel.ok({
+                items: mine,
+                lapse: lapse
+                  ? { reclaimed_at: lapse.reclaimed_at, plans: lapse.plans.map((x) => ({ name: x.name, expires_at: x.expires_at })) }
+                  : null,
+              }),
+            )
           }
           return json(res, 403, { ok: false, error: { code: 'forbidden', message: '仅管理员可管理套餐' } })
         }
@@ -1968,6 +1981,8 @@ export function createPanelHandler(ctx) {
                   days_left: p.days_left ?? null,
                   windows: p.windows,
                 })),
+                // 套餐已全部到期回收、请求被拦截;重新分配套餐或 plan_lapse_clear 解除。
+                plan_lapse: !plans.length && plansStore?.isPlanLapsed?.(item.id) ? plansStore.planLapse(item.id) : null,
               }
             }),
           }),
@@ -2007,7 +2022,11 @@ export function createPanelHandler(ctx) {
         try {
           const before = panelUsers.getById(id)
           const rec = panelUsers.update(id, body || {}, { actorId: req.panelUserId })
-          if (patchPlans) plansStore?.setUserPlans(id, patchPlans, { expires: body.plan_expires })
+          if (patchPlans) {
+            plansStore?.setUserPlans(id, patchPlans, { expires: body.plan_expires, clearLapse: body.plan_lapse_clear === true })
+          } else if (body.plan_lapse_clear === true) {
+            plansStore?.clearPlanLapse?.(id)
+          }
           if (!rec) return json(res, 404, { ok: false, error: { message: 'user not found' } })
           // Sessions cache the role from login time, so a role or enable change must log them out.
           if (before && (before.role !== rec.role || !!before.enabled !== !!rec.enabled)) {
@@ -3040,6 +3059,31 @@ export function createPanelHandler(ctx) {
       // POST /api/panel/vms/fleet-update
       if (req.method === 'POST' && p === '/api/panel/vms/reconcile-fingerprints') {
         return json(res, 200, panel.ok(reconcileOfficialFingerprints(cfg.paths.project)))
+      }
+      // GET /api/panel/claude-cli — 槽位内 Claude Code CLI 版本（在用 / 内置 / npm 最新 / 安装任务）。
+      // ?latest=0 只看本地与任务进度（前端轮询用，不打 registry）。
+      if (req.method === 'GET' && p === '/api/panel/claude-cli') {
+        const withLatest = url.searchParams.get('latest') !== '0'
+        return json(res, 200, panel.ok(await claudeCliStatus(cfg.paths.project, { withLatest })))
+      }
+      // POST /api/panel/claude-cli/update {version?: 'latest'|'x.y.z', action?: 'reset'}
+      // 后台 npm 安装到 data/cli/claude-code，校验后切换并重新暂存 slot-guest-bin；
+      // action=reset 恢复镜像内置版本。正在跑的 CLI 进程不受影响，新请求用新版本。
+      if (req.method === 'POST' && p === '/api/panel/claude-cli/update') {
+        const body = await readBody(req, 4 * 1024).catch(() => ({}))
+        const restage = () => refreshSlotGuestBinDir(cfg.paths.project)
+        try {
+          const started =
+            body.action === 'reset'
+              ? await resetClaudeCli(cfg.paths.project, { onInstalled: restage })
+              : startClaudeCliUpdate(cfg.paths.project, { version: body.version || 'latest', onInstalled: restage })
+          if (!started) {
+            return json(res, 409, { ok: false, error: { code: 'cli_update_running', message: '已有一个 CLI 更新任务在进行' } })
+          }
+        } catch (err) {
+          return json(res, 400, { ok: false, error: { code: 'invalid_version', message: String(err?.message || err) } })
+        }
+        return json(res, 202, panel.ok(await claudeCliStatus(cfg.paths.project, { withLatest: false })))
       }
       if (req.method === 'POST' && p === '/api/panel/vms/fleet-update') {
         const body = await readBody(req, 32 * 1024).catch(() => ({}))

@@ -43,6 +43,22 @@ function describeRetentionReason(windows: ActiveUsageRetainedWindow[]): string {
   return '官方侧读数与活跃响应头冲突，保留当前保守读数'
 }
 
+/** 「5H 5% · 7D 73% · Fable 47%」：成功提示里带上这次读到的各窗口。 */
+export function summarizeActiveReadings(
+  data: ActiveUsageQueryResult | null | undefined
+): string {
+  if (!data) return ''
+  const parts: string[] = []
+  const add = (label: string, w: ActiveUsageQueryResult['five_hour']) => {
+    if (w?.utilization == null) return
+    parts.push(`${label} ${formatQuotaRatioPct(w.utilization)}`)
+  }
+  add('5H', data.five_hour)
+  add('7D', data.seven_day)
+  add('Fable', data.seven_day_fable)
+  return parts.join(' · ')
+}
+
 export type ActiveUsageOutcomeView = {
   kind: 'reconciled' | 'settle_conflict' | 'retained'
   message: string
@@ -59,9 +75,11 @@ export function describeActiveUsageOutcome(
     ? data.retained_windows
     : []
   if (!data || data.reconciled !== false || retained.length === 0) {
+    const readings = summarizeActiveReadings(data)
+    const base = forced ? '已按官方读数校准额度' : '已更新官方额度'
     return {
       kind: 'reconciled',
-      message: forced ? '已按官方读数校准额度' : '已更新官方额度',
+      message: readings ? `${base}：${readings}` : base,
       canForceReconcile: false,
       retainedWindows: [],
       settleRemainingSec: 0,
