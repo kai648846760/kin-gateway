@@ -66,6 +66,8 @@ export function LogDetailDialog({
                   statusCode={row.statusCode}
                   finalState={row.finalState}
                   errorCode={row.errorCode}
+                  inFlight={row.inFlight === true}
+                  livePhase={row.live?.phase ?? null}
                 />
               ) : null}
             </DialogTitle>

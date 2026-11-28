@@ -27,6 +27,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { CliModeTag } from '@/features/wrap/cli-mode-tag'
 import { ThinkingEffortBadge } from '../log-cells'
 import {
   actualCacheRate,
@@ -307,6 +308,7 @@ export function SummaryTab({
       row.clientSessionId ||
       row.inboundDeviceId ||
       row.reasoningEffort ||
+      row.cliMode ||
       row.requestId ? (
         <div className='space-y-2'>
           <h4 className='text-sm font-semibold'>会话信息</h4>
@@ -365,6 +367,17 @@ export function SummaryTab({
                   思考强度
                 </span>
                 <ThinkingEffortBadge effort={row.reasoningEffort} />
+              </div>
+            ) : null}
+            {row.cliMode ? (
+              <div className='flex items-center gap-2 p-4'>
+                <span className='shrink-0 text-xs text-muted-foreground'>
+                  推理驱动
+                </span>
+                <CliModeTag mode={row.cliMode} />
+                <span className='text-xs text-muted-foreground'>
+                  {row.cliMode === 'interactive' ? '交互模式' : '-p 模式'}
+                </span>
               </div>
             ) : null}
           </div>

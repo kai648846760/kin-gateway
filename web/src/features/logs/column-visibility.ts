@@ -5,6 +5,7 @@ export const LOGS_TABLE_COLUMNS = [
   { id: 'sessionId', label: '出站 Session' },
   { id: 'ip', label: 'IP' },
   { id: 'provider', label: '虚拟机' },
+  { id: 'cliMode', label: '推理驱动' },
   { id: 'reasoningEffort', label: '思考强度' },
   { id: 'tokens', label: 'Tokens' },
   { id: 'cache', label: '缓存' },

@@ -11,7 +11,9 @@ import {
   slotRawEmail,
 } from '@/lib/vm-kind'
 import { claudeTier } from '@/lib/vm-status'
+import { CliModeTag } from '@/features/wrap/cli-mode-tag'
 import { ActiveVmBadge } from '@/features/vm/active-vm-badge'
+import { cliModeShort } from '@/features/wrap/cli-mode'
 
 export function PlatformMark({ vm }: { vm: Vm }) {
   const gpt = isCodexVm(vm)
@@ -60,21 +62,24 @@ export function VmAccountIdentity({
           {clipLabel(vm.name || vm.id, 16)}
         </span>
         <ActiveVmBadge vm={vm} />
-        {tier.label && tier.label !== '—' ? (
-          <span
-            className={cn(
-              'ms-auto shrink-0 rounded px-1.5 text-[10px] leading-[1.6] font-semibold whitespace-nowrap',
-              tierVisual(vm).badge
-            )}
-            title={tier.text || undefined}
-          >
-            {tier.label}
-          </span>
-        ) : null}
+        <span className='ms-auto flex shrink-0 items-center gap-1'>
+          <CliModeTag mode={vm.resolved_cli_mode} inherited={!vm.cli_mode} />
+          {tier.label && tier.label !== '—' ? (
+            <span
+              className={cn(
+                'shrink-0 rounded px-1.5 text-[10px] leading-[1.6] font-semibold whitespace-nowrap',
+                tierVisual(vm).badge
+              )}
+              title={tier.text || undefined}
+            >
+              {tier.label}
+            </span>
+          ) : null}
+        </span>
       </div>
       <div
         className={cn(
-          'min-w-0 truncate font-semibold leading-tight',
+          'min-w-0 truncate leading-tight font-semibold',
           compact ? 'text-[11.5px]' : 'text-xs'
         )}
         title={email || undefined}
@@ -83,7 +88,7 @@ export function VmAccountIdentity({
       </div>
       <div
         className='min-w-0 truncate text-[11px] text-muted-foreground'
-        title={`推理驱动：Claude Code CLI · ${meta}`}
+        title={`推理驱动：Claude Code CLI${vm.resolved_cli_mode ? ` · ${cliModeShort(vm.resolved_cli_mode)}` : ''} · ${meta}`}
       >
         {meta}
       </div>

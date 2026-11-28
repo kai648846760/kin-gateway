@@ -402,7 +402,7 @@ export type Vm = {
     credits?: Array<{
       /** Opaque per-slot card handle used to pick the card to spend. */
       ref?: string
-      kind?: 'session' | 'weekly' | 'full'
+      kind?: 'session' | 'weekly' | 'fable' | 'full'
       state?: 'ready' | 'cooldown' | 'unavailable'
       gives_back_weekly?: boolean
       label?: string

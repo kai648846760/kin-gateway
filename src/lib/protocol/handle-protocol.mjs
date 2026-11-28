@@ -81,6 +81,7 @@ import {
 } from '../admin/key-scope.mjs'
 import { keyModelError } from '../admin/key-models.mjs'
 import {
+  resolveCliMode,
   resolveInferenceEngine,
 } from '../vm/slot-engine.mjs'
 import { readJsonParsedCached } from '../vm/vm-file.mjs'
@@ -600,6 +601,8 @@ export function createHandleProtocol(deps) {
   async function handleProtocol(req, res, protocol, pathName, routeMeta = null) {
     const logCtx = requestLog.start(req, { protocol, pathName })
     res._kinRequestId = logCtx.request_id
+    // 日志页实时显示进行中的请求;连接异常关闭(没有 finish)时也移除。
+    res.once('close', () => requestLog.endLive?.(logCtx))
     // Registers its own 'finish' listener first so status/headers are final when finish() runs.
     requestLog.tapResponse?.(logCtx, res)
     const logBag = {
@@ -634,7 +637,9 @@ export function createHandleProtocol(deps) {
       session_id: null,
       reasoning_effort: null,
       outbound_session_id: null,
+      cli_mode: null,
     }
+    requestLog.trackLive?.(logCtx, { req, bag: logBag })
     let toolPruneAttempt = null
     let toolPruneClosed = false
     const discardToolPrune = () => {
@@ -1852,6 +1857,9 @@ export function createHandleProtocol(deps) {
             for (const policy of extra.repairs || []) hopBody = repairAnthropicRequest(hopBody, policy)
           }
           logBag.inference_engine = resolveInferenceEngine(selected.vm, routingNow)
+          // 推理驱动(Tui / Cli):按槽位当前保存的设置,和 worker 收到的 cli_mode 同一来源。
+          logBag.cli_mode = resolveCliMode(getVm(cfg.paths.project, selected.vmId) || selected.vm, routingNow) || null
+          if (selected.vmId) logBag.vm_id = selected.vmId
           logBag.provider = 'native_claude_cli'
           const prepared = prepareOutboundEnvelope({
             requestContext,
@@ -2209,6 +2217,8 @@ export function createHandleProtocol(deps) {
     const protocol = 'openai.search'
     const logCtx = requestLog.start(req, { protocol, pathName })
     res._kinRequestId = logCtx.request_id
+    // 日志页实时显示进行中的请求;连接异常关闭(没有 finish)时也移除。
+    res.once('close', () => requestLog.endLive?.(logCtx))
     requestLog.tapResponse?.(logCtx, res)
     const logBag = {
       protocol,
@@ -2225,6 +2235,7 @@ export function createHandleProtocol(deps) {
       attempt_count: null,
       final_state: null,
     }
+    requestLog.trackLive?.(logCtx, { req, bag: logBag })
     res.on('finish', () => {
       try {
         const groupId = req.apiKeyRecord?.group_id ?? 1
@@ -2409,6 +2420,8 @@ export function createHandleProtocol(deps) {
     const protocol = 'openai.images'
     const logCtx = requestLog.start(req, { protocol, pathName })
     res._kinRequestId = logCtx.request_id
+    // 日志页实时显示进行中的请求;连接异常关闭(没有 finish)时也移除。
+    res.once('close', () => requestLog.endLive?.(logCtx))
     requestLog.tapResponse?.(logCtx, res)
     const logBag = {
       protocol,
@@ -2425,6 +2438,7 @@ export function createHandleProtocol(deps) {
       attempt_count: null,
       final_state: null,
     }
+    requestLog.trackLive?.(logCtx, { req, bag: logBag })
     res.on('finish', () => {
       try {
         const groupId = req.apiKeyRecord?.group_id ?? 1

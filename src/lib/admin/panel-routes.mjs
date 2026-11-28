@@ -321,7 +321,7 @@ import {
   sendNotifyTest,
   validateNotifyRoutingPatch,
 } from './notify.mjs'
-import { UsageLogsView } from '../db/repos/usage-logs-view.mjs'
+import { UsageLogsView, liveUsageLogRows } from '../db/repos/usage-logs-view.mjs'
 import {
   applyOnboardingAction,
   buildOnboardingPayload,
@@ -2853,7 +2853,20 @@ export function createPanelHandler(ctx) {
       const tenantId = () => (panelIdentity(req).role === 'user' ? req.panelUserId : null)
       if (req.method === 'GET' && p === '/api/panel/usage-logs') {
         const u = new URL(req.url, 'http://x')
-        const batch = await readView('listBatch', usageLogFilters(req, u))
+        const filters = usageLogFilters(req, u)
+        const batch = await readView('listBatch', filters)
+        // 第一页顶部加上进行中的请求(本进程内存里的,完成后变成正常的日志行)。
+        if (batch && Array.isArray(batch.logs) && !filters.cursor_created_at) {
+          try {
+            const live = liveUsageLogRows(
+              getDb(),
+              requestLog.liveRows?.({ ownerUserId: filters.owner_user_id }) || [],
+              filters,
+            )
+            if (live.length) batch.logs = [...live, ...batch.logs]
+            batch.inFlight = live.length
+          } catch {}
+        }
         return json(res, 200, panel.ok(tenantId() ? redactTenantLogBatch(batch) : batch))
       }
       if (req.method === 'GET' && p === '/api/panel/usage-logs/summary') {
@@ -3891,6 +3904,35 @@ export function createPanelHandler(ctx) {
         if (result.status) return json(res, result.status, result.body)
         return json(res, 200, result)
       }
+      if (req.method === 'POST' && /^\/api\/panel\/vms\/[^/]+\/claude-reset\/query$/.test(p)) {
+        const id = p.split('/')[4]
+        const result = await panel.buildClaudeResetQuery({ cfg, id })
+        if (result.status) return json(res, result.status, result.body)
+        return json(res, 200, result)
+      }
+      if (req.method === 'POST' && /^\/api\/panel\/vms\/[^/]+\/claude-reset\/redeem$/.test(p)) {
+        const id = p.split('/')[4]
+        // A body that cannot be read must not fall back to the server's next grant.
+        let body
+        try {
+          body = (await readBody(req, 4096)) || {}
+        } catch (error) {
+          return json(res, 400, {
+            ok: false,
+            error: { code: 'invalid_request', message: String(error?.message || 'invalid JSON body') },
+          })
+        }
+        const result = await panel.buildClaudeResetRedeem({
+          cfg,
+          accountQuota,
+          id,
+          idempotencyKey: req.headers['idempotency-key'],
+          card: body.card,
+        })
+        if (result.status) return json(res, result.status, result.body)
+        return json(res, 200, result)
+      }
+
       if (req.method === 'GET' && /^\/api\/panel\/vms\/[^/]+\/test-schedule$/.test(p)) {
         return await handleVmTestSchedule(req, res, p.split('/')[4])
       }

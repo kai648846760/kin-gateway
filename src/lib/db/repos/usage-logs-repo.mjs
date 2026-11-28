@@ -154,6 +154,7 @@ const SUMMARY_COLUMNS = [
   'session_id',
   'outbound_session_id',
   'reasoning_effort',
+  'cli_mode',
   'inbound_device_id',
   'upstream_status',
   'upstream_400_message',

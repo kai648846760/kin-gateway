@@ -43,6 +43,7 @@ import { probeAccount } from '../oauth/usage-probe.mjs'
 import { queryOpenaiQuota, resetOpenaiQuota } from '../oauth/openai-quota.mjs'
 import { canOfficialUsage, credentialModeOfVm } from '../oauth/credential-mode.mjs'
 import { attachUsageFetchMeta, getUsageCache, getUsageFetchMeta } from '../oauth/usage-cache.mjs'
+import { queryClaudeResetCredits, redeemClaudeResetCredit } from '../oauth/claude-reset-credits.mjs'
 import { makeError, ErrorType, ErrorCode } from '../core/errors.mjs'
 import { filterVmsForPanel } from './resource-owner.mjs'
 import { nodePlatform } from '../cluster/placement.mjs'
@@ -75,6 +76,7 @@ import {
   PASSIVE_HEADER_SOURCE,
   probeFromPassiveHeaders,
   shouldHopOfficialUsage,
+  USAGE_CACHE_MAX_AGE_MS,
   usageErrorText,
 } from '../oauth/crs-usage-probe.mjs'
 import { proxyHasVm } from '../vm/proxy-pool.mjs'
@@ -971,6 +973,85 @@ function runtimeWindow(accountQuota, accountId) {
   }
 }
 
+function claudeResetFail(result) {
+  const status = result.status || 400
+  return fail(
+    makeError({
+      type:
+        status === 404
+          ? ErrorType.NOT_FOUND
+          : status >= 500
+            ? ErrorType.UPSTREAM
+            : status === 409
+              ? ErrorType.API
+              : ErrorType.INVALID_REQUEST,
+      code: result.error || 'claude_reset_failed',
+      message: result.message || 'Claude 限额重置失败',
+      status,
+    }),
+  )
+}
+
+export async function buildClaudeResetQuery({ cfg, id, transport, now } = {}) {
+  const result = await queryClaudeResetCredits({
+    projectRoot: cfg.paths.project,
+    vmId: id,
+    ...(transport ? { transport } : {}),
+    ...(now ? { now } : {}),
+  })
+  if (!result.ok) return claudeResetFail(result)
+  return ok({
+    vm_id: id,
+    source: 'claude-reset-credits',
+    ...result,
+  })
+}
+
+export async function buildClaudeResetRedeem({
+  cfg,
+  accountQuota = null,
+  usageCache = null,
+  id,
+  idempotencyKey,
+  card,
+  transport,
+  now,
+} = {}) {
+  const clock = typeof now === 'function' ? now : () => Date.now()
+  const result = await redeemClaudeResetCredit({
+    projectRoot: cfg.paths.project,
+    vmId: id,
+    idempotencyKey,
+    card,
+    ...(transport ? { transport } : {}),
+    ...(now ? { now } : {}),
+    onResetConfirmed: accountQuota?.recordQuotaReset
+      ? ({ accountId, receiptAccountId, operationId, cleared, at, replayed }) => {
+          // A replayed receipt created before a slot was rebound must not affect the new account.
+          if (!accountId || !receiptAccountId || receiptAccountId !== accountId) return
+          const recorded = accountQuota.recordQuotaReset(accountId, {
+            cleared,
+            at,
+            operationId,
+            now: clock(),
+            replayed,
+          })
+          if (recorded?.applied) {
+            try {
+              ;(usageCache || getUsageCache()).clear(accountId)
+            } catch {}
+          }
+        }
+      : null,
+  })
+  if (!result.ok) return claudeResetFail(result)
+  return ok({
+    vm_id: id,
+    source: 'claude-reset-redeem',
+    ...result,
+  })
+}
+
 function gptQuotaFail(result) {
   const status = result.status || 400
   return fail(
@@ -1131,8 +1212,14 @@ export async function buildProbeOne({
         async () => {
           const startedAt = Date.now()
           const resetGenerations = accountQuota.resetGenerations?.(accountId) || null
-          const probed = await probeAccount({ exec, vm })
-          return attachUsageFetchMeta(probed, { startedAt, resetGenerations })
+          // Background / non-forced probes may take the CLI's own fresh usage cache.
+          const probed = await probeAccount({ exec, vm, cacheMaxAgeMs: force ? 0 : USAGE_CACHE_MAX_AGE_MS })
+          // A cache answer was observed when the CLI fetched it: order it against resets by that time.
+          const observed = Date.parse(probed?.observed_at || '')
+          return attachUsageFetchMeta(probed, {
+            startedAt: Number.isFinite(observed) ? Math.min(observed, startedAt) : startedAt,
+            resetGenerations,
+          })
         },
         { force: !!force },
       )
@@ -1893,6 +1980,8 @@ function enrichVm(v, accountQuota, active, extras = {}) {
     dataplane: v.dataplane || null,
     resolved_inference_engine: resolveInferenceEngine(v, extras.routingConfig || {}),
     cli_mode: isCodex ? null : v.cli_mode || null,
+    claude_reset_credits: isCodex ? null : v.claude_reset_credits || null,
+    can_claude_reset: isCodex ? false : v.can_claude_reset === true,
     resolved_cli_mode: resolveCliMode(v, extras.routingConfig || {}),
     resolved_persona_preset: resolveSlotPersonaPreset(v, extras.routingConfig || {}),
     resolved_dataplane: resolveKernelDataplane(v, extras.routingConfig || {}),

@@ -106,7 +106,7 @@ func Run(args []string, stdin io.Reader, stdout io.Writer) int {
 	// for its own /usage report or reads the identity it persisted. It must never
 	// turn an OAuth token into an Anthropic HTTP request.
 	if op == "usage" {
-		return runNativeUsage(cfg, stdout)
+		return runNativeUsage(cfg, stdin, stdout)
 	}
 	if op == "context" {
 		return runNativeContext(cfg, stdin, stdout)
@@ -116,6 +116,9 @@ func Run(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	if op == "profile" {
 		return runNativeProfile(cfg, stdout)
+	}
+	if isResetOperation(op) {
+		return runClaudeReset(cfg, op, stdin, stdout)
 	}
 
 	httpClient, err := oauthHTTPClient(cfg)
@@ -175,7 +178,7 @@ func parseArgs(args []string) (string, string, bool, bool) {
 
 func validateOperation(op string) error {
 	switch op {
-	case "refresh", "session-code", "exchange-code", "usage", "context", "profile", "models", "count-tokens", guardProbeOp:
+	case "refresh", "session-code", "exchange-code", "usage", "context", "profile", "models", "count-tokens", opResetStatus, opResetRedeem, guardProbeOp:
 		return nil
 	default:
 		return fmt.Errorf("unknown oauth operation %q", op)
@@ -269,23 +272,6 @@ func cliReportEnvelope(report any) responseEnvelope {
 		Body:    map[string]any{"cli": report},
 		Headers: map[string]string{},
 	}
-}
-
-// runNativeUsage executes the official Claude Code CLI's local /usage command.
-func runNativeUsage(cfg config.Config, stdout io.Writer) int {
-	report, failure := runNativeCLIReport(cfg, []string{
-		"-p", "/usage",
-		"--output-format", "json",
-		"--verbose",
-		"--tools", "",
-		"--strict-mcp-config",
-		"--setting-sources", "",
-		"--no-session-persistence",
-	}, "native_cli_usage_failed", "/usage")
-	if failure != nil {
-		return writeAndReturn(stdout, *failure, 0)
-	}
-	return writeAndReturn(stdout, cliReportEnvelope(report), 0)
 }
 
 const maxContextInputBytes = 256 << 10

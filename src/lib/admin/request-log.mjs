@@ -543,6 +543,10 @@ export function newRequestId(req) {
   return crypto.randomUUID()
 }
 
+/** 进行中请求最多保留这么多条 / 这么久(连接异常没有 finish 时兜底清理)。 */
+const LIVE_MAX_ENTRIES = 5000
+const LIVE_MAX_AGE_MS = 30 * 60_000
+
 export class RequestLogStore {
   constructor({
     dataDir,
@@ -570,6 +574,71 @@ export class RequestLogStore {
     this._mem = [] // recent normal summaries for panel hot path
     this._memMax = 200
     this._cleanupTimer = null
+    // 进行中的请求(日志页实时显示),request_id → { ctx, req, bag }
+    this._live = new Map()
+  }
+
+  /**
+   * 登记一个进行中的请求:日志页第一页顶部实时显示,完成(finish)或连接关闭时移除。
+   * 只在本进程内。快照时读 handler 的 logBag —— 它随请求推进更新(模型、槽位、推理驱动…)。
+   */
+  trackLive(ctx, { req = null, bag = null } = {}) {
+    if (!ctx?.request_id || ctx.mode === 'off') return
+    this._live.set(ctx.request_id, { ctx, req, bag })
+    while (this._live.size > LIVE_MAX_ENTRIES) this._live.delete(this._live.keys().next().value)
+  }
+
+  endLive(ctx) {
+    if (ctx?.request_id) this._live.delete(ctx.request_id)
+  }
+
+  /**
+   * 进行中请求的快照(snake_case,和 usage_logs 行同名字段),最新的在前。
+   * 只列已通过鉴权的请求;ownerUserId = 租户只看自己(和自己密钥)的请求。
+   */
+  liveRows({ ownerUserId = null, now = Date.now() } = {}) {
+    const owner = ownerUserId ? String(ownerUserId) : null
+    const out = []
+    for (const [id, entry] of this._live) {
+      const { ctx, req, bag = {} } = entry
+      const started = Number(ctx.t0) || now
+      if (now - started > LIVE_MAX_AGE_MS) {
+        this._live.delete(id)
+        continue
+      }
+      if (!req?.apiKeyKind) continue
+      const key = req.apiKeyRecord || null
+      const userId = key?.user_id ?? null
+      if (owner && userId !== owner) continue
+      out.push({
+        id: `live_${id}`,
+        request_id: id,
+        created_at: new Date(started).toISOString(),
+        started_at: started,
+        elapsed_ms: Math.max(0, now - started),
+        method: ctx.method,
+        path: ctx.path,
+        protocol: bag.protocol || ctx.protocol || null,
+        model: bag.upstream_model || bag.model || null,
+        requested_model: bag.requested_model || null,
+        stream: !!bag.stream,
+        user_id: userId,
+        api_key_id: key?.id ?? null,
+        session_id: sessionIdForLog(bag.session_id),
+        outbound_session_id: sessionIdForLog(bag.outbound_session_id || bag.session_id),
+        vm_id: bag.vm_id || null,
+        account_id: bag.account_id || null,
+        reasoning_effort: REASONING_EFFORTS.has(bag.reasoning_effort) ? bag.reasoning_effort : null,
+        cli_mode: bag.cli_mode === 'interactive' || bag.cli_mode === 'print' ? bag.cli_mode : null,
+        attempt_count: bag.attempt_count ?? null,
+        ip_address: ctx.ip || null,
+        user_agent: ctx.user_agent || null,
+        log_mode: ctx.mode,
+        // routing = 还在选号 / 排队;running = 已交给槽位,等回答
+        phase: bag.vm_id ? 'running' : 'routing',
+      })
+    }
+    return out.sort((a, b) => b.started_at - a.started_at)
   }
 
   setConfig({ mode, retainDays, debugRetainDays, maxMb, mutedErrorClasses } = {}) {
@@ -710,6 +779,7 @@ export class RequestLogStore {
    * Write debug full record when mode===debug.
    */
   finish(ctx, extra = {}) {
+    this.endLive(ctx)
     if (!ctx || ctx.mode === 'off') return null
     const duration_ms = Math.max(0, Date.now() - (ctx.t0 || Date.now()))
     const usage = normalizeUsage(disjointOpenaiUsage(extra.usage || {}) || {})
@@ -795,6 +865,7 @@ export class RequestLogStore {
       session_id: sessionIdForLog(extra.session_id),
       outbound_session_id: sessionIdForLog(extra.outbound_session_id),
       reasoning_effort: REASONING_EFFORTS.has(extra.reasoning_effort) ? extra.reasoning_effort : null,
+      cli_mode: extra.cli_mode === 'interactive' || extra.cli_mode === 'print' ? extra.cli_mode : null,
       inbound_device_id: sessionIdForLog(extra.inbound_device_id),
       // Gate verdict JSON from intercept-gate; the risk audit groups on it.
       intercept: extra.intercept ? String(extra.intercept).slice(0, 400) : null,

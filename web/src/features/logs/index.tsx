@@ -58,6 +58,9 @@ import { VirtualizedLogsTable, type OpenDetail } from './virtualized-logs-table'
 
 const route = getRouteApi('/_authenticated/logs')
 
+/** 租户看不到的列：落在哪个槽、用什么驱动是运营方的信息（后端也已脱敏）。 */
+const TENANT_OMIT: LogsTableColumn[] = ['provider', 'cliMode']
+
 export function LogsPage() {
   const qc = useQueryClient()
   const navigate = route.useNavigate()
@@ -86,7 +89,10 @@ export function LogsPage() {
   // 租户没有槽位的概念：虚拟机列对租户恒不显示，也不出现在列选择里。
   const tenant = role === 'user'
   const tableHidden: LogsTableColumn[] = tenant
-    ? [...hiddenColumns.filter((id) => id !== 'provider'), 'provider']
+    ? [
+        ...hiddenColumns.filter((id) => !TENANT_OMIT.includes(id)),
+        ...TENANT_OMIT,
+      ]
     : hiddenColumns
   useEffect(() => {
     if (user) setHiddenColumns(readHiddenColumns(user))
@@ -303,7 +309,7 @@ export function LogsPage() {
               </Button>
               <ColumnVisibilityDropdown
                 hidden={hiddenColumns}
-                omit={tenant ? ['provider'] : undefined}
+                omit={tenant ? TENANT_OMIT : undefined}
                 onChange={(next) => {
                   setHiddenColumns(next)
                   if (user) writeHiddenColumns(user, next)

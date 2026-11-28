@@ -18,9 +18,11 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { CliModeTag } from '@/features/wrap/cli-mode-tag'
 import type { LogsTableColumn } from './column-visibility'
 import { CostTooltipContent } from './cost-tooltip'
 import {
+  LiveElapsed,
   ModelDisplayWithRedirect,
   StatusBadge,
   ThinkingEffortDisplay,
@@ -32,7 +34,13 @@ import {
   type ColumnWidth,
   type LogColumnKey,
 } from './log-column-widths'
-import { cacheWriteSplit, copyText, hasFastMode } from './log-display'
+import {
+  cacheWriteSplit,
+  copyText,
+  hasFastMode,
+  isInFlightLog,
+  liveStartedAtMs,
+} from './log-display'
 import { ProviderCell } from './provider-chain-popover'
 import { usageLogsBatchQueryOptions } from './queries'
 import { RelativeTime } from './relative-time'
@@ -118,6 +126,18 @@ function CostBadges({ row }: { row: UsageLogRow }) {
   return null
 }
 
+/** 进行中的请求还没有用量：占位，不显示 0。 */
+function LivePlaceholder({ style }: { style: ReturnType<typeof colStyle> }) {
+  return (
+    <div
+      className='px-1.5 text-right font-mono text-xs text-muted-foreground'
+      style={style}
+    >
+      …
+    </div>
+  )
+}
+
 function LogRow({
   row,
   hidden,
@@ -139,6 +159,8 @@ function LogRow({
   })
   const rate = calculateOutputRate(row.outputTokens, row.generationMs)
   const showRate = rate != null
+  const inFlight = isInFlightLog(row)
+  const startedAtMs = inFlight ? liveStartedAtMs(row) : null
 
   return (
     <>
@@ -221,6 +243,16 @@ function LogRow({
           />
         </div>
       )}
+      {hidden('cliMode') ? null : (
+        <div className='px-1.5' style={w('cliMode')}>
+          <CliModeTag
+            mode={row.cliMode}
+            fallback={
+              <span className='font-mono text-xs text-muted-foreground'>-</span>
+            }
+          />
+        </div>
+      )}
       <div className='min-w-0 px-1.5 font-mono text-xs' style={w('model')}>
         <Tooltip>
           <TooltipTrigger asChild>
@@ -246,8 +278,13 @@ function LogRow({
           <ThinkingEffortDisplay effort={row.reasoningEffort} />
         </div>
       )}
-      {hidden('tokens') ? null : (
-        <div className='px-1.5 text-right font-mono text-xs' style={w('tokens')}>
+      {hidden('tokens') ? null : inFlight ? (
+        <LivePlaceholder style={w('tokens')} />
+      ) : (
+        <div
+          className='px-1.5 text-right font-mono text-xs'
+          style={w('tokens')}
+        >
           <Tooltip delayDuration={250}>
             <TooltipTrigger asChild>
               <div className='flex cursor-help flex-col items-end leading-tight tabular-nums'>
@@ -264,7 +301,9 @@ function LogRow({
           </Tooltip>
         </div>
       )}
-      {hidden('cache') ? null : (
+      {hidden('cache') ? null : inFlight ? (
+        <LivePlaceholder style={w('cache')} />
+      ) : (
         <div className='px-1.5 text-right font-mono text-xs' style={w('cache')}>
           <Tooltip delayDuration={250}>
             <TooltipTrigger asChild>
@@ -298,7 +337,9 @@ function LogRow({
       )}
       {hidden('cost') ? null : (
         <div className='px-1.5 text-right font-mono text-xs' style={w('cost')}>
-          {nonBilling || row.costUsd == null ? (
+          {inFlight ? (
+            <span className='text-muted-foreground'>…</span>
+          ) : nonBilling || row.costUsd == null ? (
             '-'
           ) : (
             <Tooltip delayDuration={250}>
@@ -315,8 +356,20 @@ function LogRow({
           )}
         </div>
       )}
-      {hidden('performance') ? null : (
-        <div className='px-1.5 text-right font-mono text-xs' style={w('performance')}>
+      {hidden('performance') ? null : inFlight ? (
+        <div
+          className='flex flex-col items-end px-1.5 text-right font-mono text-xs'
+          style={w('performance')}
+          title='请求进入网关到现在的耗时'
+        >
+          <LiveElapsed startedAtMs={startedAtMs} />
+          <span className='text-[10px] text-muted-foreground'>已耗时</span>
+        </div>
+      ) : (
+        <div
+          className='px-1.5 text-right font-mono text-xs'
+          style={w('performance')}
+        >
           <Tooltip delayDuration={250}>
             <TooltipTrigger asChild>
               <div className='flex cursor-help flex-col items-end'>
@@ -362,6 +415,8 @@ function LogRow({
             statusCode={row.statusCode}
             finalState={row.finalState}
             errorCode={row.errorCode}
+            inFlight={inFlight}
+            livePhase={row.live?.phase ?? null}
           />
         </Button>
       </div>
@@ -406,6 +461,10 @@ export function VirtualizedLogsTable({
     [data]
   )
   const pages = data?.pages
+  const inFlightCount = useMemo(
+    () => allLogs.filter((row) => isInFlightLog(row)).length,
+    [allLogs]
+  )
   const lastPageEmpty =
     !!pages?.length && pages[pages.length - 1].logs.length === 0
 
@@ -458,6 +517,7 @@ export function VirtualizedLogsTable({
       'sessionId',
       'ip',
       'provider',
+      'cliMode',
       'model',
       'reasoningEffort',
       'tokens',
@@ -520,7 +580,14 @@ export function VirtualizedLogsTable({
     <div className='space-y-4'>
       {hideStatusBar ? null : (
         <div className='flex items-center justify-between px-3 pt-2 text-xs text-muted-foreground/70'>
-          <span>已加载 {allLogs.length} 条记录</span>
+          <span>
+            已加载 {allLogs.length - inFlightCount} 条记录
+            {inFlightCount > 0 ? (
+              <span className='ml-2 text-sky-700 dark:text-sky-300'>
+                · {inFlightCount} 条进行中
+              </span>
+            ) : null}
+          </span>
           {isFetchingNextPage ? (
             <span className='flex items-center gap-1.5'>
               <Loader2 className='h-3 w-3 animate-spin' />
@@ -550,18 +617,21 @@ export function VirtualizedLogsTable({
                 <HeadCell w={widths.key}>密钥</HeadCell>
               )}
               {isHidden('sessionId') ? null : (
-                <HeadCell
-                  w={widths.sessionId}
-                  title='实际发往上游的会话 id'
-                >
+                <HeadCell w={widths.sessionId} title='实际发往上游的会话 id'>
                   出站 Session
                 </HeadCell>
               )}
-              {isHidden('ip') ? null : (
-                <HeadCell w={widths.ip}>IP</HeadCell>
-              )}
+              {isHidden('ip') ? null : <HeadCell w={widths.ip}>IP</HeadCell>}
               {isHidden('provider') ? null : (
                 <HeadCell w={widths.provider}>虚拟机</HeadCell>
+              )}
+              {isHidden('cliMode') ? null : (
+                <HeadCell
+                  w={widths.cliMode}
+                  title='本次请求槽内 Claude Code 的运行方式：Tui = 交互模式，Cli = -p 模式'
+                >
+                  推理驱动
+                </HeadCell>
               )}
               <HeadCell w={widths.model}>计费模型</HeadCell>
               {isHidden('reasoningEffort') ? null : (
@@ -633,15 +703,19 @@ export function VirtualizedLogsTable({
                     </div>
                   )
                 }
+                const inFlight = isInFlightLog(row)
                 return (
                   <div
                     key={row.id}
                     style={style}
                     role='button'
                     tabIndex={0}
+                    data-in-flight={inFlight ? 'true' : undefined}
                     className={cn(
                       'flex cursor-pointer items-center border-b border-border/40 text-sm transition-colors outline-none hover:bg-accent/50 focus-visible:bg-accent/50',
-                      isNonBillingEndpoint(row.endpoint) &&
+                      inFlight && 'bg-sky-50/50 dark:bg-sky-950/20',
+                      !inFlight &&
+                        isNonBillingEndpoint(row.endpoint) &&
                         'bg-muted/30 text-muted-foreground dark:bg-muted/15'
                     )}
                     onClick={(event) => {

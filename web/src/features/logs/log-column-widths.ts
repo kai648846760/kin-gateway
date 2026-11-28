@@ -13,6 +13,7 @@ export type LogColumnKey =
   | 'sessionId'
   | 'ip'
   | 'provider'
+  | 'cliMode'
   | 'model'
   | 'reasoningEffort'
   | 'tokens'
@@ -40,7 +41,8 @@ function sansWidth(text: string): number {
 
 function monoWidth(text: string): number {
   let w = 0
-  for (const ch of text) w += ch.charCodeAt(0) > 0x2e80 ? MONO_CH * 1.9 : MONO_CH
+  for (const ch of text)
+    w += ch.charCodeAt(0) > 0x2e80 ? MONO_CH * 1.9 : MONO_CH
   return w
 }
 
@@ -62,6 +64,7 @@ export function logColumnWidths(
   let model = 0
   let costBadge = false
   let cacheTtl = false
+  let live = false
   for (const row of sample) {
     user = Math.max(user, sansWidth(row.userName || '-'))
     key = Math.max(key, monoWidth(row.keyName || '-'))
@@ -90,13 +93,11 @@ export function logColumnWidths(
     const secondary = audit.secondaryActualModel
       ? monoWidth(`↳ ${audit.secondaryActualModel}`)
       : 0
-    model = Math.max(
-      model,
-      primary + (audit.hasRedirect ? 28 : 0),
-      secondary
-    )
-    if (row.serviceTier === 'ultrafast' || row.context1mApplied) costBadge = true
+    model = Math.max(model, primary + (audit.hasRedirect ? 28 : 0), secondary)
+    if (row.serviceTier === 'ultrafast' || row.context1mApplied)
+      costBadge = true
     if (row.cacheTtlApplied) cacheTtl = true
+    if (row.inFlight) live = true
   }
   return {
     time: { basis: 64, grow: 0 },
@@ -106,13 +107,15 @@ export function logColumnWidths(
     sessionId: { basis: clamp(session + PAD, 72, 124), grow: 0.6, min: 72 },
     ip: { basis: clamp(ip + PAD, 64, 136), grow: 0.2, min: 64 },
     provider: { basis: clamp(provider + PAD, 64, 180), grow: 0.3, min: 60 },
+    cliMode: { basis: 62, grow: 0 },
     model: { basis: clamp(model + PAD, 120, 320), grow: 1, min: 140 },
     reasoningEffort: { basis: 66, grow: 0 },
     tokens: { basis: 66, grow: 0 },
     cache: { basis: cacheTtl ? 86 : 66, grow: 0 },
     cost: { basis: costBadge ? 120 : 84, grow: 0 },
     performance: { basis: 82, grow: 0 },
-    status: { basis: 64, grow: 0 },
+    // 进行中的徽标是转圈 + 「调度中 / 进行中」，比状态码宽。
+    status: { basis: live ? 88 : 64, grow: 0 },
   }
 }
 

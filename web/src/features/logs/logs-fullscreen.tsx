@@ -156,7 +156,11 @@ export function LogsFullscreen({
           hideStatusBar
           hideScrollToTop
           hiddenColumns={
-            hideProvider || !showProvider ? ['provider'] : undefined
+            !showProvider
+              ? ['provider', 'cliMode']
+              : hideProvider
+                ? ['provider']
+                : undefined
           }
           bodyClassName='h-[calc(100dvh_-_56px_-_32px_-_40px)]'
           onOpenDetail={onOpenDetail}

@@ -16,6 +16,7 @@ export async function probeAccount(opts = {}) {
       exec,
       timeoutMs: opts.timeoutMs,
       identity: opts.identity || null,
+      cacheMaxAgeMs: opts.cacheMaxAgeMs || 0,
     })
     if (result.usage_scope_missing) return result
     return result

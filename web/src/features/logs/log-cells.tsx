@@ -1,5 +1,6 @@
+import { useEffect, useState } from 'react'
 import type { UsageLogRow } from '@/types/panel-usage-logs'
-import { ArrowRight } from 'lucide-react'
+import { ArrowRight, Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -9,7 +10,10 @@ import {
 } from '@/components/ui/tooltip'
 import { ModelVendorIcon } from '@/components/model-vendor-icon'
 import {
+  LIVE_BADGE_CLASS,
   copyText,
+  formatElapsed,
+  livePhaseLabel,
   resolveModelAuditDisplay,
   statusBadgeClass,
   statusBadgeTooltip,
@@ -20,13 +24,40 @@ export function StatusBadge({
   statusCode,
   finalState = null,
   errorCode = null,
+  inFlight = false,
+  livePhase = null,
   className,
 }: {
   statusCode: number | null
   finalState?: string | null
   errorCode?: string | null
+  /** 进行中的请求：转圈 + 阶段，不显示状态码。 */
+  inFlight?: boolean
+  livePhase?: string | null
   className?: string
 }) {
+  if (inFlight) {
+    const label = livePhaseLabel(livePhase)
+    return (
+      <Badge
+        variant='outline'
+        data-in-flight='true'
+        title={
+          livePhase === 'routing'
+            ? '请求进行中 · 正在选号 / 排队'
+            : '请求进行中 · 已交给槽位，等待回答'
+        }
+        className={cn(
+          'inline-flex items-center gap-1 whitespace-nowrap',
+          LIVE_BADGE_CLASS,
+          className
+        )}
+      >
+        <Loader2 className='h-3 w-3 shrink-0 animate-spin' />
+        <span>{label}</span>
+      </Badge>
+    )
+  }
   const badge = (
     <Badge
       variant='outline'
@@ -135,5 +166,49 @@ export function ModelDisplayWithRedirect({
         </Tooltip>
       ) : null}
     </div>
+  )
+}
+
+// 所有进行中行共用一个 1s 计时器，不按行各开一个。
+const tickListeners = new Set<() => void>()
+let tickTimer: ReturnType<typeof setInterval> | null = null
+
+function subscribeTick(fn: () => void) {
+  tickListeners.add(fn)
+  if (!tickTimer) {
+    tickTimer = setInterval(() => {
+      for (const listener of tickListeners) listener()
+    }, 1000)
+  }
+  return () => {
+    tickListeners.delete(fn)
+    if (!tickListeners.size && tickTimer) {
+      clearInterval(tickTimer)
+      tickTimer = null
+    }
+  }
+}
+
+/** 进行中请求的已耗时，每秒走一次。 */
+export function LiveElapsed({
+  startedAtMs,
+  className,
+}: {
+  startedAtMs: number | null
+  className?: string
+}) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (startedAtMs == null) return
+    return subscribeTick(() => setNow(Date.now()))
+  }, [startedAtMs])
+  if (startedAtMs == null) return <span className={className}>-</span>
+  return (
+    <span
+      data-live-elapsed='true'
+      className={cn('text-sky-700 tabular-nums dark:text-sky-300', className)}
+    >
+      {formatElapsed(now - startedAtMs)}
+    </span>
   )
 }

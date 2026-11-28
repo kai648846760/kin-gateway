@@ -56,6 +56,8 @@ export function logStatsQueryOptions(
   })
 }
 
+const LIVE_POLL_MS = 2000
+
 /**
  * 键集游标无限列表。`shouldPoll` 由表格按滚动位置给出：用户往下翻时
  * 停止轮询，否则 React Query 会把已加载的每一页都顺序重拉一遍。
@@ -85,8 +87,12 @@ export function usageLogsBatchQueryOptions({
       last.hasMore && last.nextCursor ? last.nextCursor : undefined,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
-    refetchInterval: (query) =>
-      shouldPoll() && query.state.fetchStatus === 'idle' ? pollMs : false,
+    refetchInterval: (query) => {
+      if (!shouldPoll() || query.state.fetchStatus !== 'idle') return false
+      // 有进行中的请求时刷得勤一点，完成后尽快变成正常的日志行。
+      const live = query.state.data?.pages[0]?.inFlight ?? 0
+      return live > 0 ? Math.min(pollMs, LIVE_POLL_MS) : pollMs
+    },
   })
 }
 

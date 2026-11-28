@@ -122,6 +122,23 @@ function fail(code, message) {
 }
 
 /** Relabel a live OAuth grant as setup-token. Keep refresh and real expiry. */
+/** 能否查询 / 兑换 Claude 重置卡（需要带 user:profile 的 OAuth 凭证）。 */
+export function canClaudeResetCredits(vm = {}, { hasToken } = {}) {
+  if (isCodexVm(vm)) return false
+  const mode = credentialModeOfVm(vm)
+  if (isApiKeyMode(mode) || isOfficialSetupTokenMode(mode)) return false
+  const token =
+    hasToken != null
+      ? !!hasToken
+      : !!(vm.has_token || vm.claude?.has_access || vm.claude?.access_token || vm.claude?.refresh_token)
+  if (!token) return false
+  const scope = [vm.claude?.scope, Array.isArray(vm.claude?.scopes) ? vm.claude.scopes.join(' ') : '', vm.oauth_scope]
+    .filter(Boolean)
+    .join(' ')
+  if (/(^|\s)user:profile(\s|$)/.test(scope)) return true
+  return !isSetupTokenMode(mode)
+}
+
 export function liveOauthToSetupToken(oauth = {}) {
   const access = String(oauth.access_token || oauth.accessToken || '').trim()
   if (!access) throw fail('credential_required', '当前槽没有可转换的 OAuth access token')

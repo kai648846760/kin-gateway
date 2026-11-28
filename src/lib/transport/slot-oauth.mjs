@@ -16,6 +16,9 @@ const OPS = new Set([
   'models',
   'count-tokens',
   'guard-probe',
+  // 重置卡（claude-reset-credits.mjs）：查询 / 兑换，经槽出口直连官方接口。
+  'reset-status',
+  'reset-redeem',
 ])
 
 function failure(code, message = undefined) {
@@ -171,7 +174,7 @@ async function runSlotOauthProcess(
   const stdin =
     op === 'count-tokens'
       ? JSON.stringify({ body: body || {}, headers: headers || {} })
-      : op === 'context'
+      : op === 'context' || op === 'reset-redeem' || op === 'usage'
         ? JSON.stringify(body || {})
         : ''
   // Only the unique guest RT writer can prove an attempt happened: cache hits,

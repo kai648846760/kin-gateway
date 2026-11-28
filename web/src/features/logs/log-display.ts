@@ -75,6 +75,44 @@ export function statusBadgeTooltip(
   return errorCode ? `${state}（${errorCode}）` : state
 }
 
+// ---------- 进行中的请求 ----------
+
+/** 进行中（在飞）请求行：后端在第一页顶部插入，`inFlight = true`。 */
+export function isInFlightLog(row: Pick<UsageLogRow, 'inFlight'>): boolean {
+  return row.inFlight === true
+}
+
+/** 进行中请求的开始时刻（ms）；拿不到时为 null。 */
+export function liveStartedAtMs(
+  row: Pick<UsageLogRow, 'live' | 'createdAt'>
+): number | null {
+  const raw = row.live?.startedAt ?? row.createdAt
+  if (!raw) return null
+  const ms = Date.parse(raw)
+  return Number.isFinite(ms) ? ms : null
+}
+
+const LIVE_PHASE_LABELS: Record<string, string> = {
+  routing: '调度中',
+  running: '进行中',
+}
+
+export function livePhaseLabel(phase: string | null | undefined): string {
+  if (!phase) return '进行中'
+  return LIVE_PHASE_LABELS[phase.trim().toLowerCase()] ?? phase
+}
+
+/** 已耗时：整秒走字（12s / 1m05s），小数位每秒跳没意义。 */
+export function formatElapsed(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000))
+  if (sec < 60) return `${sec}s`
+  const min = Math.floor(sec / 60)
+  return `${min}m${String(sec % 60).padStart(2, '0')}s`
+}
+
+export const LIVE_BADGE_CLASS =
+  'border-sky-300 bg-sky-50 text-sky-700 dark:border-sky-700 dark:bg-sky-950/40 dark:text-sky-300'
+
 export function isSuccessStatus(statusCode: number | null): boolean {
   return statusCode != null && statusCode >= 200 && statusCode < 300
 }

@@ -70,6 +70,7 @@ import {
 import { VmRowDetail } from '@/features/vm/vm-row-detail'
 import { schedulingPriorityTextClass } from '@/features/vm/vm-type-visual'
 import { windowTiming } from '@/features/vm/window-timing'
+import { CliModeTag } from '@/features/wrap/cli-mode-tag'
 
 /** 行内点到这些元素时不切换展开。 */
 const ROW_INTERACTIVE =
@@ -245,7 +246,9 @@ function HealthCell({ vm }: { vm: Vm }) {
           </span>
         </>
       ) : (
-        <span className={TERT}>24h 无请求</span>
+        <span className={cn('truncate', TERT)} title='近 24 小时没有请求'>
+          无请求
+        </span>
       )}
     </>
   )
@@ -282,10 +285,12 @@ function QuotaCell({
   const full = w.pct >= 100
   const hot = w.pct >= 90
   const left = vm.has_token ? resetCountdown(w.reset, now) : null
-  const eta = full ? (left ? `${left}恢复` : '已满') : left || '未开窗'
+  // 满了只写倒计时（红字已表示「到时恢复」），否则 100% + 「2d5h44m恢复」挤出 100px 的列。
+  const eta = full ? left || '已满' : left || '未开窗'
+  const etaTitle = full && left ? `${left}后恢复` : undefined
   return (
     <div
-      className='grid w-full grid-cols-[auto_1fr] items-baseline gap-y-1 font-mono tabular-nums'
+      className='grid w-full grid-cols-[auto_minmax(0,1fr)] items-baseline gap-y-1 font-mono tabular-nums'
       title={`${w.label} 用量 ${w.pct.toFixed(0)}%${
         t.elapsedPct != null
           ? ` · 时间已过 ${t.elapsedPct.toFixed(0)}% · ${fmtResetClock(w.reset)} 重置`
@@ -301,8 +306,9 @@ function QuotaCell({
         {w.pct.toFixed(0)}%
       </span>
       <span
+        title={etaTitle}
         className={cn(
-          'text-right text-[11px] whitespace-nowrap',
+          'truncate text-right text-[11px] whitespace-nowrap',
           full
             ? 'font-semibold text-[color:var(--status-bad)]'
             : cn('text-muted-foreground', !hot && SEC)
@@ -574,6 +580,7 @@ function ProdCell({ vm }: { vm: Vm }) {
             {plan}
           </span>
         ) : null}
+        <CliModeTag mode={vm.resolved_cli_mode} inherited={!vm.cli_mode} />
         <span
           className={cn(
             'ms-auto min-w-0 truncate text-[11px] text-muted-foreground',

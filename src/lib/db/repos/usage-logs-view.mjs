@@ -242,6 +242,8 @@ export function toUsageLogRow(row, names, chain = []) {
     speed: row.speed ?? null,
     context1mApplied: row.long_context == null ? null : row.long_context === 1,
     reasoningEffort: row.reasoning_effort ?? null,
+    /** 推理驱动:'interactive' = Tui(交互模式),'print' = Cli(-p);非 Claude 槽为 null。 */
+    cliMode: row.cli_mode === 'interactive' || row.cli_mode === 'print' ? row.cli_mode : null,
     inboundDeviceId: row.inbound_device_id ?? null,
     upstreamStatus: nullableNum(row.upstream_status),
     upstream400Message: row.upstream_400_message ?? null,
@@ -261,6 +263,64 @@ export function toUsageLogRow(row, names, chain = []) {
     specialSettings: specialSettings(row),
     providerChain: chain,
   }
+}
+
+/**
+ * 进行中请求(RequestLogStore.liveRows)按日志筛选条件过滤,转成和已完成行同形的
+ * UsageLogRow(statusCode = null,inFlight = true,live = { phase, startedAt, elapsedMs })。
+ * 只有结果才能判断的筛选(状态码、失败、错误类、模型不一致…)下不显示进行中的请求。
+ */
+export function liveUsageLogRows(db, entries, filters = {}, { now = Date.now() } = {}) {
+  if (!Array.isArray(entries) || !entries.length) return []
+  if (filters.cursor_created_at || filters.cursor_id) return []
+  if (
+    filters.status_code ||
+    filters.upstream_400 ||
+    filters.exclude_status_200 ||
+    filters.failed_only ||
+    filters.model_mismatch ||
+    filters.min_attempt_count ||
+    filters.error_class ||
+    filters.debug_only ||
+    filters.request_id
+  ) {
+    return []
+  }
+  const start = isoOrNull(filters.start_time)
+  const end = isoOrNull(filters.end_time)
+  if (end && Date.parse(end) < now) return []
+  const q = filters.q ? String(filters.q).slice(0, 100).toLowerCase() : ''
+  const rows = entries.filter((e) => {
+    if (filters.user_id && e.user_id !== filters.user_id) return false
+    if (filters.key_id && e.api_key_id !== filters.key_id) return false
+    if (filters.vm_id && e.vm_id !== filters.vm_id) return false
+    if (filters.account_id && e.account_id !== filters.account_id) return false
+    if (filters.session_id && e.session_id !== filters.session_id && e.outbound_session_id !== filters.session_id) return false
+    if (filters.endpoint && e.path !== filters.endpoint) return false
+    if (filters.protocol && e.protocol !== filters.protocol) return false
+    if (filters.model && e.model !== filters.model && e.requested_model !== filters.model) return false
+    if (start && e.created_at < start) return false
+    if (q) {
+      const hay = [e.model, e.requested_model, e.path, e.session_id, e.outbound_session_id, e.request_id]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
+  if (!rows.length) return []
+  const names = lookupNames(db, {
+    userIds: rows.map((r) => r.user_id),
+    keyIds: rows.map((r) => r.api_key_id),
+    vmIds: rows.map((r) => r.vm_id),
+    accountIds: rows.map((r) => r.account_id),
+  })
+  return rows.map((r) => ({
+    ...toUsageLogRow({ ...r, status: null, duration_ms: r.elapsed_ms }, names, []),
+    inFlight: true,
+    live: { phase: r.phase, startedAt: r.created_at, elapsedMs: r.elapsed_ms },
+  }))
 }
 
 const ATTEMPT_CLOCK_SLACK_MS = 1000

@@ -189,6 +189,8 @@ export type UsageLogRow = {
   /** 长上下文（1M）计价档是否生效；null = 未计价。 */
   context1mApplied: boolean | null
   reasoningEffort: ReasoningEffort | null
+  /** 推理驱动：`interactive` = Tui（交互模式），`print` = Cli（-p）；非 Claude 槽 / 旧行为 null。 */
+  cliMode?: 'interactive' | 'print' | null
   /** 读时派生，不落库。 */
   errorClass: string | null
   errorLabel: string | null
@@ -213,6 +215,17 @@ export type UsageLogRow = {
   specialSettings: SpecialSetting[]
   /** 列表接口按页一次性批量带出（单条 IN 查询），无尝试记录时为 `[]`。 */
   providerChain: ProviderChainItem[]
+  /** 进行中的请求（只出现在第一页顶部，id = `live_<requestId>`，完成后换成正常行）。 */
+  inFlight?: boolean
+  live?: UsageLogLiveMeta | null
+}
+
+/** 进行中请求的实时信息。phase：`routing` = 选号 / 排队，`running` = 已交给槽位。 */
+export type UsageLogLiveMeta = {
+  phase: 'routing' | 'running' | string | null
+  /** ISO-8601，请求进入网关的时刻。 */
+  startedAt: string | null
+  elapsedMs: number | null
 }
 
 /** 游标：按 `(created_at DESC, id DESC)` 键集分页。 */
@@ -226,6 +239,8 @@ export type UsageLogsBatchResult = {
   logs: UsageLogRow[]
   nextCursor: UsageLogCursor | null
   hasMore: boolean
+  /** 第一页顶部的进行中请求条数（只有第一页带）。 */
+  inFlight?: number
 }
 
 /**

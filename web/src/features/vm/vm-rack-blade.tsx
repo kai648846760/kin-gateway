@@ -1,4 +1,9 @@
-import { memo, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import {
+  memo,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
 import type { UsageAccountRow } from '@/types/panel-usage'
 import type { Vm } from '@/types/panel-vm'
 import { Download, LifeBuoy, Link2, RefreshCw } from 'lucide-react'
@@ -29,7 +34,11 @@ import { VmAccountIdentity } from '@/features/vm/vm-account-identity'
 import { VmActionMenu } from '@/features/vm/vm-action-menu'
 import { useVmActions } from '@/features/vm/vm-actions-context'
 import { useVmPerms } from '@/features/vm/vm-perms'
-import { bladeState, zoneOf, type BladeState } from '@/features/vm/vm-rack-model'
+import {
+  bladeState,
+  zoneOf,
+  type BladeState,
+} from '@/features/vm/vm-rack-model'
 
 export type RackSize = 's' | 'm' | 'l'
 
@@ -48,7 +57,8 @@ const TIER_VARS: Record<string, CSSProperties> = {
   } as CSSProperties,
 }
 
-const CREDENTIAL_DEATH = /^(oauth_|no_credential$|credential_|organization_disabled$)/
+const CREDENTIAL_DEATH =
+  /^(oauth_|no_credential$|credential_|organization_disabled$)/
 
 export function tierStyle(vm: Vm): CSSProperties | undefined {
   return TIER_VARS[tierVisual(vm).key]
@@ -128,7 +138,6 @@ export function VmSeats({
       className='inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap'
       title={seatTitle(vm)}
     >
-      {compact ? null : <span>席位</span>}
       <span
         aria-hidden='true'
         className={cn(
@@ -378,7 +387,9 @@ export const VmBlade = memo(function VmBlade({
       className={cn(
         'relative grid min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_1fr_auto] rounded-[10px] shadow-[inset_0_0_0_1px_var(--hairline)] transition-[background-color,box-shadow] duration-150 ease-out hover:bg-muted hover:shadow-[inset_0_0_0_1px_var(--border)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
         "before:absolute before:top-3 before:left-0 before:h-[18px] before:w-[3px] before:rounded-r-[2px] before:bg-[color:var(--tc,transparent)] before:content-['']",
-        large ? 'gap-2.5 px-3 ps-3.5 pt-3 pb-2' : 'gap-2 px-2.5 ps-3 pt-2.5 pb-1.5',
+        large
+          ? 'gap-2.5 px-3 ps-3.5 pt-3 pb-2'
+          : 'gap-2 px-2.5 ps-3 pt-2.5 pb-1.5',
         BLADE_STATE_CLASS[state],
         zoneOf(vm) === 'off' && 'opacity-80'
       )}

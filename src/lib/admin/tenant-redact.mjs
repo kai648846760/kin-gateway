@@ -8,7 +8,7 @@
  */
 
 // camelCase rows (usage-logs list, active sessions)
-const ROW_FIELDS = ['providerName', 'accountId', 'vmId', 'vmName', 'via', 'jevState']
+const ROW_FIELDS = ['providerName', 'accountId', 'vmId', 'vmName', 'via', 'jevState', 'cliMode']
 // Arrays the panel iterates: emptied, not removed, so the row keeps its shape.
 const ROW_EMPTY_ARRAYS = ['providerChain', 'specialSettings']
 
@@ -26,6 +26,7 @@ const RECORD_FIELDS = [
   'jev_state',
   'intercept',
   'workspace',
+  'cli_mode',
   // slot-side debug capture
   'worker_envelope_headers',
   'outbound_headers',

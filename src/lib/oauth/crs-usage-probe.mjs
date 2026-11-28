@@ -204,11 +204,56 @@ export function shouldHopOfficialUsage() {
 }
 
 /**
+ * Background probes may answer from the CLI's own usage cache when it is this
+ * fresh (and fetched for the logged-in account); explicit queries pass 0.
+ */
+export const USAGE_CACHE_MAX_AGE_MS = 90_000
+
+function sameId(a, b) {
+  return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase()
+}
+
+/**
+ * The account the usage numbers belong to (`cachedUsageUtilization.accountUuid`
+ * written by the run itself, else the CLI's oauthAccount) against the slot's
+ * record. A different account means the numbers must not land on the recorded
+ * account; the observed identity is still returned so the record can follow.
+ */
+export function usageIdentityMismatch(expected = {}, identity = {}) {
+  const want = String(expected?.account_uuid || '').trim()
+  const seen = String(identity?.usage_account_uuid || identity?.account_uuid || '').trim()
+  if (want && seen && !sameId(want, seen)) return 'account_uuid'
+  return null
+}
+
+/** The /usage local command must not run a model turn; report it if it did. */
+export function usageRunConsumption(cli, officialUsageEvents) {
+  let result = null
+  if (cli && typeof cli === 'object' && !Array.isArray(cli) && cli.type === 'result') result = cli
+  else {
+    const raw = typeof cli === 'string' ? cli : cli == null ? '' : JSON.stringify(cli)
+    result = officialUsageEvents(raw)?.result || null
+  }
+  if (!result) return null
+  const turns = Number(result.num_turns) || 0
+  const cost = Number(result.total_cost_usd) || 0
+  return turns > 0 || cost > 0 ? { num_turns: turns, total_cost_usd: cost } : null
+}
+
+/**
  * Ask the official Claude Code executable for its own `/usage` report.
  * `runSlotOauth` is a historical worker-control name; the implementation is
  * local CLI execution and does not perform an OAuth HTTP hop for this op.
+ * Cheapest first: the CLI's fresh usage cache (when `cacheMaxAgeMs` > 0), then
+ * `claude auth status` + `/usage` (the original path).
  */
-export async function probeVmUsage({ exec, timeoutMs = 45000 } = {}) {
+export async function probeVmUsage({
+  exec,
+  timeoutMs = 45000,
+  cacheMaxAgeMs = 0,
+  checkIdentity = true,
+  transport = runSlotOauth,
+} = {}) {
   const probedAt = new Date().toISOString()
   if (!exec) {
     return {
@@ -224,7 +269,13 @@ export async function probeVmUsage({ exec, timeoutMs = 45000 } = {}) {
   }
   let response
   try {
-    response = await runSlotOauth(exec, 'usage', { timeoutMs })
+    response = await transport(exec, 'usage', {
+      timeoutMs,
+      body: {
+        cache_max_age_ms: Math.max(0, Math.trunc(Number(cacheMaxAgeMs) || 0)),
+        check_identity: checkIdentity !== false,
+      },
+    })
   } catch (error) {
     const message = String(error?.message || error)
     return {
@@ -251,19 +302,40 @@ export async function probeVmUsage({ exec, timeoutMs = 45000 } = {}) {
       probed_at: probedAt,
     }
   }
-  const cli = response.body?.cli
+  const body = response.body || {}
+  const cli = body.cli
   // Keep the parser lazy: official-cc-stats imports the pure helpers from this
   // module, and a static import here would create an unnecessary initialization
   // cycle on every panel boot.
-  const { parseOfficialCcStats } = await import('./official-cc-stats.mjs')
-  const parsed = parseOfficialCcStats(typeof cli === 'string' ? cli : JSON.stringify(cli ?? {}))
+  const { parseOfficialCcStats, usageFromLimits, officialUsageEvents } = await import('./official-cc-stats.mjs')
+  const fromCache = body.source === 'local_cache'
+  const observedAtMs = fromCache ? Number(body.fetched_at_ms) : NaN
+  const observedAt = Number.isFinite(observedAtMs) && observedAtMs > 0 ? new Date(observedAtMs).toISOString() : null
+  // The cache holds the usage API object; its `limits` rows carry the Fable
+  // sub-limit, which the plain five_hour / seven_day keys do not.
+  const parsed = fromCache
+    ? parseOfficialCcStats(
+        (Array.isArray(cli?.limits) && usageFromLimits({ limits: cli.limits, extra_usage: cli.extra_usage ?? null })) ||
+          cli ||
+          {},
+      )
+    : parseOfficialCcStats(typeof cli === 'string' ? cli : JSON.stringify(cli ?? {}))
+  const identity = body.identity && typeof body.identity === 'object' ? body.identity : {}
+  const auth = body.auth && typeof body.auth === 'object' ? body.auth : null
+  const consumed = fromCache ? null : usageRunConsumption(cli, officialUsageEvents)
+  if (consumed) {
+    console.warn(
+      `[usage-probe] ${exec?.vmId || exec?.vm?.id || 'slot'}: /usage ran a model turn (turns=${consumed.num_turns} cost=${consumed.total_cost_usd})`,
+    )
+  }
+  const mismatch = usageIdentityMismatch(exec?.vm?.claude || exec?.oauth || {}, identity)
   // Account metadata lives in the official CLI profile rather than the usage
   // report. Reading it through the same isolated worker keeps the panel's
   // email/package display complete without turning an OAuth token into an HTTP
   // profile request.
   let profile = null
   try {
-    const profileReply = await runSlotOauth(exec, 'profile', { timeoutMs: Math.min(timeoutMs, 10_000) })
+    const profileReply = await transport(exec, 'profile', { timeoutMs: Math.min(timeoutMs, 10_000) })
     profile = profileReply?.ok === true ? profileReply.body?.oauthAccount || null : null
   } catch {}
   const profileEmail = profile?.emailAddress || profile?.email || profile?.email_address || null
@@ -273,11 +345,36 @@ export async function probeVmUsage({ exec, timeoutMs = 45000 } = {}) {
   const planDetail = Object.fromEntries(
     Object.entries(accountPlanDetailFromOauth(profile || {})).filter(([, value]) => value),
   )
+  const seenEmail = auth?.email || identity.email || null
+  const seenOrg = auth?.org_uuid || identity.org_uuid || null
+  const seenAccount = identity.usage_account_uuid || identity.account_uuid || null
+  if (mismatch) {
+    console.warn(`[usage-probe] ${exec?.vmId || exec?.vm?.id || 'slot'}: CLI account differs from the slot record (${mismatch})`)
+    return {
+      ok: false,
+      source: 'official-cc-usage',
+      via: fromCache ? 'claude-usage-cache' : 'native-claude-cli',
+      error: 'identity_mismatch',
+      usage_error: '槽内 Claude Code 登录的账号与槽位记录不一致，已按实际账号更新记录，请重新查询',
+      usage_status: 409,
+      identity_mismatch: mismatch,
+      limits_present: false,
+      // The record follows the account the CLI is really using.
+      ...(seenEmail ? { email: seenEmail } : {}),
+      ...(seenAccount ? { account_uuid: seenAccount } : {}),
+      ...(seenOrg ? { org_uuid: seenOrg } : {}),
+      probed_at: probedAt,
+    }
+  }
   return {
     ...parsed,
     ok: parsed.ok === true,
     source: 'official-cc-usage',
-    via: 'native-claude-cli',
+    via: fromCache ? 'claude-usage-cache' : 'native-claude-cli',
+    usage_source: fromCache ? 'local_cache' : 'cli_usage',
+    ...(observedAt ? { observed_at: observedAt, started_at: observedAt } : {}),
+    ...(consumed ? { usage_consumed: consumed } : {}),
+    ...(auth ? { cli_auth: { email: auth.email || null, org_uuid: auth.org_uuid || null } } : {}),
     usage_status: Number(response.status || 200),
     usage_error: parsed.error || null,
     ...(profileEmail ? { email: profileEmail } : {}),
@@ -285,6 +382,7 @@ export async function probeVmUsage({ exec, timeoutMs = 45000 } = {}) {
     ...(profileOrgUuid ? { org_uuid: profileOrgUuid } : {}),
     ...(profileTier ? { account_tier: profileTier, account_tier_source: 'profile' } : {}),
     ...planDetail,
-    probed_at: probedAt,
+    // A cache answer was observed when the CLI fetched it, not now.
+    probed_at: observedAt || probedAt,
   }
 }

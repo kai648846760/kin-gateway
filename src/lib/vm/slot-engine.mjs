@@ -81,8 +81,9 @@ export function normalizeCliMode(value, { inherit = false } = {}) {
     .trim()
     .toLowerCase()
     .replaceAll('_', '-')
-  if (['interactive', 'tui', 'cli', 'terminal'].includes(raw)) return 'interactive'
-  if (['print', 'p', '-p', 'sdk', 'sdk-cli', 'stream-json'].includes(raw)) return 'print'
+  // 面板标签：Tui = 交互模式，Cli = -p 模式；别名跟标签一致。
+  if (['interactive', 'tui', 'terminal'].includes(raw)) return 'interactive'
+  if (['print', 'cli', 'p', '-p', 'sdk', 'sdk-cli', 'stream-json'].includes(raw)) return 'print'
   return inherit ? '' : 'print'
 }
 

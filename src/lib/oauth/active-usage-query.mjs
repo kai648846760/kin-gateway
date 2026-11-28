@@ -51,6 +51,13 @@ export function createActiveUsageQuery({ probe = probeVmUsage, now = () => Date.
         })
         return failure(429, 'usage_rate_limited', '官方额度查询限流，请稍后重试')
       }
+      if (result?.error === 'identity_mismatch') {
+        // The CLI uses another account than the record: follow the CLI, ingest nothing this time.
+        try {
+          persistOauthIdentityToVm(path.join(projectRoot, 'vms', `${vm.id}.json`), result)
+        } catch {}
+        return failure(409, 'identity_mismatch', usageErrorText(result) || '槽内账号与记录不一致，请重新查询')
+      }
       if (!result.ok || !('usage_status' in result) || result.usage_status !== 200 || result.limits_present !== true) {
         const message =
           'usage_scope_missing' in result && result.usage_scope_missing

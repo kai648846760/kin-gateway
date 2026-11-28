@@ -1,0 +1,89 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it } from 'vitest'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { LOGS_TABLE_COLUMNS } from '@/features/logs/column-visibility'
+import { StatusBadge } from '@/features/logs/log-cells'
+import { logColumnWidths } from '@/features/logs/log-column-widths'
+import {
+  formatElapsed,
+  isInFlightLog,
+  liveStartedAtMs,
+  livePhaseLabel,
+} from '@/features/logs/log-display'
+import { cliModeTag } from '@/features/wrap/cli-mode'
+import { CliModeTag } from '@/features/wrap/cli-mode-tag'
+
+describe('进行中的请求', () => {
+  it('只认后端标记的 inFlight', () => {
+    expect(isInFlightLog({ inFlight: true })).toBe(true)
+    expect(isInFlightLog({ inFlight: false })).toBe(false)
+    expect(isInFlightLog({})).toBe(false)
+  })
+
+  it('开始时刻优先取 live.startedAt', () => {
+    expect(
+      liveStartedAtMs({
+        createdAt: '2026-11-29T00:00:00.000Z',
+        live: {
+          phase: 'running',
+          startedAt: '2026-11-29T00:00:05.000Z',
+          elapsedMs: 0,
+        },
+      })
+    ).toBe(Date.parse('2026-11-29T00:00:05.000Z'))
+    expect(liveStartedAtMs({ createdAt: '2026-11-29T00:00:00.000Z' })).toBe(
+      Date.parse('2026-11-29T00:00:00.000Z')
+    )
+    expect(liveStartedAtMs({ createdAt: '' })).toBeNull()
+  })
+
+  it('阶段和已耗时文案', () => {
+    expect(livePhaseLabel('routing')).toBe('调度中')
+    expect(livePhaseLabel('running')).toBe('进行中')
+    expect(livePhaseLabel(null)).toBe('进行中')
+    expect(formatElapsed(999)).toBe('0s')
+    expect(formatElapsed(12_400)).toBe('12s')
+    expect(formatElapsed(65_000)).toBe('1m05s')
+  })
+
+  it('状态列显示进行中，而不是「未知」', () => {
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <StatusBadge statusCode={null} inFlight livePhase='routing' />
+      </TooltipProvider>
+    )
+    expect(html).toContain('data-in-flight="true"')
+    expect(html).toContain('调度中')
+    expect(html).not.toContain('未知')
+  })
+})
+
+describe('推理驱动列', () => {
+  it('列可隐藏、有宽度', () => {
+    expect(LOGS_TABLE_COLUMNS.find((c) => c.id === 'cliMode')?.label).toBe(
+      '推理驱动'
+    )
+    expect(logColumnWidths([]).cliMode.basis).toBeGreaterThan(0)
+    // 进行中的徽标（转圈 + 三个字）放得下。
+    const live = { inFlight: true } as Parameters<
+      typeof logColumnWidths
+    >[0][number]
+    expect(logColumnWidths([live]).status.basis).toBeGreaterThanOrEqual(84)
+    expect(logColumnWidths([]).status.basis).toBe(64)
+  })
+
+  it('Tui = 交互模式，Cli = -p 模式', () => {
+    expect(cliModeTag('interactive')).toBe('Tui')
+    expect(cliModeTag('print')).toBe('Cli')
+    expect(cliModeTag(null)).toBe('')
+    expect(renderToStaticMarkup(<CliModeTag mode='interactive' />)).toContain(
+      '>Tui<'
+    )
+    expect(
+      renderToStaticMarkup(<CliModeTag mode='print' inherited />)
+    ).toContain('border-dashed')
+    expect(renderToStaticMarkup(<CliModeTag mode={null} fallback='-' />)).toBe(
+      '-'
+    )
+  })
+})

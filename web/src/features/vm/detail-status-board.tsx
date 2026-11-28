@@ -33,6 +33,7 @@ import {
 import { SlotIdentity } from '@/components/platform-chip'
 import { StatusMark } from '@/components/status-mark'
 import { ActiveUsageAction } from '@/features/vm/active-usage-action'
+import { ClaudeResetActions } from '@/features/vm/claude-reset-actions'
 import { CodexKernelHealthFields } from '@/features/vm/codex-kernel-health-card'
 import { kernelRouteLabel } from '@/features/vm/dataplane-contract'
 import { CircuitField } from '@/features/vm/detail-circuit-field'
@@ -346,6 +347,20 @@ export function VmStatusBoard(props: Props) {
                 />
                 <ClaudeQuotaObservations vm={vm} now={now} />
                 <ActiveUsageAction vm={vm} />
+                {vm.can_claude_reset ? (
+                  <ClaudeResetActions
+                    vm={vm}
+                    now={now}
+                    usage={{
+                      fiveHour: u5,
+                      sevenDay: u7,
+                      fable: fablePct(vm),
+                      sevenDayGate: vm.quota_policy
+                        ? vm.quota_policy.limit_7d * 100
+                        : null,
+                    }}
+                  />
+                ) : null}
               </>
             )}
           </div>
@@ -425,4 +440,11 @@ export function VmStatusBoard(props: Props) {
       </div>
     </section>
   )
+}
+
+/** Fable 7 天已用（%）；没有这个窗口的账号为 null。 */
+function fablePct(vm: Vm): number | null {
+  const raw = vm.utilization_7d_fable
+  if (raw == null || !Number.isFinite(Number(raw))) return null
+  return Math.max(0, Math.min(100, Number(raw) * 100))
 }

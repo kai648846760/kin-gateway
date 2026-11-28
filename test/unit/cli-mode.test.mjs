@@ -11,6 +11,7 @@ import {
 test('推理驱动运行方式:默认 -p,槽位设置优先于全局', () => {
   assert.equal(normalizeCliMode(undefined), 'print')
   assert.equal(normalizeCliMode('tui'), 'interactive')
+  assert.equal(normalizeCliMode('cli'), 'print')
   assert.equal(normalizeCliMode('', { inherit: true }), '')
   assert.equal(normalizeInferenceConfig({}).cli_mode, 'print')
   assert.equal(normalizeInferenceConfig({ cli_mode: 'interactive' }).cli_mode, 'interactive')
