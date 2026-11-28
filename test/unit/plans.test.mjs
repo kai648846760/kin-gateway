@@ -4,7 +4,13 @@ import os from 'node:os'
 import path from 'node:path'
 import fs from 'node:fs'
 import { createDatabase } from '../../src/lib/db/database.mjs'
-import { bestCapEstimate } from '../../src/lib/admin/plan-calibration.mjs'
+import { pooledCap, seriesCap, weightedQuantile, windowCrossings } from '../../src/lib/admin/plan-calibration.mjs'
+
+/** 单个窗口推算 + 汇总(正式 / 初步),替代旧的 bestCapEstimate。 */
+function estimate(points, rows, opts) {
+  const one = seriesCap(windowCrossings(points, rows, opts))
+  return { series: one, pooled: pooledCap(one ? [one] : []) }
+}
 import { UsageLogsRepo } from '../../src/lib/db/repos/usage-logs-repo.mjs'
 import {
   PlanStore,
@@ -40,7 +46,7 @@ test('创建:名称必填且唯一,固定额度必须 >0,自动必须选账号',
   assert.throws(() => s.create({ ...FIXED }), /套餐名称已存在/)
   assert.throws(() => s.create({ name: '', limit_5h: 1, mode_7d: 'fixed', limit_7d: 1 }), /套餐名称/)
   assert.throws(() => s.create({ ...FIXED, name: '零额度', limit_5h: 0 }), /大于 0/)
-  assert.throws(() => s.create({ name: 'a', mode_5h: 'auto', account_id_5h: '', mode_7d: 'fixed', limit_7d: 1 }), /选择账号/)
+  assert.throws(() => s.create({ name: 'a', mode_5h: 'auto', account_id_5h: '', mode_7d: 'fixed', limit_7d: 1 }), /选择套餐类型/)
   const auto = s.create({ name: '自动', mode_5h: 'auto', account_id_5h: 'acc-1', mode_7d: 'auto', account_id_7d: 'acc-1' })
   assert.equal(auto.mode_5h, 'auto')
   const listed = s.list().map((x) => x.name).sort()
@@ -54,7 +60,7 @@ test('更新:改名、切换模式、不存在返回 null', (t) => {
   assert.equal(renamed.name, '高级')
   assert.equal(renamed.mode_5h, 'auto')
   assert.equal(renamed.account_id_5h, 'acc-9')
-  assert.throws(() => s.update(p.id, { mode_7d: 'auto', account_id_7d: '' }), /选择账号/)
+  assert.throws(() => s.update(p.id, { mode_7d: 'auto', account_id_7d: '' }), /选择套餐类型/)
   assert.equal(s.update('missing', { name: 'x' }), null)
 })
 
@@ -83,9 +89,9 @@ test('阶段反推:你的例子——网关花 $10、账号显示 20% → 正好
   const ws = 1_000_000_000_000
   const rows = [{ start: ws + 10 * MIN, end: ws + 11 * MIN, cost: 10 }]
   // 30 分钟内就读到 20%:网关从窗口开头就在看,窗口起点可当 0% 读数。
-  const { solid, provisional } = bestCapEstimate([{ u: 0.2, first: ws + 30 * MIN, last: ws + 30 * MIN }], rows, { windowStart: ws, windowMs: 5 * H })
-  assert.ok(Math.abs(solid.cap - 50) < 1e-9, JSON.stringify(solid))
-  assert.equal(provisional, null)
+  const { pooled } = estimate([{ u: 0.2, first: ws + 30 * MIN }], rows, { windowStart: ws, windowMs: 5 * H })
+  assert.ok(Math.abs(pooled.cap - 50) < 1e-9, JSON.stringify(pooled))
+  assert.equal(pooled.quality, 'solid')
 })
 
 test('阶段反推:网关外的基线用量被抵消(旧算法会把总额算成十分之一)', () => {
@@ -99,10 +105,10 @@ test('阶段反推:网关外的基线用量被抵消(旧算法会把总额算成
     { u: 0.34, first: ws + 2 * H, last: ws + 2.5 * H },
     { u: 0.44, first: ws + 4 * H, last: ws + 4.5 * H },
   ]
-  const { solid } = bestCapEstimate(points, rows, { windowStart: ws })
-  // 旧算法:12 / 0.44 = $27;阶段 34%→44%:10 / 0.10 = $100。
-  assert.ok(Math.abs(solid.cap - 100) < 1e-9, JSON.stringify(solid))
-  assert.equal(solid.from, ws + 2 * H, '起点取该比例最早出现的时刻')
+  const { series, pooled } = estimate(points, rows, { windowStart: ws })
+  // 旧算法:12 / 0.44 = $27;34%→44%:10 / 0.10 = $100。
+  assert.ok(Math.abs(pooled.cap - 100) < 1e-9, JSON.stringify(pooled))
+  assert.equal(series.from, ws + 2 * H, '跨越点取该比例最早出现的时刻')
 })
 
 test('阶段反推回归(temp 被误判打满):读数紧跟在请求之后,刚结束的请求必须计入', () => {
@@ -118,26 +124,24 @@ test('阶段反推回归(temp 被误判打满):读数紧跟在请求之后,刚�
     { u: 0, first: at('19:24:12'), last: at('19:45:04') },
     { u: 0.02, first: at('19:50:13'), last: at('19:50:13') },
   ]
-  const { solid, provisional } = bestCapEstimate(points, rows, { windowStart: ws })
-  assert.equal(solid, null, '2 个百分点不够正式推算')
-  // 初步推算:窗口起点(0%)→ 2%,(0.00047 + 0.071) / (0.02 + 0.01) ≈ $2.38
-  // (上一版用 2 分钟余量排除了这 $0.071,只剩 $0.00047,得出 $0.0158)
-  assert.ok(Math.abs(provisional.cap - 0.07147 / 0.03) < 1e-6, JSON.stringify(provisional))
+  const { pooled } = estimate(points, rows, { windowStart: ws })
+  assert.equal(pooled.quality, 'provisional', '2 个百分点不够正式推算')
+  // 0% 读数(19:24)→ 2%(19:50:13)之间花了 $0.071:0.071 / 0.02,按 2/(2+1) 打折 ≈ $2.37
+  // (上一版用 2 分钟余量排除了这 $0.071,得出 $0.0158;19:50:15 才开始的请求不算)
+  assert.ok(Math.abs(pooled.cap - 0.071 / 0.03) < 1e-6, JSON.stringify(pooled))
 })
 
 test('阶段反推:比例没涨不出样本;0.29 − 0.28 的浮点误差仍算 1 个百分点', () => {
   const ws = 1_000_000_000_000
   const t = ws + 2 * H
   const rows = [{ start: ws + MIN, end: ws + 2 * MIN, cost: 4 }]
-  const none = bestCapEstimate([{ u: 0, first: t, last: t }], rows, { windowStart: ws })
-  assert.equal(none.solid, null)
-  assert.equal(none.provisional, null)
-  const step = bestCapEstimate(
-    [{ u: 0.28, first: ws + H, last: ws + H }, { u: 0.29, first: ws + 3 * H, last: ws + 3 * H }],
+  assert.equal(estimate([{ u: 0, first: t }], rows, { windowStart: ws }).pooled, null)
+  const step = estimate(
+    [{ u: 0.28, first: ws + H }, { u: 0.29, first: ws + 3 * H }],
     [{ start: ws + 2 * H, end: ws + 2 * H + MIN, cost: 1 }],
     { windowStart: ws },
   )
-  assert.ok(step.provisional && Math.abs(step.provisional.cap - 1 / 0.02) < 1e-6, JSON.stringify(step))
+  assert.ok(step.pooled && Math.abs(step.pooled.cap - 1 / 0.02) < 1e-6, JSON.stringify(step))
 })
 
 function calAccount({ u5 = 0.2, u7 = 0.1, at, reset5, reset7 } = {}) {
@@ -156,7 +160,7 @@ function calAccount({ u5 = 0.2, u7 = 0.1, at, reset5, reset7 } = {}) {
   }
 }
 
-test('校准落库:按账号共用,读数变化时重算,只取最大下界;重新校准清零', (t) => {
+test('校准落库:按账号共用,读数变化时重算;重新校准清零', (t) => {
   const s = store(t)
   const now = Date.now()
   const reset5 = now + 1 * H // 5h 窗口起点 = now − 4h
@@ -538,15 +542,15 @@ test('账号中途接入网关:第一次读数已很高时不把窗口起点当 
   const ws = reset - D7
   // 网关 11-28 06:52 才接入,读到 Fable 已用 47%;此时网关在窗口内只花了 $0.057。
   const rows = [{ start: Date.parse('2026-11-28T07:20:00Z'), end: Date.parse('2026-11-28T07:21:00Z'), cost: 0.0568 }]
-  const points = [{ u: 0.47, first: Date.parse('2026-11-28T07:15:36Z'), last: Date.parse('2026-11-28T07:28:06Z') }]
-  const { solid, provisional } = bestCapEstimate(points, rows, { windowStart: ws, windowMs: D7 })
-  assert.equal(solid, null, '旧规则:0.0568 / 0.47 = $0.12')
-  assert.equal(provisional, null)
-  // 之后网关继续用、比例从 47% 涨到 52%:阶段 47%→52% 才是有效样本。
+  const points = [{ u: 0.47, first: Date.parse('2026-11-28T07:15:36Z') }]
+  assert.equal(estimate(points, rows, { windowStart: ws, windowMs: D7 }).pooled, null, '旧规则:0.0568 / 0.47 = $0.12')
+  // 之后网关继续用、比例从 47% 涨到 52%:47%→52% 才是有效样本。
   const more = [...rows, { start: Date.parse('2026-11-28T09:00:00Z'), end: Date.parse('2026-11-28T09:30:00Z'), cost: 4 }]
-  const later = [...points, { u: 0.52, first: Date.parse('2026-11-28T10:00:00Z'), last: Date.parse('2026-11-28T10:00:00Z') }]
-  const est = bestCapEstimate(later, more, { windowStart: ws, windowMs: D7 })
-  assert.ok(est.solid && est.solid.cap > 50, JSON.stringify(est))
+  const later = [...points, { u: 0.52, first: Date.parse('2026-11-28T10:00:00Z') }]
+  const est = estimate(later, more, { windowStart: ws, windowMs: D7 })
+  assert.equal(est.pooled.quality, 'solid')
+  // 47% 读数之后的花费($0.0568 + $4)都算在 47%→52% 这一段。
+  assert.ok(Math.abs(est.pooled.cap - 4.0568 / 0.05) < 1e-6, JSON.stringify(est))
 })
 
 test('rebuildCalibration 用已存读数按当前规则重算并替换(不取最大值)', (t) => {
@@ -563,4 +567,130 @@ test('rebuildCalibration 用已存读数按当前规则重算并替换(不取最
   assert.equal(s.getCalibration('acc-1', '5h').cap_usd, 10)
   s.rebuildCalibration(calAccount({ u5: 0.3, at: ws5 + 3 * H, reset5, reset7 }), { usageRepo: repo, now })
   assert.equal(s.getCalibration('acc-1', '5h'), null, '只有一个窗口中途读数:不出推算')
+})
+
+test('本人直接用的一段:单个窗口会被拉低,多个窗口取上四分位后回到真实总额', () => {
+  const ws = 1_000_000_000_000
+  // 真实总额 $100(每 1% 花 $1)。窗口 A 里 3%→6% 是本人直接用的,网关没花钱;窗口 B 干净。
+  const window = (start, external) => {
+    const points = []
+    const rows = []
+    let t = start + MIN
+    for (let pp = 1; pp <= 12; pp++) {
+      if (!external || pp < 4 || pp > 6) rows.push({ start: t, end: t + 1000, cost: 1 })
+      t += 10 * MIN
+      points.push({ u: pp / 100, first: t })
+    }
+    return seriesCap(windowCrossings(points, rows, { windowStart: start, windowMs: 5 * H }))
+  }
+  const a = window(ws, true)
+  const b = window(ws + 5 * H, false)
+  assert.ok(a.cap < 80, `被自用拉低:${a.cap}`)
+  assert.ok(Math.abs(b.cap - 100) < 1e-6)
+  const pooled = pooledCap([a, b])
+  assert.ok(Math.abs(pooled.cap - 100) < 1e-6, JSON.stringify(pooled))
+})
+
+test('跨越点估计:用「首次出现」的时刻,不把同一比例停留期间的花费算进上一段', () => {
+  const ws = 1_000_000_000_000
+  // 10% 首次 1h 出现,停留到 2h(期间又花了 $0.9,还不够下一个 1%);20% 在 3h 出现。
+  const rows = [
+    { start: ws + 0.5 * H, end: ws + 0.5 * H + MIN, cost: 10 },
+    { start: ws + 1.5 * H, end: ws + 1.5 * H + MIN, cost: 0.9 },
+    { start: ws + 2.5 * H, end: ws + 2.5 * H + MIN, cost: 9.1 },
+  ]
+  const points = [
+    { u: 0.1, first: ws + 1 * H, last: ws + 2 * H },
+    { u: 0.2, first: ws + 3 * H, last: ws + 3 * H },
+  ]
+  const { pooled } = estimate(points, rows, { windowStart: ws, windowMs: 5 * H })
+  // 0%→10% 花 $10,10%→20% 花 $10:总额 $100(旧算法终点取最后见到的时刻,会算出 $109)。
+  assert.ok(Math.abs(pooled.cap - 100) < 1e-6, JSON.stringify(pooled))
+})
+
+test('多窗口汇总:有正式推算只用正式的,按跨度加权取上四分位;初步推算打折', () => {
+  assert.equal(weightedQuantile([[1, 1], [2, 1], [3, 1], [4, 1]], 0.75), 3)
+  const solid = pooledCap([
+    { cap: 90, span: 0.1, spend: 9, account_id: 'a' },
+    { cap: 100, span: 0.1, spend: 10, account_id: 'b' },
+    { cap: 110, span: 0.1, spend: 11, account_id: 'b' },
+    { cap: 40, span: 0.1, spend: 4, account_id: 'c' }, // 被本人大量直接使用的号
+    { cap: 500, span: 0.02, spend: 10, account_id: 'd' }, // 跨度不够,不参与
+  ])
+  assert.equal(solid.quality, 'solid')
+  assert.equal(solid.cap, 100)
+  assert.equal(solid.series, 4)
+  assert.equal(solid.accounts, 3)
+  const prov = pooledCap([{ cap: 120, span: 0.03, spend: 3.6 }])
+  assert.equal(prov.quality, 'provisional')
+  assert.ok(Math.abs(prov.cap - 90) < 1e-9, '120 × 3/(3+1)')
+  assert.equal(pooledCap([]), null)
+})
+
+function typeFixture(t) {
+  const s = store(t)
+  const now = Date.now()
+  const reset5 = now + H
+  const reset7 = now + 3 * 24 * H
+  const ws5 = reset5 - 5 * H
+  const acct = (id, vm, extra = {}) => ({ account_id: id, vm_id: vm, name: `${id}@example.com`, unified: {}, ...extra })
+  const types = { 'vm-a': 'team_premium', 'vm-b': 'team_premium', 'vm-c': 'team_standard' }
+  s.setPlanTypeResolver((vm) => types[vm] || null)
+  const accounts = { 'acc-a': acct('acc-a', 'vm-a'), 'acc-b': acct('acc-b', 'vm-b'), 'acc-c': acct('acc-c', 'vm-c') }
+  const accountsRepo = { list: () => Object.values(accounts), get: (id) => accounts[id] || null }
+  // vm-a:每 1% $1(总额 $100);vm-b:每 1% $1.2(总额 $120)。各读两次,跨度 10 个百分点。
+  const spend = {
+    'vm-a': [{ start: ws5 + 1.5 * H, end: ws5 + 1.5 * H + MIN, cost: 10 }],
+    'vm-b': [{ start: ws5 + 1.5 * H, end: ws5 + 1.5 * H + MIN, cost: 12 }],
+  }
+  const usageRepo = { listVmSpendRows: (vm, since) => (spend[vm] || []).filter((r) => r.start >= Date.parse(since)) }
+  const read = (id, u, at) => {
+    const a = { ...accounts[id], ...calAccount({ u5: u, u7: u, at, reset5, reset7 }), account_id: id, vm_id: accounts[id].vm_id }
+    accounts[id] = a
+    s.observeAccount(a, { usageRepo, now })
+  }
+  for (const id of ['acc-a', 'acc-b']) {
+    read(id, 0.2, ws5 + 1 * H)
+    read(id, 0.3, ws5 + 2 * H)
+  }
+  return { s, now, accountsRepo, usageRepo }
+}
+
+test('按套餐类型对齐:同类账号的读数一起推算,套餐状态带类型与账号数', (t) => {
+  const { s, now, accountsRepo, usageRepo } = typeFixture(t)
+  assert.ok(s.rebuildTypeCalibration('team_premium', { accountsRepo, usageRepo, now }))
+  const cal = s.getCalibration('tier:team_premium', '5h')
+  assert.equal(cal.quality, 'solid')
+  assert.equal(cal.cap_usd, 120, '两个窗口 $100 / $120,上四分位取 $120')
+  assert.equal(cal.series, 2)
+  assert.equal(cal.accounts, 2)
+  const plan = s.create({ name: '高级', mode_5h: 'auto', account_id_5h: 'tier:team_premium', mode_7d: 'fixed', limit_7d: 1000 })
+  const st = planWindowStatus(plan, '5h', { userId: 'u1', accountsRepo, usageRepo: { sumUserCost: () => 60 }, plansRepo: s, now })
+  assert.equal(st.state, 'ok')
+  assert.equal(st.limit, 120)
+  assert.equal(st.align_type, 'team_premium')
+  assert.equal(st.members, 2)
+  assert.equal(st.label, 'Team 高级')
+  assert.ok(Math.abs(st.remaining - 0.5) < 1e-9)
+  assert.equal(st.calibration.accounts, 2)
+  // 没有 Fable 周额度的类型:Fable 按「未开通」处理
+  const fable = s.create({ name: '标准F', mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 10, mode_fable: 'auto', account_id_fable: 'tier:team_standard' })
+  assert.equal(planWindowStatus(fable, 'fable', { userId: 'u1', accountsRepo, usageRepo: { sumUserCost: () => 0 }, plansRepo: s, now }).state, 'fable_disabled')
+  // 这一类账号都没了 → 无额度
+  const gone = s.create({ name: 'Max', mode_5h: 'auto', account_id_5h: 'tier:max_5x', mode_7d: 'fixed', limit_7d: 10 })
+  assert.equal(planWindowStatus(gone, '5h', { userId: 'u1', accountsRepo, usageRepo: { sumUserCost: () => 0 }, plansRepo: s, now }).state, 'missing')
+  assert.throws(() => s.create({ name: '坏', mode_5h: 'auto', account_id_5h: 'tier:bogus', mode_7d: 'fixed', limit_7d: 1 }), /未知的套餐类型/)
+  assert.deepEqual([...s.alignedTypes()].sort(), ['max_5x', 'team_premium', 'team_standard'])
+})
+
+test('升级:按单个账号对齐的旧套餐迁移成该账号的套餐类型', (t) => {
+  const { s, accountsRepo } = typeFixture(t)
+  const plan = s.create({ name: '旧', mode_5h: 'auto', account_id_5h: 'acc-b', mode_7d: 'auto', account_id_7d: 'acc-c' })
+  assert.deepEqual([...s.alignedAccountIds()].sort(), ['acc-b', 'acc-c'])
+  assert.equal(s.migrateAlignToTypes(accountsRepo), 2)
+  const after = s.get(plan.id)
+  assert.equal(after.account_id_5h, 'tier:team_premium')
+  assert.equal(after.account_id_7d, 'tier:team_standard')
+  assert.equal(s.alignedAccountIds().size, 0)
+  assert.equal(s.migrateAlignToTypes(accountsRepo), 0, '只迁一次')
 })

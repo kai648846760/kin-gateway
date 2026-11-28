@@ -88,7 +88,7 @@ describe('plan-format', () => {
       },
     } satisfies PlanWindowStatus
     expect(windowSummary(auto)).toBe(
-      '对齐 owner@example.com · 推算总额 US$90.91(依据:账号用量 +10% 期间网关花费 US$10.00) · 账号已用 44%'
+      '对齐 owner@example.com · 推算总额 US$90.91(依据:累计 +10% 期间网关花 US$10.00) · 账号已用 44%'
     )
     const pending = {
       mode: 'auto',
@@ -133,7 +133,7 @@ describe('plan-format', () => {
     expect(windowCellParts(auto)).toEqual({
       main: 'US$6.83',
       sub: '对齐 owner@example.com · 账号已用 38%',
-      hint: '依据:账号 +38% 期间网关花 US$2.66',
+      hint: '依据:累计 +38% 期间网关花 US$2.66',
     })
     const prov = {
       ...auto,
@@ -147,7 +147,7 @@ describe('plan-format', () => {
     }
     expect(windowCellParts(prov).main).toBe('US$2.38(初步)')
     expect(windowCellParts(prov).hint).toBe(
-      '初步推算:账号 +2% 期间网关花 US$0.07,用量再涨会更准'
+      '初步推算:累计 +2% 期间网关花 US$0.07,用量再涨会更准'
     )
     expect(windowCellParts({ ...auto, state: 'pending' }).main).toBe('校准中')
     expect(windowCellParts({ ...auto, state: 'fresh' }).main).toBe('满额放行')
@@ -173,5 +173,35 @@ describe('plan-format', () => {
         label: '',
       }).main
     ).toBe('US$25.00')
+  })
+
+  it('shows plan-type alignment with member count and pooled basis', () => {
+    const st = {
+      mode: 'auto' as const,
+      state: 'ok' as const,
+      used: 10,
+      limit: 120,
+      remaining: 0.9,
+      reset_at: null,
+      label: 'Team 高级',
+      align_type: 'team_premium',
+      members: 6,
+      utilization: 0.3,
+      calibration: {
+        quality: 'solid' as const,
+        basis_util: 0.41,
+        basis_usd: 52.1,
+        series: 7,
+        accounts: 3,
+        updated_at: '',
+      },
+    }
+    const parts = windowCellParts(st)
+    expect(parts.main).toBe('US$120.00')
+    expect(parts.sub).toBe('对齐 Team 高级(6 个号) · 平均已用 30%')
+    expect(parts.hint).toBe('依据:3 个号 · 7 个窗口,累计 +41% 期间网关花 US$52.10')
+    expect(windowCellParts({ ...st, state: 'missing' }).sub).toBe(
+      'Team 高级 账号已经没有了'
+    )
   })
 })

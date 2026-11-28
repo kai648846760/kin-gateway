@@ -15,9 +15,8 @@ import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { fmtAgo } from '@/lib/format'
 import { resetCountdown } from '@/lib/quota-time'
-import { tierVisual } from '@/lib/tier-visual'
+import { planTypeBadge } from '@/lib/tier-visual'
 import { cn } from '@/lib/utils'
-import { claudeTier } from '@/lib/vm-status'
 import { useNow } from '@/hooks/use-now'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -70,7 +69,6 @@ import {
   plansQueryOptions,
 } from '@/features/plans/queries'
 import { planExpiryLabel } from '@/features/users/plan-expiry'
-import { vmsListQueryOptions } from '@/features/vm/queries'
 import { riskFg, UsageMeter } from '@/features/vm/usage-meter'
 
 export function PlansPage() {
@@ -120,19 +118,25 @@ function AdminPlansPage() {
 
   const recalibrate = useMutation({
     mutationFn: async (plan: Plan) => {
-      const ids = new Set<string>()
+      const targets = new Set<string>()
       if (plan.mode_5h === 'auto' && plan.account_id_5h)
-        ids.add(plan.account_id_5h)
+        targets.add(plan.account_id_5h)
       if (plan.mode_7d === 'auto' && plan.account_id_7d)
-        ids.add(plan.account_id_7d)
-      for (const id of ids)
+        targets.add(plan.account_id_7d)
+      if (plan.mode_fable === 'auto' && plan.account_id_fable)
+        targets.add(plan.account_id_fable)
+      for (const target of targets)
         await api('/api/panel/plans/recalibrate', {
           method: 'POST',
-          body: JSON.stringify({ account_id: id }),
+          body: JSON.stringify(
+            target.startsWith(PLAN_TYPE_PREFIX)
+              ? { type: target.slice(PLAN_TYPE_PREFIX.length) }
+              : { account_id: target }
+          ),
         })
     },
     onSuccess: async () => {
-      toast.success('已清空推算,将从账号接下来的读数重新累计')
+      toast.success('已用已存读数重新推算')
       setRecalibrating(null)
       await refresh()
     },
@@ -153,7 +157,7 @@ function AdminPlansPage() {
   return (
     <PageHeader
       title='套餐'
-      description='5 小时 / 7 天 / Fable 三个额度:固定美元上限,或对齐账号按使用阶段反推。多套餐按顺序排队扣减,用户侧只显示百分比。'
+      description='5 小时 / 7 天 / Fable 三个额度:固定美元上限,或对齐一种账号套餐类型(同类账号的读数一起推算)。多套餐按顺序排队扣减,用户侧只显示百分比。'
       extra={
         <Button onClick={() => setCreating(true)}>
           <Plus className='size-4' /> 新建套餐
@@ -212,7 +216,7 @@ function AdminPlansPage() {
                       size='icon'
                       variant='ghost'
                       className='size-8'
-                      title='重新校准对齐账号'
+                      title='重新推算对齐总额'
                       aria-label={`重新校准 ${plan.name}`}
                       onClick={() => setRecalibrating(plan)}
                     >
@@ -262,8 +266,8 @@ function AdminPlansPage() {
       <ConfirmDialog
         open={!!recalibrating}
         onOpenChange={(open) => !open && setRecalibrating(null)}
-        title={`重新校准「${recalibrating?.name ?? ''}」的对齐账号`}
-        desc='清空该账号已推算的 5 小时 / 7 天总额,从接下来的读数重新累计。对齐同一账号的其他套餐也会一起重算;重新推算出来之前,总额按下限 $5 计。账号换了订阅档位或推算明显不对时再用。'
+        title={`重新推算「${recalibrating?.name ?? ''}」的对齐总额`}
+        desc='用同类账号已存的读数立即重新推算窗口总额(后台每 10 分钟也会自动重算一次)。对齐同一套餐类型的其他套餐也会一起更新。'
         confirmText='重新校准'
         isLoading={recalibrate.isPending}
         handleConfirm={() => recalibrating && recalibrate.mutate(recalibrating)}
@@ -464,6 +468,29 @@ const WINDOW_FIELDS = {
 } as const
 
 /** 自动对齐下拉里每个账号的一行小字:当前已用 + 推算总额。 */
+/** 套餐类型对齐值的前缀(和后端 PLAN_TYPE_PREFIX 一致)。 */
+const PLAN_TYPE_PREFIX = 'tier:'
+
+function typeEstimateText(
+  est?: PlanEstimate | null,
+  key?: PlanWindowKey
+): string {
+  if (!est) return '暂无读数'
+  if (key === 'fable' && est.enabled === false)
+    return '这一类账号没有 Fable 周额度'
+  const total =
+    est.estimate != null && est.estimate > (est.min_usd ?? 5)
+      ? `推算总额 ${usd(est.estimate)}${est.quality === 'provisional' ? '(初步)' : ''}`
+      : est.estimate != null
+        ? `推算 ${usd(est.estimate)} 不足 $5,按 $5`
+        : '尚未推算,按下限 $5'
+  const basis =
+    est.estimate != null && est.series
+      ? `,依据 ${est.accounts ?? 0} 个号 ${est.series} 个窗口`
+      : ''
+  return `同类 ${est.members ?? 0} 个号 · 平均已用 ${pct(est.utilization)} · ${total}${basis}`
+}
+
 function accountEstimateText(
   est?: PlanEstimate | null,
   key?: PlanWindowKey
@@ -489,12 +516,9 @@ function PlanForm({
   onDone: () => Promise<unknown>
 }) {
   const accounts = useQuery(planAccountsQueryOptions())
-  const accountItems = [...(accounts.data?.items || [])].sort((a, b) =>
-    String(a.vm_id).localeCompare(String(b.vm_id), undefined, { numeric: true })
-  )
-  // 对齐账号旁边标出账号套餐(Team 标准 / Team 高级 / Max 5x…),和虚拟机页同一套徽标。
-  const vmList = useQuery(vmsListQueryOptions())
-  const vmById = new Map((vmList.data?.items || []).map((vm) => [vm.id, vm]))
+  const accountItems = accounts.data?.items || []
+  // 对齐的是账号套餐类型:同类账号的官方额度相同,读数一起推算。
+  const typeItems = accounts.data?.types || []
   const [name, setName] = useState(plan?.name ?? '')
   const [notes, setNotes] = useState(plan?.notes ?? '')
   type WindowDraft = { mode: PlanWindowMode; limit: string; account: string }
@@ -545,7 +569,7 @@ function PlanForm({
       for (const key of ['5h', '7d', 'fable'] as const) {
         const f = WINDOW_FIELDS[key]
         if (w[key].mode === 'auto' && !w[key].account)
-          throw new Error(`${f.label}额度选了自动对齐,请先选择账号`)
+          throw new Error(`${f.label}额度选了对齐,请先选择套餐类型`)
         if (key === 'fable' && w.fable.mode === 'fixed') {
           const v = w.fable.limit.trim()
           if (v === '' || !(Number(v) >= 0))
@@ -586,7 +610,7 @@ function PlanForm({
       <DialogHeader>
         <DialogTitle>{plan ? `编辑「${plan.name}」` : '新建套餐'}</DialogTitle>
         <DialogDescription>
-          每个额度可以填固定美元上限,也可以对齐一个 Claude 账号自动推算。
+          每个额度可以填固定美元上限,也可以对齐一种账号套餐类型自动推算。
         </DialogDescription>
       </DialogHeader>
 
@@ -618,8 +642,14 @@ function PlanForm({
           {(['5h', '7d', 'fable'] as const).map((key) => {
             const f = WINDOW_FIELDS[key]
             const { mode, limit, account } = w[key]
-            const est = accountItems.find((a) => a.account_id === account)
-              ?.windows?.[key]
+            const typeOpt = typeItems.find((t) => t.value === account)
+            // 旧套餐按单个账号对齐(升级时会自动迁移成类型,这里只做兜底展示)。
+            const legacy = account.startsWith(PLAN_TYPE_PREFIX)
+              ? null
+              : accountItems.find((a) => a.account_id === account)
+            const est = typeOpt
+              ? typeOpt.windows?.[key]
+              : legacy?.windows?.[key]
             return (
               <div
                 key={key}
@@ -640,7 +670,7 @@ function PlanForm({
                       <SelectItem value='off'>不单独限制</SelectItem>
                     ) : null}
                     <SelectItem value='fixed'>固定额度</SelectItem>
-                    <SelectItem value='auto'>对齐账号</SelectItem>
+                    <SelectItem value='auto'>对齐套餐类型</SelectItem>
                   </SelectContent>
                 </Select>
                 <div className='min-w-0 space-y-1'>
@@ -671,50 +701,65 @@ function PlanForm({
                       >
                         <SelectTrigger
                           className='w-full'
-                          aria-label={`${f.label}对齐账号`}
+                          aria-label={`${f.label}对齐套餐类型`}
                         >
                           <SelectValue
                             placeholder={
-                              accounts.isPending ? '读取账号中…' : '选择账号'
+                              accounts.isPending
+                                ? '读取账号中…'
+                                : '选择套餐类型'
                             }
                           />
                         </SelectTrigger>
                         <SelectContent>
-                          {accountItems.map((a) => {
-                            const vm = vmById.get(a.vm_id)
-                            const tier = vm ? claudeTier(vm) : null
+                          {typeItems.map((t) => {
+                            const noFable =
+                              key === 'fable' &&
+                              t.windows?.fable?.enabled === false
                             return (
                               <SelectItem
-                                key={a.account_id}
-                                value={a.account_id}
+                                key={t.value}
+                                value={t.value}
+                                disabled={noFable}
                               >
                                 <span className='flex min-w-0 items-center gap-2'>
-                                  <span className='truncate'>
-                                    {a.label || a.account_id}
+                                  <span
+                                    className={cn(
+                                      'shrink-0 rounded px-1.5 text-[10px] leading-[1.6] font-semibold whitespace-nowrap',
+                                      planTypeBadge(t.type)
+                                    )}
+                                  >
+                                    {t.label}
                                   </span>
-                                  {vm && tier && tier.label !== '—' ? (
-                                    <span
-                                      className={cn(
-                                        'shrink-0 rounded px-1.5 text-[10px] leading-[1.6] font-semibold whitespace-nowrap',
-                                        tierVisual(vm).badge
-                                      )}
-                                      title={tier.text || undefined}
-                                    >
-                                      {tier.label}
-                                    </span>
-                                  ) : null}
-                                  <span className='shrink-0 font-mono text-[11px] text-muted-foreground'>
-                                    {a.vm_id}
+                                  <span className='shrink-0 text-xs text-muted-foreground'>
+                                    {t.members.length} 个号
+                                  </span>
+                                  <span
+                                    className='min-w-0 truncate font-mono text-[11px] text-muted-foreground'
+                                    title={t.members
+                                      .map((m) => `${m.vm_id} ${m.label}`)
+                                      .join('\n')}
+                                  >
+                                    {noFable
+                                      ? '没有 Fable 周额度'
+                                      : t.members.map((m) => m.vm_id).join(' ')}
                                   </span>
                                 </span>
                               </SelectItem>
                             )
                           })}
+                          {legacy ? (
+                            <SelectItem value={legacy.account_id}>
+                              {legacy.label}(旧:单个账号)
+                            </SelectItem>
+                          ) : null}
                         </SelectContent>
                       </Select>
                       {account ? (
                         <p className='truncate text-xs text-muted-foreground'>
-                          {accountEstimateText(est, key)}
+                          {typeOpt
+                            ? typeEstimateText(est, key)
+                            : accountEstimateText(est, key)}
                         </p>
                       ) : null}
                     </>
@@ -747,13 +792,20 @@ function PlanForm({
       {anyAuto ? (
         <Collapsible className='rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground'>
           <CollapsibleTrigger className='flex w-full items-center gap-1 font-medium text-foreground hover:underline'>
-            <Info className='size-3.5' /> 「对齐账号」的总额怎么算
+            <Info className='size-3.5' /> 「对齐套餐类型」的总额怎么算
           </CollapsibleTrigger>
           <CollapsibleContent className='mt-2 space-y-1.5 leading-relaxed'>
             <p>
-              账号用量从 a% 涨到 b% 的这段时间里,网关在该账号上花了 $X,总额就是
-              $X ÷ (b − a)。涨幅不到 5
-              个百分点时先给一个保守的初步值。取所有阶段里最大的结果,用量越多越准;对齐同一账号的套餐共用这份推算。
+              同一套餐类型(如 Team
+              高级)的账号官方额度相同。网关记下每个号每个窗口里「用量第一次到
+              1%、2%、3%…」时已经花了多少钱,两两之间的斜率就是「每 1%
+              额度值多少美元」。
+            </p>
+            <p>
+              每个窗口取这些斜率的(按跨度加权)中位数;同类所有号、最近 7 天(7
+              天窗口为 28 天)的窗口再取上四分位—— 号主自己直接用 Claude Code
+              会让个别窗口偏低,上四分位把它们排除,又不会去追最高的偶然值。跨度不到
+              5 个百分点时给保守的初步值。后台每 10 分钟重算。
             </p>
             <p>
               账号只决定总额。每位成员的窗口从他自己第一次使用开始计时、到点重置,在这个总额内各自计花费。
@@ -763,8 +815,8 @@ function PlanForm({
               计,避免数据不足时用不了;推算超过 $5 后按推算金额。
             </p>
             <p>
-              Fable:Team 高级席位对齐账号自己的 Fable 7 天额度(与 5 小时 / 7
-              天一样推算);其他账号对齐官方 extra usage,有月度上限时直接取上限。
+              Fable:只有带 Fable 周额度的类型(Team 高级)可以对齐,与 5 小时 / 7
+              天一样推算。
             </p>
           </CollapsibleContent>
         </Collapsible>

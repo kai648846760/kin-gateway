@@ -120,6 +120,44 @@ export function vmTierKey(vm) {
   return tierKeyForPlan(claudePlanOf(vmPlanFields(vm)))
 }
 
+/**
+ * Plan type of an account — the unit plans align to: accounts of one type have
+ * the same official 5h / 7d (and Fable) limits, so their readings can be pooled.
+ * team_premium | team_standard | team | enterprise | max_20x | max_5x | max | pro | free | null.
+ */
+export const PLAN_TYPE_LABELS = Object.freeze({
+  team_premium: 'Team 高级',
+  team_standard: 'Team 标准',
+  team: 'Team',
+  enterprise: 'Enterprise',
+  max_20x: 'Max 20x',
+  max_5x: 'Max 5x',
+  max: 'Max',
+  pro: 'Pro',
+  free: 'Free',
+})
+
+export function planTypeOf(src = {}) {
+  const plan = claudePlanOf(src)
+  if (!plan) return null
+  const seat = lower(src.seat_tier)
+  if (plan === 'team' || plan === 'enterprise') {
+    if (plan === 'enterprise') return 'enterprise'
+    if (/premium/.test(seat) || /^(?:team|enterprise)_tier_\d+$/.test(seat)) return 'team_premium'
+    if (/standard/.test(seat)) return 'team_standard'
+    return 'team'
+  }
+  if (plan === 'max') {
+    const m = /(?:^|_)claude_max_(5x|20x)(?:_|$)/.exec(lower(src.rate_limit_tier))
+    return m ? `max_${m[1]}` : 'max'
+  }
+  return PLAN_TYPE_LABELS[plan] ? plan : null
+}
+
+export function vmPlanType(vm) {
+  return planTypeOf(vmPlanFields(vm))
+}
+
 export function mergeTierMaps(prev = {}, next = {}) {
   const out = { ...prev }
   if (!next || typeof next !== 'object') return out

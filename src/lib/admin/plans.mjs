@@ -3,13 +3,12 @@
  *
  * 套餐给用户三个窗口上限:5 小时、7 天、Fable。每个窗口二选一:
  *   fixed —— limit 是美元花费上限(滚动窗口,按 usage_logs.total_cost 聚合);
- *   auto  —— 对齐某个 Claude 账号的对应窗口:窗口总额由 plan-calibration 按账号
- *     「分阶段增量反推」(总额 ≥ Δ网关花费 ÷ (Δ已用比例 + 1%),取所有阶段最大值),
- *     对齐同一账号的套餐共用;Fable 直接用官方 extra_usage 的月度上限(美分 → 美元)。
- *     每位成员在这个美元预算内各自计花费。
- * 任一窗口剩余不足 1% 即拒绝请求(“当前额度不足”)。总额还没校准出来时按无额度
- * 处理(唯一例外:账号窗口用量仍为 0 —— 窗口本来就是空的,按满额放行,
- * 否则第一笔花费永远不会发生、也就永远校准不出来)。
+ *   auto  —— 对齐一种账号套餐类型(Team 高级 / Team 标准 / Max 5x …,存为
+ *     account_id_* = 'tier:<类型>'):同类所有账号的读数一起推算一份窗口总额
+ *     (plan-calibration,加权中位斜率 + 上四分位)。旧套餐里的单个账号 id 仍可用
+ *     (按那个账号自己的读数推算),升级时迁移成该账号的类型。
+ *     每位成员在这个美元预算内各自计花费;总额不足 $5 或还没推算出来按 $5。
+ * 任一窗口剩余不足 1% 即拒绝请求(“当前额度不足”)。
  */
 
 import crypto from 'node:crypto'
@@ -17,6 +16,18 @@ import { resolveStoreDb } from '../db/database.mjs'
 import { PlansRepo } from '../db/repos/plans-repo.mjs'
 import { WINDOW_5H_MS, WINDOW_7D_MS, WINDOW_FABLE_MS, parseResetMs } from '../pool/quota-window.mjs'
 import { PlanCalibration, accountWindowNow, hasWeeklyFable, normUtil } from './plan-calibration.mjs'
+import { PLAN_TYPE_LABELS } from '../pool/quota-tiers.mjs'
+
+/** auto 窗口的对齐目标:'tier:<类型>' = 套餐类型,其余 = 单个账号 id(旧套餐)。 */
+export const PLAN_TYPE_PREFIX = 'tier:'
+export function alignTargetOf(value) {
+  const raw = String(value || '').trim()
+  if (raw.startsWith(PLAN_TYPE_PREFIX)) return { type: raw.slice(PLAN_TYPE_PREFIX.length) }
+  return raw ? { account: raw } : null
+}
+export function planTypeLabel(type) {
+  return PLAN_TYPE_LABELS[type] || type || '--'
+}
 
 export const PLAN_MODES = ['fixed', 'auto']
 // fable 模式额外支持的第三窗口;'off' = 未配置,fable 模型请求回退 5h/7d 门控。
@@ -93,6 +104,78 @@ export class PlanStore {
     return this.calibration.rebuildFromReadings(account, opts)
   }
 
+  /** vmId → 账号套餐类型(server 启动时注入,读槽位 profile)。 */
+  setPlanTypeResolver(fn) {
+    this.planTypeResolver = typeof fn === 'function' ? fn : null
+  }
+
+  planTypeOfAccount(account) {
+    if (!account?.vm_id || !this.planTypeResolver) return null
+    try {
+      return this.planTypeResolver(account.vm_id) || null
+    } catch {
+      return null
+    }
+  }
+
+  /** 某套餐类型当前的所有账号(有槽位的)。 */
+  typeMembers(type, accountsRepo) {
+    if (!type) return []
+    return (accountsRepo?.list?.() || []).filter((a) => a?.vm_id && this.planTypeOfAccount(a) === type)
+  }
+
+  /** 各套餐类型 → 账号列表。 */
+  planTypes(accountsRepo) {
+    const out = new Map()
+    for (const a of accountsRepo?.list?.() || []) {
+      const type = this.planTypeOfAccount(a)
+      if (!type || !a?.vm_id) continue
+      if (!out.has(type)) out.set(type, [])
+      out.get(type).push(a)
+    }
+    return out
+  }
+
+  /** 用同类所有账号的已存读数重算该类型的窗口总额。 */
+  rebuildTypeCalibration(type, { accountsRepo, usageRepo, now = Date.now() } = {}) {
+    return this.calibration.rebuild(`${PLAN_TYPE_PREFIX}${type}`, this.typeMembers(type, accountsRepo), { usageRepo, now })
+  }
+
+  /** 被任一套餐 auto 窗口对齐的套餐类型。 */
+  alignedTypes() {
+    const out = new Set()
+    for (const plan of this.list()) {
+      for (const k of PLAN_WINDOWS) {
+        const mode = k === 'fable' ? plan.mode_fable : plan[`mode_${k}`]
+        const t = mode === 'auto' ? alignTargetOf(plan[`account_id_${k}`]) : null
+        if (t?.type) out.add(t.type)
+      }
+    }
+    return out
+  }
+
+  /**
+   * 旧套餐按单个账号对齐 → 改成对齐该账号的套餐类型(一次性;找不到类型的保持原样)。
+   * 返回改动的窗口数。
+   */
+  migrateAlignToTypes(accountsRepo) {
+    let changed = 0
+    for (const plan of this.list()) {
+      const patch = {}
+      for (const k of PLAN_WINDOWS) {
+        const mode = k === 'fable' ? plan.mode_fable : plan[`mode_${k}`]
+        const t = mode === 'auto' ? alignTargetOf(plan[`account_id_${k}`]) : null
+        if (!t?.account) continue
+        const type = this.planTypeOfAccount(accountsRepo?.get?.(t.account))
+        if (!type) continue
+        patch[`account_id_${k}`] = `${PLAN_TYPE_PREFIX}${type}`
+        changed += 1
+      }
+      if (Object.keys(patch).length) this.update(plan.id, patch)
+    }
+    return changed
+  }
+
   /**
    * 用户在某套餐某窗口的当前窗口起点(ms);没有进行中的窗口返回 null。
    * 规则同官方 5 小时会话:用户在本套餐下第一笔有花费的请求开启窗口,窗口到期后
@@ -134,13 +217,15 @@ export class PlanStore {
     return active
   }
 
-  /** 被任一套餐 auto 窗口对齐的账号 id(校准循环只刷新这些账号的官方用量)。 */
+  /** 仍按单个账号对齐的旧套餐引用的账号 id。 */
   alignedAccountIds() {
     const ids = new Set()
     for (const plan of this.list()) {
-      if (plan.mode_5h === 'auto' && plan.account_id_5h) ids.add(plan.account_id_5h)
-      if (plan.mode_7d === 'auto' && plan.account_id_7d) ids.add(plan.account_id_7d)
-      if (plan.mode_fable === 'auto' && plan.account_id_fable) ids.add(plan.account_id_fable)
+      for (const k of PLAN_WINDOWS) {
+        const mode = k === 'fable' ? plan.mode_fable : plan[`mode_${k}`]
+        const t = mode === 'auto' ? alignTargetOf(plan[`account_id_${k}`]) : null
+        if (t?.account) ids.add(t.account)
+      }
     }
     return ids
   }
@@ -417,8 +502,14 @@ function assertPlanShape(rec) {
   for (const k of PLAN_WINDOWS) {
     if (k === 'fable' && rec.mode_fable === 'off') continue
     if (rec[`mode_${k}`] === 'auto' && !rec[`account_id_${k}`]) {
-      const err = new Error('自动对齐必须选择账号')
+      const err = new Error('自动对齐必须选择套餐类型')
       err.code = 'plan_account_required'
+      throw err
+    }
+    const target = rec[`mode_${k}`] === 'auto' ? alignTargetOf(rec[`account_id_${k}`]) : null
+    if (target?.type && !PLAN_TYPE_LABELS[target.type]) {
+      const err = new Error('未知的套餐类型')
+      err.code = 'plan_type_invalid'
       throw err
     }
     // Fable 固定额度可以是 0 = 本套餐不含 Fable 额度(Fable 请求不走这个套餐);5h/7d 必须 > 0。
@@ -481,9 +572,21 @@ function userWindow(plan, key, { userId, usageRepo, plansRepo, now, weeklyFable 
   return { since: new Date(start).toISOString(), reset: new Date(start + ms).toISOString(), idle: false }
 }
 
+/** 推算依据(管理员视图):正式/初步、累计跨度、期间花费、参与的窗口数与账号数。 */
+function calibrationView(cal) {
+  return {
+    quality: cal.quality,
+    basis_util: cal.basis_util,
+    basis_usd: cal.basis_usd,
+    series: cal.series || 0,
+    accounts: cal.accounts || 0,
+    updated_at: cal.updated_at,
+  }
+}
+
 const roundRatio = (n) => Math.round(Math.min(1, Math.max(0, n)) * 1e4) / 1e4
 
-function statusOf({ mode, state, usedUsd = null, cap = null, utilization = null, reset = null, label = '', accountId, calibration = null, idle = false, accountReset = null, floored = false }) {
+function statusOf({ mode, state, usedUsd = null, cap = null, utilization = null, reset = null, label = '', accountId, alignType = null, members = null, calibration = null, idle = false, accountReset = null, floored = false }) {
   const limited = cap != null && cap > 0
   const remaining = limited ? roundRatio((cap - (usedUsd || 0)) / cap) : state === 'fresh' || state === 'unset' ? null : 0
   return {
@@ -501,6 +604,7 @@ function statusOf({ mode, state, usedUsd = null, cap = null, utilization = null,
     reset_at: reset || null,
     label,
     ...(accountId ? { account_id: accountId } : {}),
+    ...(alignType ? { align_type: alignType, members: members ?? 0 } : {}),
     ...(calibration ? { calibration } : {}),
     ...(state === 'unset' ? { unset: true } : {}),
     ...(state === 'missing' ? { missing: true } : {}),
@@ -530,9 +634,12 @@ export function planWindowStatus(plan, windowKey, { userId, usageRepo, accountsR
   if (key === 'fable' && mode === 'off') return statusOf({ mode: 'off', state: 'unset' })
   // Fable 固定额度 0:套餐不含 Fable,fable 请求在这个套餐上一律拒绝(排队到下一个套餐)。
   if (key === 'fable' && mode === 'fixed' && !(Number(plan?.limit_fable) > 0)) return statusOf({ mode, state: 'none' })
-  // Team 高级席位:对齐账号有 Fable 7 天窗口 → 套餐的 Fable 窗口也按 7 天、按该窗口校准。
-  const fableAccount = key === 'fable' && mode === 'auto' ? accountsRepo?.get?.(plan.account_id_fable) || null : null
-  const weeklyFable = hasWeeklyFable(fableAccount)
+  const target = mode === 'auto' ? alignTargetOf(plan?.[`account_id_${key}`]) : null
+  // 对齐套餐类型:同类当前的所有账号。
+  const members = target?.type ? plansRepo?.typeMembers?.(target.type, accountsRepo) || [] : null
+  // Team 高级席位:有 Fable 7 天窗口 → 套餐的 Fable 窗口也按 7 天、按该窗口推算。
+  const fableAccount = key === 'fable' && target?.account ? accountsRepo?.get?.(target.account) || null : null
+  const weeklyFable = key === 'fable' && (members ? members.some(hasWeeklyFable) : hasWeeklyFable(fableAccount))
   const win = userWindow(plan, key, { userId, usageRepo, plansRepo, now, weeklyFable })
   const spendOpts = { planId: plan?.id || null, fableOnly: key === 'fable', excludeFable: key !== 'fable' && hasFableWindow(plan) }
   const usedUsd = win.idle || !win.since ? 0 : Number(usageRepo?.sumUserCost?.(userId, win.since, spendOpts)) || 0
@@ -540,7 +647,26 @@ export function planWindowStatus(plan, windowKey, { userId, usageRepo, accountsR
   if (mode !== 'auto') {
     return statusOf({ mode, state: 'ok', cap: Number(plan[`limit_${key}`]) || 0, ...own })
   }
-  const account = accountsRepo?.get?.(plan[`account_id_${key}`]) || null
+  if (target?.type) {
+    const base = { mode, label: planTypeLabel(target.type), alignType: target.type, members: members.length }
+    // 这一类账号一个都没有了 = 没有可依据的额度。
+    if (!members.length) return statusOf({ ...base, state: 'missing' })
+    if (key === 'fable' && !weeklyFable) return statusOf({ ...base, ...own, state: 'fable_disabled', utilization: 0 })
+    const live = (key === 'fable' ? members.filter(hasWeeklyFable) : members).map((a) => accountWindowNow(a, key, now))
+    const cal = plansRepo?.getCalibration?.(`${PLAN_TYPE_PREFIX}${target.type}`, key) || null
+    const estimated = cal?.cap_usd > 0 ? cal.cap_usd : 0
+    return statusOf({
+      ...base,
+      ...own,
+      state: 'ok',
+      floored: estimated < PLAN_AUTO_MIN_USD,
+      cap: withAutoFloor(estimated),
+      // 同类账号当前已用比例的平均值(仅展示)。
+      utilization: live.length ? live.reduce((n, w) => n + w.utilization, 0) / live.length : null,
+      calibration: cal ? calibrationView(cal) : null,
+    })
+  }
+  const account = accountsRepo?.get?.(target?.account) || null
   // 对齐账号已失效 = 没有可依据的额度:按无额度处理。
   if (!account) return statusOf({ mode, state: 'missing' })
   const label = account.name || account.email || account.account_id
@@ -558,9 +684,7 @@ export function planWindowStatus(plan, windowKey, { userId, usageRepo, accountsR
   const w = accountWindowNow(account, key, now)
   const cal = plansRepo?.getCalibration?.(account.account_id, key) || null
   const estimated = cal?.cap_usd > 0 ? cal.cap_usd : 0
-  const calibration = cal
-    ? { quality: cal.quality, basis_util: cal.basis_util, basis_usd: cal.basis_usd, updated_at: cal.updated_at }
-    : null
+  const calibration = cal ? calibrationView(cal) : null
   // 推算不足 $5(含还没推算出来)按 $5,超过按推算。
   const cap = withAutoFloor(estimated)
   return statusOf({
@@ -651,6 +775,33 @@ export function accountWindowEstimate(account, key, { plansRepo = null, now = Da
     quality: cal?.quality ?? null,
     basis_util: cal?.basis_util ?? null,
     basis_usd: cal?.basis_usd ?? null,
+    calibrated_at: cal?.updated_at ?? null,
+  }
+}
+
+/**
+ * 套餐编辑页的套餐类型额度:同类账号数、当前平均已用比例、推算的窗口总额及依据。
+ * Fable 只对有 Fable 周额度的类型(Team 高级)有意义。
+ */
+export function typeWindowEstimate(type, key, { plansRepo = null, accountsRepo = null, now = Date.now() } = {}) {
+  const members = plansRepo?.typeMembers?.(type, accountsRepo) || []
+  const scoped = key === 'fable' ? members.filter(hasWeeklyFable) : members
+  if (!scoped.length) return { members: members.length, enabled: false, estimate: null, effective: null }
+  const live = scoped.map((a) => accountWindowNow(a, key, now))
+  const cal = plansRepo?.getCalibration?.(`${PLAN_TYPE_PREFIX}${type}`, key) || null
+  return {
+    members: scoped.length,
+    enabled: true,
+    utilization: live.reduce((n, w) => n + w.utilization, 0) / live.length,
+    reset_at: null,
+    estimate: cal?.cap_usd > 0 ? cal.cap_usd : null,
+    effective: withAutoFloor(cal?.cap_usd),
+    min_usd: PLAN_AUTO_MIN_USD,
+    quality: cal?.quality ?? null,
+    basis_util: cal?.basis_util ?? null,
+    basis_usd: cal?.basis_usd ?? null,
+    series: cal?.series ?? 0,
+    accounts: cal?.accounts ?? 0,
     calibrated_at: cal?.updated_at ?? null,
   }
 }

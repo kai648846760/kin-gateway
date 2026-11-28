@@ -60,7 +60,7 @@ import { runVmTestChat } from './lib/admin/vm-test-chat.mjs'
 import { VmTestScheduleRunner } from './lib/admin/vm-test-schedule.mjs'
 import { StickyRouter } from './lib/pool/sticky-router.mjs'
 import { AccountQuota } from './lib/pool/account-quota.mjs'
-import { normalizeTiers } from './lib/pool/quota-tiers.mjs'
+import { normalizeTiers, vmPlanType } from './lib/pool/quota-tiers.mjs'
 import { setActiveVmResolver } from './lib/pool/credential-weight.mjs'
 import { ApiKeyStore, makeApiKeyGateError, parseKeyPlanIds } from './lib/admin/api-keys.mjs'
 import { keyScopeFromRequest, keyTierPolicyFromRecord } from './lib/admin/key-scope.mjs'
@@ -501,6 +501,8 @@ const apiScheduler = new ApiScheduler()
 apiScheduler.reload(apiEndpointStore.listRaw())
 const panelUsers = new PanelUserStore({ dataDir: cfg.paths.data, projectRoot: cfg.paths.project })
 const plansStore = new PlanStore({ dataDir: cfg.paths.data })
+// 套餐按账号套餐类型对齐:类型来自槽位 profile(Team 高级 / Team 标准 / Max 5x …)。
+plansStore.setPlanTypeResolver((vmId) => vmPlanType(getVm(cfg.paths.project, vmId)))
 try {
   panelUsers.bootstrapFromEnv(getPanelAdmin())
 } catch (e) {
@@ -1197,11 +1199,11 @@ function accountReadingMs(account) {
   const ts = [u.headers?.sampled_at, u.official?.updated_at, u.last_probe?.at].map((v) => Date.parse(v || '')).filter(Number.isFinite)
   return ts.length ? Math.max(...ts) : 0
 }
-// Estimator rule revisions: totals already stored under an older rule only ever
-// rise, so a too-low one would stick. Rebuild every account's totals from its
-// stored readings once per revision (v2: no 0% window-start anchor for an
-// account first seen mid-window).
-const PLAN_CALIBRATION_RULE = 2
+// Estimator rule revisions: rebuild every total from stored readings once per
+// revision (v2: no 0% window-start anchor for an account first seen mid-window;
+// v3: crossing-point weighted Theil–Sen + upper quartile, plans align to account
+// plan types instead of single accounts).
+const PLAN_CALIBRATION_RULE = 3
 const PLAN_CALIBRATION_RULE_KEY = 'plan_calibration_rule'
 let planCalibrationRuleChecked = false
 function rebuildPlanCalibrationsOnce() {
@@ -1210,42 +1212,69 @@ function rebuildPlanCalibrationsOnce() {
   try {
     const settings = new SettingsRepo()
     if (Number(settings.get(PLAN_CALIBRATION_RULE_KEY, 0)) >= PLAN_CALIBRATION_RULE) return
+    const migrated = plansStore.migrateAlignToTypes(accountQuota.repo)
     let rebuilt = 0
     for (const account of accountQuota.repo.list?.() || []) {
       if (!account?.vm_id) continue
       plansStore.rebuildCalibration(account, { usageRepo: requestLog.repo })
       rebuilt += 1
     }
+    const types = [...plansStore.planTypes(accountQuota.repo).keys()]
+    for (const type of types) {
+      plansStore.rebuildTypeCalibration(type, { accountsRepo: accountQuota.repo, usageRepo: requestLog.repo })
+    }
     settings.set(PLAN_CALIBRATION_RULE_KEY, PLAN_CALIBRATION_RULE)
-    console.log(JSON.stringify({ event: 'plan-calibration-rebuilt', rule: PLAN_CALIBRATION_RULE, accounts: rebuilt }))
+    console.log(
+      JSON.stringify({ event: 'plan-calibration-rebuilt', rule: PLAN_CALIBRATION_RULE, accounts: rebuilt, types, migrated_windows: migrated }),
+    )
   } catch (e) {
     planCalibrationRuleChecked = false
     console.warn('[plan-calibration] rebuild failed', e?.message || e)
   }
 }
+/** 套餐类型推算的全量重算间隔(账号换了类型、新增 / 删除账号也会跟上)。 */
+const PLAN_TYPE_REBUILD_MS = 10 * 60_000
+let planTypesRebuiltAt = 0
+function rebuildPlanType(type) {
+  try {
+    plansStore.rebuildTypeCalibration(type, { accountsRepo: accountQuota.repo, usageRepo: requestLog.repo })
+  } catch (e) {
+    console.warn('[plan-calibration] type rebuild failed', type, e?.message || e)
+  }
+}
 function planCalibrationTick(now = Date.now()) {
   rebuildPlanCalibrationsOnce()
-  for (const accountId of plansStore.alignedAccountIds()) {
-    const account = accountQuota.repo.get(accountId)
+  const alignedTypes = plansStore.alignedTypes()
+  const legacy = plansStore.alignedAccountIds()
+  const dirty = new Set()
+  // 记录所有账号的读数(同类账号的读数一起推算套餐类型的总额)。
+  for (const account of accountQuota.repo.list?.() || []) {
     if (!account?.vm_id) continue
+    const type = plansStore.planTypeOfAccount(account)
     try {
-      plansStore.observeAccount(account, { usageRepo: requestLog.repo, now })
+      if (plansStore.observeAccount(account, { usageRepo: requestLog.repo, now }) && type) dirty.add(type)
     } catch (e) {
-      console.warn('[plan-calibration] observe failed', accountId, e?.message || e)
+      console.warn('[plan-calibration] observe failed', account.account_id, e?.message || e)
     }
+    // 只给套餐依赖的账号补官方用量探测(不耗 token,但仍是一次 CLI 运行)。
+    if (!(type && alignedTypes.has(type)) && !legacy.has(account.account_id)) continue
     const readAt = accountReadingMs(account)
     const activeAt = requestLog.repo?.lastVmActivityMs?.(account.vm_id) || 0
     if (activeAt <= readAt || now - readAt < PLAN_CALIBRATION_PROBE_GAP_MS) continue
     if (planCalibrationProbing.has(account.vm_id)) continue
     planCalibrationProbing.add(account.vm_id)
+    const accountId = account.account_id
     Promise.resolve(panel.buildProbeOne({ cfg, accountQuota, id: account.vm_id, routingConfig }))
       .then(() => {
         const fresh = accountQuota.repo.get(accountId)
-        if (fresh) plansStore.observeAccount(fresh, { usageRepo: requestLog.repo })
+        if (fresh && plansStore.observeAccount(fresh, { usageRepo: requestLog.repo }) && type) rebuildPlanType(type)
       })
       .catch((e) => console.warn('[plan-calibration] usage probe failed', account.vm_id, e?.message || e))
       .finally(() => planCalibrationProbing.delete(account.vm_id))
   }
+  const full = now - planTypesRebuiltAt >= PLAN_TYPE_REBUILD_MS
+  if (full) planTypesRebuiltAt = now
+  for (const type of full ? plansStore.planTypes(accountQuota.repo).keys() : dirty) rebuildPlanType(type)
 }
 const { handleProtocol, handleSearch, handleImages } = createHandleProtocol({
   checkPlanQuota: planQuotaGate,

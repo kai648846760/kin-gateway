@@ -19,6 +19,9 @@ export type PlanCalibrationBasis = {
   basis_util: number
   /** 同一阶段内网关在该账号上的花费(美元)。 */
   basis_usd: number
+  /** 参与推算的窗口数 / 账号数(按套餐类型对齐时是同类所有账号)。 */
+  series?: number
+  accounts?: number
   updated_at: string
 }
 
@@ -52,6 +55,10 @@ export type PlanWindowStatus = {
   label: string
   missing?: boolean
   account_id?: string
+  /** 对齐的套餐类型(team_premium …);旧套餐按单个账号对齐时没有。 */
+  align_type?: string
+  /** 这一类当前有几个账号。 */
+  members?: number
 }
 
 export type PlanEstimate = {
@@ -67,6 +74,10 @@ export type PlanEstimate = {
   basis_usd?: number | null
   calibrated_at?: string | null
   enabled?: boolean
+  /** 套餐类型:同类账号数、参与推算的窗口数 / 账号数。 */
+  members?: number
+  series?: number
+  accounts?: number
 }
 
 export type Plan = {
@@ -129,4 +140,17 @@ export type PlanAccountOption = {
   windows?: Partial<Record<PlanWindowKey, PlanEstimate | null>>
 }
 
-export type PlanAccountsPayload = { items?: PlanAccountOption[] }
+/** 套餐对齐的单位:账号套餐类型(同类账号的官方额度相同,读数一起推算)。 */
+export type PlanTypeOption = {
+  type: string
+  /** 写进 account_id_* 的值:'tier:<type>'。 */
+  value: string
+  label: string
+  members: { vm_id: string; label: string }[]
+  windows?: Partial<Record<PlanWindowKey, PlanEstimate | null>>
+}
+
+export type PlanAccountsPayload = {
+  items?: PlanAccountOption[]
+  types?: PlanTypeOption[]
+}

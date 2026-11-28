@@ -3,14 +3,7 @@ import { isCodexVm } from '@/lib/vm-kind'
 import { claudeSeatShort, claudeTier } from '@/lib/vm-status'
 
 export type TierKey =
-  | 'free'
-  | 'pro'
-  | 'max'
-  | 'team'
-  | 'enterprise'
-  | 'codex'
-  | 'none'
-  | 'unknown'
+  'free' | 'pro' | 'max' | 'team' | 'enterprise' | 'codex' | 'none' | 'unknown'
 
 /**
  * 账号等级的视觉皮肤。等级轴与健康状态轴正交：
@@ -82,6 +75,16 @@ const SKIN: Record<
     badge:
       'bg-[color:var(--tier-codex-solid)] text-[color:var(--tier-codex-solid-fg)]',
   },
+}
+
+/** 套餐类型(team_premium / max_5x …)的徽标颜色,和虚拟机页的账号徽标一致。 */
+export function planTypeBadge(type: string): string {
+  if (type === 'team_premium') return SKIN.premium.badge
+  if (type === 'team_standard' || type === 'team') return SKIN.team.badge
+  if (type === 'enterprise') return SKIN.enterprise.badge
+  if (type.startsWith('max')) return SKIN.max.badge
+  if (type === 'pro') return SKIN.pro.badge
+  return NEUTRAL.badge
 }
 
 export function tierVisual(vm: Vm | undefined): TierVisual {

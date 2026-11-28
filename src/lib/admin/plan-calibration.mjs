@@ -1,19 +1,19 @@
 /**
- * 套餐 auto 窗口的总额校准(按账号 × 窗口;对齐同一账号的套餐共用一份)。
+ * 套餐 auto 窗口的总额校准。
  *
- * 官方 /usage 只给已用比例(整数百分比),不给美元。按「使用阶段」反推:同一窗口内
- * 两次读数 (u_a @ t_a) → (u_b @ t_b) 之间,网关在该账号上已完成请求的花费增量 Δs
- * 与已用比例增量 Δu:
+ * 官方 /usage 只给已用比例(整数百分比),不给美元。每个窗口里记下「每个整数百分比
+ * 第一次出现的时刻」,取那一刻网关在该账号上已完成请求的累计花费,得到一串
+ * (百分比, 累计花费) 点;两点之间的斜率 = 每 1% 额度对应的美元。
  *
- *     正式推算(Δu ≥ 5 个百分点):总额 = Δs / Δu
- *     初步推算(1–4 个百分点):  总额 = Δs / (Δu + 1%)   取整误差太大,保守估
+ * - 单个窗口:所有点两两求斜率,按百分比跨度加权取中位数(加权 Theil–Sen)。网关外
+ *   的用量(本人直接用 Claude Code)让一段比例上涨而网关没花钱,只会拉低少数几对,
+ *   中位数不受影响;跨度小的点对取整误差大,权重也小。
+ * - 多个窗口(同一账号的历史窗口,或同一套餐类型的所有账号):按跨度加权取上四分位。
+ *   被本人大量直接使用的账号整体偏低,取上四分位排除它们,又不像取最大值那样追噪声。
+ * - 跨度 ≥ 5 个百分点算正式推算;1–4 个百分点是初步推算,按 跨度/(跨度+1%) 保守打折。
  *
- * - 花费按「读数时刻前已结束的请求」算。读数在网关请求结束后立刻刷新,不能再留
- *   时间余量 —— 上一版留了 2 分钟,恰好把造成这次增长的请求全排除了,算出 $0.0158。
- * - 网关外的用量(本人直接用 Claude Code、网关上线前的用量)只会让 Δu 变大 → 估算
- *   偏低;所以取所有阶段里最大的那个,用量涨得越多越准。
- * - 有正式推算就只用正式推算;初步推算只在还没有正式推算时顶上,避免卡死。
- * - 窗口起点本身是一个读数(0%,花费 0)。
+ * 旧算法(所有阶段对取最大、终点取「该比例最后一次见到」)每段多算了近 1 个百分点的
+ * 花费,又在几十个噪声样本里挑最大,线上系统性偏高 45%–90%。
  */
 
 import { WINDOW_5H_MS, WINDOW_7D_MS, parseResetMs } from '../pool/quota-window.mjs'
@@ -33,6 +33,11 @@ export const ANCHOR_MAX_FIRST_DELAY = 0.1
 const ANCHOR_MIN_DELAY_MS = 30 * 60_000
 /** 同一窗口 reset 的抖动容差(官方 resets_at 带请求时刻的亚秒尾数)。 */
 const RESET_TOLERANCE_MS = 10 * 60_000
+const DAY_MS = 24 * 3600_000
+/** 读数保留多久(推算用这段时间里的所有窗口)。 */
+const RETENTION_MS = { '5h': 7 * DAY_MS, '7d': 28 * DAY_MS, fable: 28 * DAY_MS }
+/** 多窗口汇总取的分位数(上四分位)。 */
+export const POOL_QUANTILE = 0.75
 
 function windowMs(key) {
   return key === '5h' ? WINDOW_5H_MS : WINDOW_7D_MS
@@ -111,59 +116,92 @@ export function accountWindowNow(account, key, now = Date.now()) {
   return { utilization: elapsed ? 0 : normUtil(official.utilization ?? official.utilization_pct) || 0, reset, elapsed }
 }
 
+/** [[value, weight], …] 的加权分位数(q ∈ [0,1])。 */
+export function weightedQuantile(pairs, q) {
+  const list = pairs.filter(([v, w]) => Number.isFinite(v) && w > 0).sort((a, b) => a[0] - b[0])
+  if (!list.length) return null
+  const total = list.reduce((n, [, w]) => n + w, 0)
+  let acc = 0
+  for (const [v, w] of list) {
+    acc += w
+    if (acc >= total * q - 1e-12) return v
+  }
+  return list[list.length - 1][0]
+}
+
 /**
- * 纯函数:给定窗口读数与花费明细,求正式推算与初步推算各自的最大值。
- * points: [{ u, first, last }](同一窗口,u 为 0..1);rows: [{ start, end, cost }]。
- * 返回 { solid, provisional },各为 { cap, du, ds, from, to } 或 null。
+ * 一个窗口的百分比跨越点:[{ u, s, t }](u 0..1,s = 那一刻已完成请求的累计花费)。
+ * points: [{ u, first }](同一窗口的读数);rows: [{ start, end, cost }]。
+ * 窗口起点(0%,花费 0)只有在网关从窗口开头就在看这个账号时才算一个点:第一次读数
+ * 本身接近 0,或来得足够早。账号中途接入(第一次读数已是 47%)时 0%→47% 几乎全是
+ * 接入前的用量,当成网关花费换来的会把总额算低几十倍。
  */
-export function bestCapEstimate(
-  points,
-  rows,
-  {
-    windowStart,
-    windowMs: spanMs = null,
-    eps = CALIBRATION_EPS,
-    minDu = CALIBRATION_MIN_DU,
-    solidDu = CALIBRATION_SOLID_DU,
-  } = {},
-) {
+export function windowCrossings(points, rows, { windowStart, windowMs: spanMs = null } = {}) {
   const seen = points.filter((p) => Number.isFinite(p.first) && p.first >= windowStart).sort((a, b) => a.first - b.first)
-  // 窗口起点(0%)只有在网关从窗口开头就在看这个账号时才是读数:第一次读数本身接近 0,
-  // 或来得足够早。账号中途接入网关时(第一次读数已是 47%、窗口已过去几天),
-  // 0% → 47% 的增长几乎全是接入前的用量,当成网关花费换来的会把总额算低几十倍。
+  if (!seen.length) return []
   const earliest = seen[0]
   const watchedFromStart =
-    !earliest ||
     earliest.u <= ANCHOR_MAX_FIRST_UTIL + 1e-9 ||
     (Number.isFinite(spanMs) &&
       spanMs > 0 &&
       earliest.first - windowStart <= Math.max(spanMs * ANCHOR_MAX_FIRST_DELAY, ANCHOR_MIN_DELAY_MS))
-  const anchors = [...(watchedFromStart ? [{ u: 0, first: windowStart, last: windowStart }] : []), ...seen].sort(
-    (a, b) => a.u - b.u || a.first - b.first,
-  )
-  const doneBy = (t) => rows.reduce((s, r) => (r.end <= t ? s + r.cost : s), 0)
-  // 起点:每个比例值最早见到的时刻;终点:最后见到的时刻(同一比例下计入的花费最多)。
-  const from = anchors.map((p) => ({ u: p.u, t: p.first, s: doneBy(p.first) }))
-  const to = anchors.map((p) => ({ u: p.u, t: p.last, s: doneBy(p.last) }))
-  let solid = null
-  let provisional = null
-  for (const b of to) {
-    for (const a of from) {
-      const du = b.u - a.u
+  const own = rows.filter((r) => r.start >= windowStart)
+  const doneBy = (t) => own.reduce((n, r) => (r.end <= t ? n + r.cost : n), 0)
+  const out = watchedFromStart && earliest.u > 1e-9 ? [{ u: 0, s: 0, t: windowStart }] : []
+  let top = -1
+  for (const p of seen) {
+    // 比例只会涨;来源混用时偶尔读到更低的值,丢掉。
+    if (p.u <= top + 1e-9) continue
+    top = p.u
+    out.push({ u: p.u, s: doneBy(p.first), t: p.first })
+  }
+  return out
+}
+
+/** 一个窗口的总额推算:{ cap, span, spend, n, from, to };没有信息量时 null。 */
+export function seriesCap(crossings, { minDu = CALIBRATION_MIN_DU } = {}) {
+  if (!Array.isArray(crossings) || crossings.length < 2) return null
+  const first = crossings[0]
+  const last = crossings[crossings.length - 1]
+  const span = last.u - first.u
+  const spend = last.s - first.s
+  if (span < minDu - 1e-9 || !(spend > 0)) return null
+  const pairs = []
+  for (let i = 0; i < crossings.length; i++) {
+    for (let j = i + 1; j < crossings.length; j++) {
+      const du = crossings[j].u - crossings[i].u
       // 比例来自万分比整数,浮点相减会出现 0.00999…,留 1e-9 容差。
-      if (du < minDu - 1e-9 || b.t <= a.t) continue
-      const ds = b.s - a.s
-      if (!(ds > 0)) continue
-      if (du >= solidDu - 1e-9) {
-        const cap = ds / du
-        if (!solid || cap > solid.cap) solid = { cap, du, ds, from: a.t, to: b.t }
-      } else {
-        const cap = ds / (du + eps)
-        if (!provisional || cap > provisional.cap) provisional = { cap, du, ds, from: a.t, to: b.t }
-      }
+      if (du < minDu - 1e-9) continue
+      pairs.push([(crossings[j].s - crossings[i].s) / du, du])
     }
   }
-  return { solid, provisional }
+  const cap = weightedQuantile(pairs, 0.5)
+  if (!(cap > 0)) return null
+  return { cap, span, spend, n: crossings.length, from: first.t, to: last.t }
+}
+
+/**
+ * 多个窗口汇总:有正式推算(跨度 ≥ 5 个百分点)就只用正式的;否则用初步推算并打折。
+ * series: [{ cap, span, spend, account_id? }]。返回 { cap, quality, series, accounts, span, spend } 或 null。
+ */
+export function pooledCap(series, { quantile = POOL_QUANTILE, eps = CALIBRATION_EPS, solidDu = CALIBRATION_SOLID_DU } = {}) {
+  const valid = (series || []).filter((x) => x && x.cap > 0 && x.span > 0)
+  if (!valid.length) return null
+  const solid = valid.filter((x) => x.span >= solidDu - 1e-9)
+  const use = solid.length ? solid : valid
+  const cap = weightedQuantile(
+    use.map((x) => [solid.length ? x.cap : (x.cap * x.span) / (x.span + eps), x.span]),
+    quantile,
+  )
+  if (!(cap > 0)) return null
+  return {
+    cap,
+    quality: solid.length ? 'solid' : 'provisional',
+    series: use.length,
+    accounts: new Set(use.map((x) => x.account_id || '')).size,
+    span: use.reduce((n, x) => n + x.span, 0),
+    spend: use.reduce((n, x) => n + x.spend, 0),
+  }
 }
 
 const round4 = (n) => Math.round(Number(n) * 1e4) / 1e4
@@ -186,6 +224,7 @@ export class PlanCalibration {
     const solid = Number(row.cap_usd) || 0
     const provisional = Number(row.provisional_cap_usd) || 0
     if (!(solid > 0) && !(provisional > 0)) return null
+    const extra = { series: Number(row.series) || 0, accounts: Number(row.accounts) || 0, updated_at: row.updated_at }
     // 有正式推算就只用正式推算;初步推算只在还没有正式推算时顶上。
     return solid > 0
       ? {
@@ -196,7 +235,7 @@ export class PlanCalibration {
           window_reset: Number(row.window_reset) || 0,
           sample_from: Number(row.sample_from) || 0,
           sample_to: Number(row.sample_to) || 0,
-          updated_at: row.updated_at,
+          ...extra,
         }
       : {
           cap_usd: provisional,
@@ -206,11 +245,11 @@ export class PlanCalibration {
           window_reset: Number(row.window_reset) || 0,
           sample_from: 0,
           sample_to: 0,
-          updated_at: row.updated_at,
+          ...extra,
         }
   }
 
-  /** 管理员「重新校准」:清掉该账号的校准与读数,从下一次读数重新累计。 */
+  /** 管理员「重新校准」(按账号对齐的旧套餐):清掉该账号的校准与读数,从下一次读数重新累计。 */
   reset(accountId) {
     const id = String(accountId || '')
     this.db.prepare('DELETE FROM plan_calibrations WHERE account_id = ?').run(id)
@@ -219,13 +258,13 @@ export class PlanCalibration {
   }
 
   /**
-   * 记录账号当前读数,读数有变化时重算校准。返回本次是否有窗口的总额变大。
-   * 调用方:每 60s 的校准循环 + 官方用量刷新之后。
+   * 记录账号当前读数;有新读数时重算这个账号自己的推算(账号列表的参考值、按账号
+   * 对齐的旧套餐)。返回是否记下了新读数——调用方据此重算该账号所属套餐类型。
    */
   observe(account, { usageRepo, now = Date.now() } = {}) {
     const accountId = account?.account_id
     if (!accountId || !account?.vm_id) return false
-    let raised = false
+    let changed = false
     for (const key of CALIBRATION_WINDOWS) {
       const r = accountReading(account, key)
       if (!r) continue
@@ -233,33 +272,107 @@ export class PlanCalibration {
       const seenKey = `${r.resetMs}|${Math.round(r.utilization * 1e4)}|${r.sampledAt}`
       if (this._seen.get(memo) === seenKey) continue
       this._seen.set(memo, seenKey)
-      this._record(accountId, key, r)
-      if (this._recompute(account, key, r.resetMs, { usageRepo, now })) raised = true
+      if (this._record(accountId, key, r, now)) changed = true
     }
-    return raised
+    if (changed) this.rebuild(accountId, [account], { usageRepo, now })
+    return changed
+  }
+
+  /** 用已存读数重算一个账号自己的推算(替换旧值)。 */
+  rebuildFromReadings(account, opts = {}) {
+    if (!account?.account_id || !account?.vm_id) return false
+    return this.rebuild(account.account_id, [account], opts)
   }
 
   /**
-   * 用已存的读数重算该账号所有窗口的总额(替换,不取最大值)。估算规则改动后
-   * 用它纠正以前按旧规则算出、只增不减而卡住的偏低总额。
+   * 用一组账号的已存读数重算,结果写到 calibration 行 `key`(账号 id,或 `tier:<套餐类型>`)。
+   * 每次都是替换,不取最大值。返回是否有窗口推算出总额。
    */
-  rebuildFromReadings(account, { usageRepo, now = Date.now() } = {}) {
-    const accountId = account?.account_id
-    if (!accountId || !account?.vm_id) return false
-    this.db.prepare('DELETE FROM plan_calibrations WHERE account_id = ?').run(accountId)
+  rebuild(key, accounts, { usageRepo, now = Date.now() } = {}) {
+    const id = String(key || '')
+    if (!id) return false
     let any = false
-    for (const key of CALIBRATION_WINDOWS) {
-      const latest = this.db
-        .prepare('SELECT MAX(window_reset) AS r FROM plan_usage_readings WHERE account_id = ? AND window_key = ?')
-        .get(accountId, key)
-      const resetMs = Number(latest?.r)
-      if (!Number.isFinite(resetMs) || resetMs <= 0) continue
-      if (this._recompute(account, key, resetMs, { usageRepo, now })) any = true
+    for (const windowKey of CALIBRATION_WINDOWS) {
+      const series = []
+      for (const account of accounts || []) {
+        if (!account?.account_id || !account?.vm_id) continue
+        for (const one of this.seriesFor(account, windowKey, { usageRepo, now })) {
+          series.push({ ...one, account_id: account.account_id })
+        }
+      }
+      const pooled = pooledCap(series)
+      if (!pooled) {
+        this.db.prepare('DELETE FROM plan_calibrations WHERE account_id = ? AND window_key = ?').run(id, windowKey)
+        continue
+      }
+      any = true
+      const solid = pooled.quality === 'solid'
+      const from = Math.min(...series.map((x) => x.from).filter(Number.isFinite))
+      const to = Math.max(...series.map((x) => x.to).filter(Number.isFinite))
+      this.db
+        .prepare(
+          `INSERT INTO plan_calibrations (account_id, window_key, cap_usd, basis_util, basis_usd, window_reset, sample_from, sample_to,
+             provisional_cap_usd, provisional_basis_util, provisional_basis_usd, series, accounts, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (account_id, window_key) DO UPDATE SET
+             cap_usd = excluded.cap_usd, basis_util = excluded.basis_util, basis_usd = excluded.basis_usd,
+             window_reset = excluded.window_reset, sample_from = excluded.sample_from, sample_to = excluded.sample_to,
+             provisional_cap_usd = excluded.provisional_cap_usd, provisional_basis_util = excluded.provisional_basis_util,
+             provisional_basis_usd = excluded.provisional_basis_usd, series = excluded.series, accounts = excluded.accounts,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          id,
+          windowKey,
+          solid ? round4(pooled.cap) : 0,
+          solid ? round4(pooled.span) : 0,
+          solid ? round4(pooled.spend) : 0,
+          0,
+          Number.isFinite(from) ? Math.round(from) : 0,
+          Number.isFinite(to) ? Math.round(to) : 0,
+          solid ? 0 : round4(pooled.cap),
+          solid ? 0 : round4(pooled.span),
+          solid ? 0 : round4(pooled.spend),
+          pooled.series,
+          pooled.accounts,
+          new Date(now).toISOString(),
+        )
     }
     return any
   }
 
-  _record(accountId, key, r) {
+  /** 一个账号某窗口类型的所有历史窗口推算:[{ cap, span, spend, n, from, to }]。 */
+  seriesFor(account, windowKey, { usageRepo, now = Date.now() } = {}) {
+    const ms = windowMs(windowKey)
+    const rows = this.db
+      .prepare(
+        'SELECT window_reset, util_bp, first_at FROM plan_usage_readings WHERE account_id = ? AND window_key = ? AND window_reset > ? ORDER BY window_reset',
+      )
+      .all(account.account_id, windowKey, now - RETENTION_MS[windowKey] - ms)
+    if (!rows.length) return []
+    const groups = new Map()
+    for (const r of rows) {
+      const reset = Number(r.window_reset)
+      if (!groups.has(reset)) groups.set(reset, [])
+      groups.get(reset).push({ u: Number(r.util_bp) / 1e4, first: Number(r.first_at) })
+    }
+    const resets = [...groups.keys()].sort((a, b) => a - b)
+    // 窗口起点:reset − 窗口长度,但不早于上一个窗口的 reset(避免把上个窗口的花费算进来)。
+    const starts = resets.map((reset, i) => Math.max(reset - ms, i ? resets[i - 1] : 0))
+    // Fable 窗口只看 fable 花费;5h/7d 在 Fable 是全模型子额度的账号上也算 fable 花费。
+    const fable = windowKey === 'fable' ? 'only' : hasWeeklyFable(account) ? 'include' : 'exclude'
+    const spend =
+      usageRepo?.listVmSpendRows?.(account.vm_id, new Date(Math.min(...starts)).toISOString(), { fable }) || []
+    const out = []
+    resets.forEach((reset, i) => {
+      const est = seriesCap(windowCrossings(groups.get(reset), spend, { windowStart: starts[i], windowMs: ms }))
+      if (est) out.push(est)
+    })
+    return out
+  }
+
+  /** 记一条读数;返回是否是新的(同一比例已有读数时只更新首次/最后见到的时间)。 */
+  _record(accountId, key, r, now = Date.now()) {
     const bp = Math.round(r.utilization * 1e4)
     // 同一窗口 reset 抖动归并到已存的那个值上。
     const existing = this.db
@@ -268,6 +381,11 @@ export class PlanCalibration {
       )
       .get(accountId, key, r.resetMs - RESET_TOLERANCE_MS, r.resetMs + RESET_TOLERANCE_MS)
     const windowReset = existing ? Number(existing.window_reset) : r.resetMs
+    const before = this.db
+      .prepare(
+        'SELECT first_at FROM plan_usage_readings WHERE account_id = ? AND window_key = ? AND window_reset = ? AND util_bp = ?',
+      )
+      .get(accountId, key, windowReset, bp)
     this.db
       .prepare(
         `INSERT INTO plan_usage_readings (account_id, window_key, window_reset, util_bp, first_at, last_at)
@@ -277,68 +395,10 @@ export class PlanCalibration {
            last_at = CASE WHEN excluded.last_at > plan_usage_readings.last_at THEN excluded.last_at ELSE plan_usage_readings.last_at END`,
       )
       .run(accountId, key, windowReset, bp, r.sampledAt, r.sampledAt)
-    // 只保留最近两个窗口长度的读数。
     this.db
       .prepare('DELETE FROM plan_usage_readings WHERE account_id = ? AND window_key = ? AND window_reset < ?')
-      .run(accountId, key, r.resetMs - 2 * windowMs(key) - RESET_TOLERANCE_MS)
-  }
-
-  _recompute(account, key, resetMs, { usageRepo, now }) {
-    const accountId = account.account_id
-    const ms = windowMs(key)
-    const lo = resetMs - RESET_TOLERANCE_MS
-    const hi = resetMs + RESET_TOLERANCE_MS
-    const rows = this.db
-      .prepare(
-        'SELECT window_reset, util_bp, first_at, last_at FROM plan_usage_readings WHERE account_id = ? AND window_key = ? AND window_reset BETWEEN ? AND ?',
-      )
-      .all(accountId, key, lo, hi)
-    if (!rows.length) return false
-    const windowReset = Number(rows[0].window_reset)
-    // 窗口起点:reset − 窗口长度,但不早于上一个窗口的 reset(避免把上个窗口的花费算进来)。
-    const prev = this.db
-      .prepare('SELECT MAX(window_reset) AS r FROM plan_usage_readings WHERE account_id = ? AND window_key = ? AND window_reset < ?')
-      .get(accountId, key, lo)
-    const windowStart = Math.max(windowReset - ms, Number(prev?.r) || 0)
-    const points = rows.map((p) => ({ u: Number(p.util_bp) / 1e4, first: Number(p.first_at), last: Number(p.last_at) }))
-    // Fable 窗口只看 fable 花费;5h/7d 在 Fable 是全模型子额度的账号上也算 fable 花费。
-    const fable = key === 'fable' ? 'only' : hasWeeklyFable(account) ? 'include' : 'exclude'
-    const spend = usageRepo?.listVmSpendRows?.(account.vm_id, new Date(windowStart).toISOString(), { fable }) || []
-    const { solid, provisional } = bestCapEstimate(points, spend, { windowStart, windowMs: ms })
-    if (!solid && !provisional) return false
-    const row =
-      this.db.prepare('SELECT * FROM plan_calibrations WHERE account_id = ? AND window_key = ?').get(accountId, key) || null
-    const curSolid = Number(row?.cap_usd) || 0
-    const curProv = Number(row?.provisional_cap_usd) || 0
-    const nextSolid = solid && solid.cap > curSolid ? solid : null
-    const nextProv = provisional && provisional.cap > curProv ? provisional : null
-    if (!nextSolid && !nextProv) return false
-    const pick = (next, cur, field) => (next ? round4(next[field]) : Number(cur?.[field]) || 0)
-    this.db
-      .prepare(
-        `INSERT INTO plan_calibrations (account_id, window_key, cap_usd, basis_util, basis_usd, window_reset, sample_from, sample_to,
-           provisional_cap_usd, provisional_basis_util, provisional_basis_usd, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (account_id, window_key) DO UPDATE SET
-           cap_usd = excluded.cap_usd, basis_util = excluded.basis_util, basis_usd = excluded.basis_usd,
-           window_reset = excluded.window_reset, sample_from = excluded.sample_from, sample_to = excluded.sample_to,
-           provisional_cap_usd = excluded.provisional_cap_usd, provisional_basis_util = excluded.provisional_basis_util,
-           provisional_basis_usd = excluded.provisional_basis_usd, updated_at = excluded.updated_at`,
-      )
-      .run(
-        accountId,
-        key,
-        nextSolid ? round4(nextSolid.cap) : curSolid,
-        nextSolid ? round4(nextSolid.du) : Number(row?.basis_util) || 0,
-        nextSolid ? round4(nextSolid.ds) : Number(row?.basis_usd) || 0,
-        nextSolid ? windowReset : Number(row?.window_reset) || windowReset,
-        nextSolid ? Math.round(nextSolid.from) : Number(row?.sample_from) || 0,
-        nextSolid ? Math.round(nextSolid.to) : Number(row?.sample_to) || 0,
-        nextProv ? round4(nextProv.cap) : curProv,
-        pick(nextProv && { du: nextProv.du }, { du: row?.provisional_basis_util }, 'du'),
-        pick(nextProv && { ds: nextProv.ds }, { ds: row?.provisional_basis_usd }, 'ds'),
-        new Date(now).toISOString(),
-      )
-    return true
+      .run(accountId, key, now - RETENTION_MS[key] - windowMs(key) - RESET_TOLERANCE_MS)
+    // 新的比例,或同一比例更早见到(首次出现时刻决定跨越点)才影响推算。
+    return !before || r.sampledAt < Number(before.first_at)
   }
 }

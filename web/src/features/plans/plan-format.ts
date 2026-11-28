@@ -94,19 +94,48 @@ export function windowSummary(st?: PlanWindowStatus | null): string {
   const state = windowState(st)
   if (state === 'unset') return '未配置'
   if (state === 'none') return '不含 Fable 额度(Fable 请求不走这个套餐)'
-  if (state === 'fable_disabled') return '账号未开通 Fable 额度(按无额度)'
+  if (state === 'fable_disabled')
+    return st.align_type
+      ? `${st.label} 没有 Fable 周额度(按无额度)`
+      : '账号未开通 Fable 额度(按无额度)'
   if (st.mode === 'auto') {
-    if (state === 'missing') return '对齐账号已失效(按无额度)'
-    const base = `对齐 ${st.label || st.account_id || '--'}`
+    if (state === 'missing')
+      return st.align_type
+        ? `对齐的 ${st.label} 账号已经没有了(按无额度)`
+        : '对齐账号已失效(按无额度)'
+    const base = alignedWho(st)
     if (state === 'pending')
       return `${base} · 总额校准中,暂按无额度 · 账号已用 ${pct(st.utilization)}`
     if (state === 'fresh') return `${base} · 账号窗口未开始使用,按满额放行`
     const basis = st.calibration
-      ? `(${st.calibration.quality === 'provisional' ? '初步推算,' : ''}依据:账号用量 +${pct(st.calibration.basis_util)} 期间网关花费 ${usd(st.calibration.basis_usd)})`
+      ? `(${st.calibration.quality === 'provisional' ? '初步推算,' : ''}依据:${basisText(st.calibration)})`
       : ''
-    return `${base} · 推算总额 ${usd(st.limit ?? 0)}${basis} · 账号已用 ${pct(st.utilization)}`
+    return `${base} · 推算总额 ${usd(st.limit ?? 0)}${basis} · ${usedWord(st)} ${pct(st.utilization)}`
   }
   return `固定 ${usd(st.limit ?? 0)}`
+}
+
+/** 「对齐 Team 高级(6 个号)」;旧套餐按单个账号对齐时是账号名。 */
+function alignedWho(st: PlanWindowStatus): string {
+  return st.align_type
+    ? `对齐 ${st.label}(${st.members ?? 0} 个号)`
+    : `对齐 ${st.label || st.account_id || '--'}`
+}
+
+function usedWord(st: PlanWindowStatus): string {
+  return st.align_type ? '平均已用' : '账号已用'
+}
+
+/** 推算依据:「3 个号 · 7 个窗口,累计 +41% 期间网关花 US$52.10」。 */
+export function basisText(c: {
+  basis_util: number
+  basis_usd: number
+  series?: number
+  accounts?: number
+}): string {
+  const scope =
+    c.accounts && c.series ? `${c.accounts} 个号 · ${c.series} 个窗口,` : ''
+  return `${scope}累计 +${pct(c.basis_util)} 期间网关花 ${usd(c.basis_usd)}`
 }
 
 /** 管理员表格单元格的分行展示:主数字 / 对齐账号与当前用量 / 推算依据。 */
@@ -124,11 +153,21 @@ export function windowCellParts(st?: PlanWindowStatus | null): WindowCellParts {
   if (state === 'none')
     return { main: NO_QUOTA_TEXT, sub: '不含 Fable 额度', muted: true }
   if (state === 'fable_disabled')
-    return { main: '无额度', sub: '账号未开通 Fable 额度', warn: true }
+    return {
+      main: '无额度',
+      sub: st.align_type
+        ? `${st.label} 没有 Fable 周额度`
+        : '账号未开通 Fable 额度',
+      warn: true,
+    }
   if (state === 'missing')
-    return { main: '无额度', sub: '对齐账号已失效', warn: true }
+    return {
+      main: '无额度',
+      sub: st.align_type ? `${st.label} 账号已经没有了` : '对齐账号已失效',
+      warn: true,
+    }
   if (st.mode !== 'auto') return { main: usd(st.limit ?? 0), sub: '固定额度' }
-  const sub = `对齐 ${st.label || st.account_id || '--'} · 账号已用 ${pct(st.utilization)}`
+  const sub = `${alignedWho(st)} · ${usedWord(st)} ${pct(st.utilization)}`
   if (state === 'pending')
     return { main: '校准中', sub, hint: '推算出来前按无额度', warn: true }
   if (state === 'fresh')
@@ -141,9 +180,7 @@ export function windowCellParts(st?: PlanWindowStatus | null): WindowCellParts {
       hint: c ? '推算不足 $5,按下限 $5' : '尚未推算出总额,按下限 $5',
     }
   }
-  const basis = c
-    ? `账号 +${pct(c.basis_util)} 期间网关花 ${usd(c.basis_usd)}`
-    : undefined
+  const basis = c ? basisText(c) : undefined
   if (c?.quality === 'provisional')
     return {
       main: `${usd(st.limit ?? 0)}(初步)`,

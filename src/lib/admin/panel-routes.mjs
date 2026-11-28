@@ -146,7 +146,7 @@ import {
   ownerScopeFromApiKey,
   vmOwnerId,
 } from './resource-owner.mjs'
-import { accountWindowEstimate, planWindowStatus } from './plans.mjs'
+import { accountWindowEstimate, alignTargetOf, planTypeLabel, planWindowStatus, typeWindowEstimate } from './plans.mjs'
 import { servePoolSeatStream } from './pool-seat-stream.mjs'
 import { logsToCsv, logsToJsonl } from './request-log.mjs'
 import {
@@ -1886,11 +1886,19 @@ export function createPanelHandler(ctx) {
             '7d': planWindowStatus(plan, '7d', planDeps),
             fable: planWindowStatus(plan, 'fable', planDeps),
           },
-          estimates: {
-            '5h': plan.mode_5h === 'auto' ? accountWindowEstimate(accountQuota.repo.get(plan.account_id_5h), '5h', planDeps) : null,
-            '7d': plan.mode_7d === 'auto' ? accountWindowEstimate(accountQuota.repo.get(plan.account_id_7d), '7d', planDeps) : null,
-            fable: plan.mode_fable === 'auto' ? accountWindowEstimate(accountQuota.repo.get(plan.account_id_fable), 'fable', planDeps) : null,
-          },
+          estimates: Object.fromEntries(
+            ['5h', '7d', 'fable'].map((k) => {
+              const mode = k === 'fable' ? plan.mode_fable : plan[`mode_${k}`]
+              const target = mode === 'auto' ? alignTargetOf(plan[`account_id_${k}`]) : null
+              if (!target) return [k, null]
+              return [
+                k,
+                target.type
+                  ? typeWindowEstimate(target.type, k, planDeps)
+                  : accountWindowEstimate(accountQuota.repo.get(target.account), k, planDeps),
+              ]
+            }),
+          ),
           assigned_users: (plansStore?.assignedUserIds(plan.id) || []).length,
         })
         if (req.method === 'GET' && p === '/api/panel/plans') {
@@ -1909,11 +1917,36 @@ export function createPanelHandler(ctx) {
                 fable: accountWindowEstimate(a, 'fable', planDeps),
               },
             }))
-          return json(res, 200, panel.ok({ items }))
+          // 套餐对齐的单位:账号套餐类型(同类账号的官方额度相同,读数一起推算)。
+          const types = [...(plansStore?.planTypes?.(accountQuota?.repo) || new Map()).entries()]
+            .map(([type, members]) => ({
+              type,
+              value: `tier:${type}`,
+              label: planTypeLabel(type),
+              members: members
+                .map((a) => ({ vm_id: a.vm_id, label: a.name || a.email || a.account_id }))
+                .sort((x, y) => String(x.vm_id).localeCompare(String(y.vm_id), undefined, { numeric: true })),
+              windows: {
+                '5h': typeWindowEstimate(type, '5h', planDeps),
+                '7d': typeWindowEstimate(type, '7d', planDeps),
+                fable: typeWindowEstimate(type, 'fable', planDeps),
+              },
+            }))
+            .sort((x, y) => y.members.length - x.members.length || x.label.localeCompare(y.label))
+          return json(res, 200, panel.ok({ items, types }))
         }
-        // 重新校准:清掉该账号的总额校准与读数,从下一次读数重新累计(估算异常时用)。
+        // 重新校准。按类型对齐:用已存读数立即重算(不丢数据);按账号对齐(旧套餐):
+        // 清掉该账号的总额校准与读数,从下一次读数重新累计。
         if (req.method === 'POST' && p === '/api/panel/plans/recalibrate') {
           const body = await readBody(req, 4096).catch(() => ({}))
+          const type = String(body?.type || '').trim()
+          if (type) {
+            if (!plansStore.typeMembers(type, accountQuota?.repo).length) {
+              return json(res, 404, { ok: false, error: { message: '这一类账号已经没有了', code: 'plan_type_empty' } })
+            }
+            const any = plansStore.rebuildTypeCalibration(type, { accountsRepo: accountQuota?.repo, usageRepo: requestLog?.repo ?? null })
+            return json(res, 200, panel.ok({ type, estimated: !!any }))
+          }
           const accountId = String(body?.account_id || '').trim()
           const account = accountId ? accountQuota?.repo?.get?.(accountId) : null
           if (!account) return json(res, 404, { ok: false, error: { message: '账号不存在', code: 'account_not_found' } })
