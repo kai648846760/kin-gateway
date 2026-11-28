@@ -1,5 +1,5 @@
-import { useEffect } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useRef } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   createFileRoute,
   redirect,
@@ -12,7 +12,6 @@ import { hasSession } from '@/lib/session'
 import { AuthenticatedLayout } from '@/components/layout/authenticated-layout'
 import { meQueryOptions } from '@/features/auth/queries'
 import { guardPanelRoute } from '@/features/auth/route-guard'
-import { FleetActions } from '@/features/fleet/fleet-actions'
 
 export const Route = createFileRoute('/_authenticated')({
   beforeLoad: async ({ context, location, preload }) => {
@@ -32,9 +31,26 @@ export const Route = createFileRoute('/_authenticated')({
 
 function Authenticated() {
   const navigate = useNavigate()
-  const onKernelPage = useRouterState({
-    select: (state) => state.location.pathname === '/wrap',
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
   })
+  const qc = useQueryClient()
+  const firstPath = useRef(true)
+  // 进入一个页面 = 刷新它的数据:导航后把当前挂着的面板查询重拉一遍
+  // (默认 30s 内回到页面只读缓存)。登录态 me 不需要跟着刷。
+  useEffect(() => {
+    if (firstPath.current) {
+      firstPath.current = false
+      return
+    }
+    void qc.invalidateQueries({
+      refetchType: 'active',
+      predicate: (q) =>
+        Array.isArray(q.queryKey) &&
+        q.queryKey[0] === 'panel' &&
+        q.queryKey[1] !== 'me',
+    })
+  }, [pathname, qc])
   const meQuery = useQuery(meQueryOptions())
   const setMe = useAuthStore((s) => s.setMe)
   const signOut = useAuthStore((s) => s.signOut)
@@ -50,9 +66,5 @@ function Authenticated() {
   if (meQuery.error instanceof ApiError && meQuery.error.status === 401) {
     return null
   }
-  return (
-    <AuthenticatedLayout
-      headerActions={onKernelPage ? null : <FleetActions />}
-    />
-  )
+  return <AuthenticatedLayout />
 }

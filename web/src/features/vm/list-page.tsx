@@ -42,6 +42,7 @@ import {
   vmDeletePath,
   type VmDeleteResult,
 } from '@/features/vm/delete-vm'
+import { FleetProbeButton } from '@/features/vm/fleet-probe-button'
 import { FleetPulse } from '@/features/vm/fleet-pulse'
 import { VmListSkeleton } from '@/features/vm/list-skeleton'
 import { vmsListQueryOptions } from '@/features/vm/queries'
@@ -211,6 +212,8 @@ export function VmListPage() {
   const poolQueue = vmsQ.data?.pool_queue
   const accounts = usage.data?.accounts
   const canCreate = me.data?.role === 'admin' || me.data?.role === 'super'
+  // 额度探测是管理员接口。
+  const isAdmin = me.data?.role === 'admin'
   const perms = vmPermsFor(me.data?.role)
   const scoped = filterVms(slots, '', 'all', kind)
   const list = sortVms(filterVms(slots, q, filter, kind), sort, dir, accounts)
@@ -227,7 +230,7 @@ export function VmListPage() {
       description='槽位和账号用量。按服务器分机架、按状态分区；未探测的额度不会冒充可用。'
       fluid
       extra={
-        poolQueue || canCreate ? (
+        poolQueue || canCreate || isAdmin ? (
           <div className='flex flex-wrap items-center gap-3'>
             {poolQueue ? (
               <span
@@ -241,6 +244,7 @@ export function VmListPage() {
                 全局排队 {poolQueue.global_queue_depth}/{poolQueue.queue_max}
               </span>
             ) : null}
+            {isAdmin ? <FleetProbeButton /> : null}
             {canCreate ? (
               <Button onClick={() => setCreateOpen(true)}>创建</Button>
             ) : null}
@@ -261,11 +265,7 @@ export function VmListPage() {
           onFilter={setFilter}
         />
         <div className='mb-4 flex flex-wrap items-center gap-2'>
-          <KindFilterChips
-            vms={slots}
-            kind={kind}
-            onChange={setKind}
-          />
+          <KindFilterChips vms={slots} kind={kind} onChange={setKind} />
           <Separator orientation='vertical' className='mx-1 h-5' />
           <Input
             className='h-8 w-64'
@@ -435,7 +435,7 @@ export function VmListPage() {
                 </span>
               </p>
               <p className='mt-2'>
-                本地槽和集群槽都换成当前 claude code cli 驱动与 Go 遥测的容器。
+                本地槽和集群槽都换成当前 Claude Code CLI 驱动与 Go 遥测的容器。
               </p>
             </>
           ) : (

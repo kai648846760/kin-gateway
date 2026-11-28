@@ -135,3 +135,25 @@ test('PoolScheduler config load and hot reload drive reset_priority', () => {
     setResetPriorityEnabled(true)
   }
 })
+
+test('the active slot ranks above every manual and automatic level', async (t) => {
+  const { ACTIVE_SCHEDULE_LEVEL, effectiveScheduleLevel, setActiveVmResolver } = await import(
+    '../../src/lib/pool/credential-weight.mjs'
+  )
+  t.after(() => setActiveVmResolver(null))
+  const soon = new Date(NOW + 60_000).toISOString()
+  const unified = { headers: { '7d': { reset: soon, status: 'allowed' } } }
+  setActiveVmResolver(() => 'vm-02')
+  // vm-01: manual P10 and about to reset; vm-02: auto, far from reset — still first.
+  assert.equal(effectiveScheduleLevel({ vm: { id: 'vm-01', policy: { priority: 10 } }, unified, now: NOW }), 10)
+  assert.equal(effectiveScheduleLevel({ vm: { id: 'vm-02' }, now: NOW }), ACTIVE_SCHEDULE_LEVEL)
+  assert.ok(ACTIVE_SCHEDULE_LEVEL > 10)
+  // Unset: back to the configured level.
+  setActiveVmResolver(() => null)
+  assert.equal(effectiveScheduleLevel({ vm: { id: 'vm-02' }, now: NOW }), 1)
+  // A broken resolver never breaks scheduling.
+  setActiveVmResolver(() => {
+    throw new Error('boom')
+  })
+  assert.equal(effectiveScheduleLevel({ vm: { id: 'vm-02' }, now: NOW }), 1)
+})

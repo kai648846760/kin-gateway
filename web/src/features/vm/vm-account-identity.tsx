@@ -31,7 +31,7 @@ export function PlatformMark({ vm }: { vm: Vm }) {
 
 /**
  * 卡片抬头：名称 + 等级徽标一行；邮箱单独一行（长了截断，悬停看全）；
- * 运行时 · 凭证 · 节点 一行灰字。所有槽都是 claude code cli 驱动，不再单独挂标签。
+ * 运行时 · 凭证 · 节点 一行灰字。所有槽都是 Claude Code CLI 驱动，不再单独挂标签。
  */
 export function VmAccountIdentity({
   vm,
@@ -83,7 +83,7 @@ export function VmAccountIdentity({
       </div>
       <div
         className='min-w-0 truncate text-[11px] text-muted-foreground'
-        title={`推理驱动：claude code cli · ${meta}`}
+        title={`推理驱动：Claude Code CLI · ${meta}`}
       >
         {meta}
       </div>

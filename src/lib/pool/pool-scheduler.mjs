@@ -37,7 +37,7 @@ import { isSlotProxyDesynced, readWorkerProxyEndpoint, readWorkerEgressMode } fr
 import { slotAllowsModel } from './slot-model-gate.mjs'
 import { isCodexVm } from '../vm/vm-kind.mjs'
 import { detectInboundPlatform } from '../protocol/platform-detect.mjs'
-import { resolveCredentialScheduleLevel, setResetPriorityEnabled } from './credential-weight.mjs'
+import { effectiveScheduleLevel, setResetPriorityEnabled } from './credential-weight.mjs'
 import { PLATFORM_SCOPE, normalizeOwnerId, vmMatchesOwnerScope, vmOwnerId } from '../admin/resource-owner.mjs'
 import { keyAllowsVm } from '../admin/key-scope.mjs'
 import {
@@ -521,7 +521,7 @@ function vmTierOf(vm) {
 }
 
 function priorityOf(vm, account, now) {
-  return resolveCredentialScheduleLevel({ vm, unified: account?.unified || {}, now }).level
+  return effectiveScheduleLevel({ vm, unified: account?.unified || {}, now })
 }
 
 function highestPriorityCandidates(candidates) {

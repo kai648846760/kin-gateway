@@ -2,7 +2,7 @@ import type { Vm } from '@/types/panel-vm'
 import { cn } from '@/lib/utils'
 import { isActiveVmPointer } from '@/features/vm/active-vm'
 
-/** 全局活跃槽（`vms/active.json`）标记，与调度/运行状态无关。 */
+/** 活跃槽（`vms/active.json`）标记：调度时排在所有优先级之前。 */
 export function ActiveVmBadge({
   vm,
   className,
@@ -18,9 +18,9 @@ export function ActiveVmBadge({
         'bg-[color:var(--tier-pro-bg)] text-[color:var(--tier-pro-solid)]',
         className
       )}
-      title='当前活跃槽（active.json）；部分面板接口默认指向此槽'
+      title='已设为活跃：新会话最先用这个账号；满了或受限后再按分配策略（临近重置优先等）'
     >
-      Active
+      活跃
     </span>
   )
 }

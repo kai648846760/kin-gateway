@@ -15,7 +15,9 @@ import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { fmtAgo } from '@/lib/format'
 import { resetCountdown } from '@/lib/quota-time'
+import { tierVisual } from '@/lib/tier-visual'
 import { cn } from '@/lib/utils'
+import { claudeTier } from '@/lib/vm-status'
 import { useNow } from '@/hooks/use-now'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -68,6 +70,7 @@ import {
   plansQueryOptions,
 } from '@/features/plans/queries'
 import { planExpiryLabel } from '@/features/users/plan-expiry'
+import { vmsListQueryOptions } from '@/features/vm/queries'
 import { riskFg, UsageMeter } from '@/features/vm/usage-meter'
 
 export function PlansPage() {
@@ -486,7 +489,12 @@ function PlanForm({
   onDone: () => Promise<unknown>
 }) {
   const accounts = useQuery(planAccountsQueryOptions())
-  const accountItems = accounts.data?.items || []
+  const accountItems = [...(accounts.data?.items || [])].sort((a, b) =>
+    String(a.vm_id).localeCompare(String(b.vm_id), undefined, { numeric: true })
+  )
+  // 对齐账号旁边标出账号套餐(Team 标准 / Team 高级 / Max 5x…),和虚拟机页同一套徽标。
+  const vmList = useQuery(vmsListQueryOptions())
+  const vmById = new Map((vmList.data?.items || []).map((vm) => [vm.id, vm]))
   const [name, setName] = useState(plan?.name ?? '')
   const [notes, setNotes] = useState(plan?.notes ?? '')
   type WindowDraft = { mode: PlanWindowMode; limit: string; account: string }
@@ -672,11 +680,36 @@ function PlanForm({
                           />
                         </SelectTrigger>
                         <SelectContent>
-                          {accountItems.map((a) => (
-                            <SelectItem key={a.account_id} value={a.account_id}>
-                              {a.label || a.account_id}
-                            </SelectItem>
-                          ))}
+                          {accountItems.map((a) => {
+                            const vm = vmById.get(a.vm_id)
+                            const tier = vm ? claudeTier(vm) : null
+                            return (
+                              <SelectItem
+                                key={a.account_id}
+                                value={a.account_id}
+                              >
+                                <span className='flex min-w-0 items-center gap-2'>
+                                  <span className='truncate'>
+                                    {a.label || a.account_id}
+                                  </span>
+                                  {vm && tier && tier.label !== '—' ? (
+                                    <span
+                                      className={cn(
+                                        'shrink-0 rounded px-1.5 text-[10px] leading-[1.6] font-semibold whitespace-nowrap',
+                                        tierVisual(vm).badge
+                                      )}
+                                      title={tier.text || undefined}
+                                    >
+                                      {tier.label}
+                                    </span>
+                                  ) : null}
+                                  <span className='shrink-0 font-mono text-[11px] text-muted-foreground'>
+                                    {a.vm_id}
+                                  </span>
+                                </span>
+                              </SelectItem>
+                            )
+                          })}
                         </SelectContent>
                       </Select>
                       {account ? (

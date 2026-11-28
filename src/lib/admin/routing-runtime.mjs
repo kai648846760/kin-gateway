@@ -23,7 +23,7 @@ import {
 import { slotExec } from '../vm/slot-runtime.mjs'
 import { maxRequestBytes, streamIdleTimeoutMs } from '../core/config.mjs'
 
-import { accountTierKey, mergeTierMaps, normalizeTiers } from '../pool/quota-tiers.mjs'
+import { mergeTierMaps, migrateTiersScheme, normalizeTiers, vmTierKey as planTierKeyOfVm } from '../pool/quota-tiers.mjs'
 import { mergeBatchGroupConfig } from '../pool/batch-group.mjs'
 import { vmQuotaOverrideOf } from '../pool/vm-quota-override.mjs'
 import { PoolScheduler, normalizePoolRouting } from '../pool/pool-scheduler.mjs'
@@ -171,13 +171,9 @@ export function createRoutingRuntime(ctx) {
     return v
   }
 
+  // Pro → pro, Max → max; Team, Enterprise and unidentified slots follow `default`.
   function vmTierKey(vm) {
-    const stored = String(vm.account_tier || vm.claude?.account_tier || '').toLowerCase()
-    if (stored === 'pro' || stored === 'max') return stored
-    const acc = ctx.accountQuota.repo.get(vm.claude?.account_uuid || vm.account_uuid || vm.id)
-    const accountTier = accountTierKey(acc)
-    if (accountTier !== 'default') return accountTier
-    return vm.claude?.has_access || vm.has_token ? 'pro' : accountTier
+    return planTierKeyOfVm(getVm(ctx.cfg.paths.project, vm.id) || vm)
   }
 
   function applyRoutingTierConcurrency(tiers, { preserveExisting = false } = {}) {
@@ -666,6 +662,7 @@ export function createRoutingRuntime(ctx) {
       if (!hasOpenAIQuota) migrateLegacyOpenAIPolicies(doc)
       if (doc.batch_group != null) doc.batch_group = mergeBatchGroupConfig(doc.batch_group)
       if (doc.redaction != null) doc.redaction = normalizeRedaction(doc.redaction)
+      migrateTiersScheme(doc)
       return doc
     } catch (error) {
       throw new Error(`Routing config '${ctx.routingConfigPath}' has invalid JSON: ${error?.message || error}`, {

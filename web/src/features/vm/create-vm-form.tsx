@@ -82,7 +82,7 @@ type Platform = 'anthropic' | 'openai'
 type CreateVmDataplane = 'open'
 
 const DATAPLANE_LABEL: Record<CreateVmDataplane, string> = {
-  open: 'claude code cli',
+  open: 'Claude Code CLI',
 }
 
 type CreateVmResponse = {

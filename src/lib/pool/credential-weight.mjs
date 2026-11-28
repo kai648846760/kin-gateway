@@ -61,6 +61,34 @@ export function weeklyResetAt(unified = {}, now = Date.now()) {
   return parseResetMs(officialReset) > now ? officialReset : null
 }
 
+/**
+ * The slot set as active (「设为活跃」) is tried before every other slot: it
+ * sits one level above the highest manual level. When it has no free seat or is
+ * gated, the normal levels (manual, then reset-proximity) decide as before.
+ * The server wires the resolver to `vms/active.json`.
+ */
+export const ACTIVE_SCHEDULE_LEVEL = MAX_MANUAL_LEVEL + 1
+let activeVmIdOf = () => null
+
+export function setActiveVmResolver(fn) {
+  activeVmIdOf = typeof fn === 'function' ? fn : () => null
+}
+
+export function isActiveVm(id) {
+  if (!id) return false
+  try {
+    return activeVmIdOf() === id
+  } catch {
+    return false
+  }
+}
+
+/** Level the pool scheduler ranks by: the active slot first, then the configured / automatic level. */
+export function effectiveScheduleLevel(args = {}) {
+  if (isActiveVm(args.vm?.id)) return ACTIVE_SCHEDULE_LEVEL
+  return resolveCredentialScheduleLevel(args).level
+}
+
 export function resolveCredentialScheduleLevel({
   vm = null,
   manualLevel,

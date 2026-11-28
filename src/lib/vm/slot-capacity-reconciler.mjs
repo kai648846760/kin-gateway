@@ -134,12 +134,17 @@ export function createSlotCapacityReconciler({
     if (oomGrew) wantMem = maxMemory(wantMem, nextMemoryOption(baseMem) || baseMem)
     if (memoryMiB(wantMem) > memoryMiB(currentMem)) {
       const key = hostKey(vm)
-      const deltaMiB = memoryMiB(wantMem) - memoryMiB(currentMem)
+      // Budget only what the container does not already hold: adopting a live
+      // limit that is above the record (container 2g, record 512m) is a record
+      // write, not a new allocation. Counting it as +1.5g kept such records at
+      // 512m forever on a full host, and the panel then offered a "raise" the
+      // container refused as a downgrade.
+      const deltaMiB = Math.max(0, memoryMiB(wantMem) - memoryMiB(baseMem))
       const entry = budget.get(key)
-      if (entry?.unknown) {
+      if (deltaMiB > 0 && entry?.unknown) {
         // A node with no fresh memory figures: wait for its next health probe.
         out.memory = 'host_memory_unknown'
-      } else if (entry && entry.limitMiB != null && entry.usedMiB + deltaMiB > entry.limitMiB) {
+      } else if (deltaMiB > 0 && entry && entry.limitMiB != null && entry.usedMiB + deltaMiB > entry.limitMiB) {
         out.memory = 'host_budget_exhausted'
         emit(
           'host_memory_exhausted',

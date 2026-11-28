@@ -17,9 +17,9 @@ export type VmActions = {
   /** 未提供时菜单不渲染对应项。 */
   reset?: (vm: Vm) => void
   remove?: (vm: Vm) => void
-  /** 设为全局活跃槽（`POST …/activate`）。 */
+  /** 设为活跃槽（`POST …/activate`）：调度时最先使用。 */
   activate?: (vm: Vm) => void
-  /** 取消全局活跃槽，不影响调度。 */
+  /** 取消活跃槽，恢复按优先级 / 分配策略调度。 */
   deactivate?: (vm: Vm) => void
   activatingId?: string | null
 }

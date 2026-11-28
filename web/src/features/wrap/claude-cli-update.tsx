@@ -44,7 +44,7 @@ const PHASE_TEXT: Record<NonNullable<ClaudeCliJob['phase']>, string> = {
 const KEY = ['panel', 'claude-cli'] as const
 
 /**
- * 顶栏「更新 CLI」：把槽位里的 Claude Code CLI 升到 npm 最新版。
+ * 「推理驱动」页 Claude Code CLI 卡片里的「更新 CLI」：把槽位里的 CLI 升到 npm 最新版。
  * 安装在服务端后台进行，这里轮询进度；正在跑的请求不受影响，新请求用新版本。
  */
 export function ClaudeCliUpdateButton() {
@@ -73,7 +73,11 @@ export function ClaudeCliUpdateButton() {
       prev ? { ...prev, ...next, latest: prev.latest ?? next.latest } : next
     )
     const job = next.job
-    if (!job.running && job.finished_at && job.finished_at !== lastFinished.current) {
+    if (
+      !job.running &&
+      job.finished_at &&
+      job.finished_at !== lastFinished.current
+    ) {
       lastFinished.current = job.finished_at
       if (job.error) toast.error(`Claude Code CLI 更新失败：${job.error}`)
       else if (job.result)
@@ -131,7 +135,8 @@ export function ClaudeCliUpdateButton() {
           <DialogHeader>
             <DialogTitle>更新 Claude Code CLI</DialogTitle>
             <DialogDescription>
-              所有本机槽位共用一份 CLI。更新后正在进行的请求不受影响，新请求立即使用新版本，不用重启槽位。
+              所有本机槽位共用一份
+              CLI。更新后正在进行的请求不受影响，新请求立即使用新版本，不用重启槽位。
             </DialogDescription>
           </DialogHeader>
           <dl className='grid grid-cols-[6rem_1fr] gap-y-1.5 text-sm'>
@@ -146,7 +151,8 @@ export function ClaudeCliUpdateButton() {
             </dd>
             <dt className='text-muted-foreground'>npm 最新</dt>
             <dd className='font-mono'>
-              {s?.latest ?? (status.isFetching ? '查询中…' : '查不到（registry 不可达）')}
+              {s?.latest ??
+                (status.isFetching ? '查询中…' : '查不到（registry 不可达）')}
             </dd>
             {s?.source === 'managed' && s.bundled ? (
               <>

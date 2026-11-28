@@ -72,7 +72,7 @@ export function VmEngineEditor({
       <div className='mt-3 grid gap-2 text-sm sm:grid-cols-2'>
         <EngineValue
           label='数据面'
-          value={isCodexVm(vm) ? '—' : 'claude code cli'}
+          value={isCodexVm(vm) ? '—' : 'Claude Code CLI'}
         />
       </div>
       <p className='mt-3 text-xs leading-relaxed text-muted-foreground'>

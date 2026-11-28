@@ -242,3 +242,25 @@ test('a container already above its record is adopted, never lowered', async () 
   )
   fx.cleanup()
 })
+
+test('adopting a live limit needs no host budget: the container already holds that memory', async () => {
+  // Host full (the 2 GiB box from the test server: limits already exceed RAM),
+  // but each container already runs at 2g while its record says 512m.
+  const fx = fixture({
+    vms: [pro('cf-a', { memory: '512m' }), pro('cf-b', { memory: '512m' })],
+    stats: {
+      'cf-a': { oomKills: 0, pidsMaxHits: 0, pidsLimit: 256, memoryBytes: 2 * GiB },
+      'cf-b': { oomKills: 0, pidsMaxHits: 0, pidsLimit: 256, memoryBytes: 2 * GiB },
+    },
+    hostGiB: 2,
+    availableGiB: 0.2,
+  })
+  await fx.reconciler.tick()
+  assert.deepEqual(fx.calls.memory, [
+    ['cf-a', '2g'],
+    ['cf-b', '2g'],
+  ])
+  assert.equal(fx.events.filter((e) => e.kind === 'host_memory_exhausted').length, 0)
+  assert.equal(fx.records.get('cf-a').machine.memory, '2g')
+  fx.cleanup()
+})

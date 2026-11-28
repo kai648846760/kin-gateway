@@ -25,8 +25,8 @@ import {
   Zap,
 } from 'lucide-react'
 import { credentialRegistrationOf } from '@/lib/cred-type'
-import { fmtResetClock, resetCountdown } from '@/lib/quota-time'
 import { fmtNum, fmtUsd } from '@/lib/format'
+import { fmtResetClock, resetCountdown } from '@/lib/quota-time'
 import { tierVisual } from '@/lib/tier-visual'
 import { cn } from '@/lib/utils'
 import {
@@ -149,27 +149,36 @@ function SchedCell({ vm }: { vm: Vm }) {
         />
         {label}
       </span>
-      <span
-        className={cn(
-          'w-[42px] shrink-0 rounded-[3px] px-1 text-center text-[11px] leading-[1.5] font-bold tabular-nums',
-          levelOk
-            ? cn(
-                schedulingPriorityTextClass(level),
-                manual ? 'shadow-[inset_0_0_0_1px_currentColor]' : 'bg-muted'
-              )
-            : TERT
-        )}
-        title={
-          levelOk
-            ? `${manual ? '手动指定' : '自动分配'}的优先级，数字越大越优先`
-            : '没有调度优先级'
-        }
-      >
-        P{levelOk ? level : '—'}
-        {levelOk && manual ? (
-          <small className='ml-0.5 font-sans font-semibold'>手</small>
-        ) : null}
-      </span>
+      {vm.schedule_active ? (
+        <span
+          className='w-[42px] shrink-0 rounded-[3px] bg-primary px-1 text-center text-[11px] leading-[1.5] font-bold text-primary-foreground'
+          title={`已设为活跃：新会话最先用这个账号；满了或受限后再按分配策略。原优先级 P${levelOk ? level : '—'}`}
+        >
+          活跃
+        </span>
+      ) : (
+        <span
+          className={cn(
+            'w-[42px] shrink-0 rounded-[3px] px-1 text-center text-[11px] leading-[1.5] font-bold tabular-nums',
+            levelOk
+              ? cn(
+                  schedulingPriorityTextClass(level),
+                  manual ? 'shadow-[inset_0_0_0_1px_currentColor]' : 'bg-muted'
+                )
+              : TERT
+          )}
+          title={
+            levelOk
+              ? `${manual ? '手动指定' : '自动分配'}的优先级，数字越大越优先`
+              : '没有调度优先级'
+          }
+        >
+          P{levelOk ? level : '—'}
+          {levelOk && manual ? (
+            <small className='ml-0.5 font-sans font-semibold'>手</small>
+          ) : null}
+        </span>
+      )}
       {reason ? (
         <span
           className={cn(
@@ -1035,7 +1044,7 @@ export function VmTable({
                                 stickyLeft,
                                 'left-0 flex items-center justify-center',
                                 max &&
-                                  'shadow-[inset_2px_0_0_var(--tier-max-border)]',
+                                  'shadow-[inset_2px_0_0_var(--tier-max-border)]'
                               )}
                             >
                               <Button

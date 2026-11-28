@@ -3751,6 +3751,8 @@ export function createPanelHandler(ctx) {
               previous: raised.previous,
               memory: raised.memory,
               container_memory: raised.container_memory,
+              // The container was already above the request: its live limit was synced into the record.
+              ...(raised.adopted ? { adopted: true } : {}),
             }
           }
           const detail = await panel.buildVmDetail({

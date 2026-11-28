@@ -154,10 +154,14 @@ test('stopped container and default swap are refused without update', async (t) 
     assert.equal(f.saved().machine.memory, '512m')
   }
 })
-test('actual higher limit is never lowered to satisfy stale panel state', async (t) => {
+test('actual higher limit is never lowered; the stale record adopts the live value', async (t) => {
   const f = await fixture(t, { limits: { Memory: 2 * GIB, MemorySwap: 2 * GIB } })
-  assert.equal((await raise(f)).code, 'live_memory_not_increased')
-  assert.ok(!f.calls.some((c) => c.path.endsWith('/update')))
+  const r = await raise(f)
+  assert.equal(r.ok, true)
+  assert.equal(r.adopted, true)
+  assert.equal(r.memory, '2g')
+  assert.ok(!f.calls.some((c) => c.path.endsWith('/update')), 'no docker update: nothing is lowered')
+  assert.equal(f.saved().machine.memory, '2g')
 })
 test('lost update response after application is read back and verified without another update', async (t) => {
   const f = await fixture(t, {

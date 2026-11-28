@@ -53,12 +53,18 @@ function VmMemoryBlockInner({ vm }: { vm: Vm }) {
 
   const save = useMutation({
     mutationFn: (memory: VmMemoryOption) =>
-      patchVm<{ memory_raise?: { memory?: string } }>(vm.id, {
+      patchVm<{ memory_raise?: { memory?: string; adopted?: boolean } }>(vm.id, {
         machine: { memory },
       }),
     onSuccess: async (data) => {
       const applied = data?.memory_raise?.memory
-      toast.success(applied ? `内存已提升至 ${applied}` : '内存已提升')
+      toast.success(
+        data?.memory_raise?.adopted
+          ? `容器实际已是 ${applied}，已同步到配置（不会降低内存）`
+          : applied
+            ? `内存已提升至 ${applied}`
+            : '内存已提升'
+      )
       await Promise.all([
         qc.invalidateQueries({ queryKey: vmsListQueryOptions().queryKey }),
         qc.invalidateQueries({ queryKey: vmQueryOptions(vm.id).queryKey }),

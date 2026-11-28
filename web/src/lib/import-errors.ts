@@ -25,7 +25,7 @@ const HINTS: Record<string, string> = {
     '槽内 CLI 等待授权码超时：请再打开当前这条链接取新授权码（须含 # 后半段），不要重新生成。',
   setup_token_invalid_code:
     '授权码不完整或已被用过：请再打开当前链接复制完整授权码，含 # 后半段。',
-  cli_node_missing: '该槽的 claude code cli 驱动未就绪，请检查槽位状态后重试。',
+  cli_node_missing: '该槽的 Claude Code CLI 驱动未就绪，请检查槽位状态后重试。',
   setup_token_url_timeout:
     '槽内 CLI 45 秒内没吐出授权链接：确认容器在线与 SOCKS5 可用后重试。',
   bridge_failed: '槽内 SOCKS5→HTTP 桥没起来：检查该槽代理后重试。',

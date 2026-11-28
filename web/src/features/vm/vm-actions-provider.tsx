@@ -102,7 +102,7 @@ export function VmActionsProvider({
         method: 'POST',
       }),
     onSuccess: async (_data, vm) => {
-      toast.success(`已设为活跃槽 ${vm.id}`)
+      toast.success(`已设为活跃：${vm.id} 优先接新会话`)
       await invalidate(vm)
     },
     onError: (error: Error) => toast.error(error.message),

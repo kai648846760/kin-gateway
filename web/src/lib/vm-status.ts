@@ -762,6 +762,49 @@ export function claudePlanDetail(vm: Vm | undefined, base: string): string {
   return parts.join(' · ')
 }
 
+const lowerOf = (v: unknown) =>
+  String(v ?? '')
+    .trim()
+    .toLowerCase()
+
+/**
+ * Claude 套餐(pro / max / team / enterprise / free / '')。与后端 claudePlanOf 同一套规则:
+ * 组织席位(Team / Enterprise)优先于限速档位——Team 高级席位的 rate_limit_tier 也是
+ * `default_claude_max_5x`,刚导入、profile 还没回来时不能把它认成 Max 5x。
+ */
+export function claudePlanKey(
+  vm: Pick<
+    Vm,
+    'account_tier' | 'rate_limit_tier' | 'seat_tier' | 'organization_type'
+  > & { account_tier_source?: string | null }
+): string {
+  const tier = lowerOf(vm.account_tier)
+  const rlt = lowerOf(vm.rate_limit_tier)
+  const orgType = lowerOf(vm.organization_type)
+  const seat = lowerOf(vm.seat_tier)
+  if (tier === 'team' || tier === 'enterprise') return tier
+  if (orgType.includes('enterprise')) return 'enterprise'
+  if (orgType.includes('team') || /^team_/.test(seat)) return 'team'
+  if (tier === 'max') return 'max'
+  if (tier === 'pro' && lowerOf(vm.account_tier_source) === 'profile')
+    return 'pro'
+  // 导入的凭证可能带着默认的 Pro,真实档位看限速档位。
+  if (
+    (!tier || tier === 'free' || tier === 'pro') &&
+    /(?:^|_)claude_max(?:_|$)/.test(rlt)
+  )
+    return 'max'
+  // raven = Team 套餐的限速档位。
+  if (!tier && /(?:^|_)raven(?:_|$)/.test(rlt)) return 'team'
+  return tier
+}
+
+/** 配额闸线用哪一档:Pro → pro,Max → max,其余(Team、Enterprise、未识别)→ 默认。 */
+export function claudeGateTier(vm: Vm): 'default' | 'pro' | 'max' {
+  const plan = claudePlanKey(vm)
+  return plan === 'pro' || plan === 'max' ? plan : 'default'
+}
+
 export function claudeTier(vm: Vm | undefined): StatusTone {
   if (isCodexVm(vm)) {
     if (!vm?.has_token)
@@ -770,24 +813,7 @@ export function claudeTier(vm: Vm | undefined): StatusTone {
     return { key: 'codex', label: plan, cls: 'codex', text: plan }
   }
   if (!vm?.has_token) return { key: 'none', label: '—', cls: 'none', text: '—' }
-  let raw = String(vm.account_tier || '')
-    .trim()
-    .toLowerCase()
-  const profileTier = String(vm.account_tier || '')
-    .trim()
-    .toLowerCase()
-  if (
-    vm.account_tier_source === 'profile' &&
-    (profileTier === 'pro' || profileTier === 'max')
-  ) {
-    raw = profileTier
-  } else if (
-    (!raw || raw === 'free' || raw === 'pro') &&
-    /(?:^|_)claude_max(?:_|$)/i.test(String(vm.rate_limit_tier || ''))
-  ) {
-    // Imported credentials may carry a default Pro subscription.
-    raw = 'max'
-  }
+  const raw = claudePlanKey(vm)
   const labels: Record<string, string> = {
     free: 'Free',
     pro: 'Pro',

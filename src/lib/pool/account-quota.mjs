@@ -27,7 +27,7 @@ import {
   wipeElapsedWindow,
 } from './quota-window.mjs'
 import { HISTORY_WINDOW_MS, rollWindowHistory } from './window-history.mjs'
-import { accountTierKey, isNearLimit, normalizeTiers, resolveTierPolicy } from './quota-tiers.mjs'
+import { accountTierKey, isNearLimit, normalizeTiers, resolveTierKey, resolveTierPolicy } from './quota-tiers.mjs'
 import { resolvePolicyModelId } from '../protocol/model-policy.mjs'
 import { SessionLimitRegistry } from './session-limit.mjs'
 import { applyVmQuotaConfig, applyVmQuotaPolicy } from './vm-quota-override.mjs'
@@ -719,6 +719,23 @@ export class AccountQuota {
    * Pre-flight check: can this account take another request?
    * @returns {{ ok: true } | { ok: false, reason, detail }}
    */
+  /** Slot record lookup (vm id → vm.json) so the gate policy follows the account's plan. */
+  setVmLookup(fn) {
+    this.vmLookup = typeof fn === 'function' ? fn : null
+  }
+
+  /** Gate policy key: Pro → pro, Max → max, everything else (Team, Enterprise, unknown) → default. */
+  tierKeyFor(acc, fallback = null) {
+    let vm = null
+    try {
+      vm = acc?.vm_id && this.vmLookup ? this.vmLookup(acc.vm_id) : null
+    } catch {
+      vm = null
+    }
+    const key = accountTierKey(acc, vm)
+    return key === 'default' && fallback ? resolveTierKey(fallback) : key
+  }
+
   policyFor(acc, { tier } = {}) {
     const quotaConfig = this.quotaConfigFor(acc)
     return {
@@ -729,7 +746,7 @@ export class AccountQuota {
             quota: this.config,
             concurrency: this.concurrency,
           },
-          acc?.unified?.account_tier || acc?.account_tier || tier,
+          this.tierKeyFor(acc, tier),
         ),
         this.vmQuotaOverrideFor(acc),
       ),
@@ -1426,7 +1443,7 @@ export class AccountQuota {
     const out = []
     for (const a of this.repo.list()) {
       if (skip.has(a.account_id) || skip.has(a.vm_id) || a.rpm_override) continue
-      const key = accountTierKey(a)
+      const key = this.tierKeyFor(a)
       const v = Math.max(0, Math.min(1e6, Number(policies[key]?.max_rpm) || 0))
       if (Number(a.max_rpm) === v) continue
       a.max_rpm = v
@@ -1441,7 +1458,7 @@ export class AccountQuota {
     const out = []
     for (const a of this.repo.list()) {
       if (skip.has(a.account_id) || skip.has(a.vm_id) || a.concurrency_override) continue
-      const key = accountTierKey(a)
+      const key = this.tierKeyFor(a)
       const v = Math.max(0, Math.min(256, Number(policies[key]?.max_concurrency) || 2))
       if (Number(a.max_concurrency) === v) continue
       a.max_concurrency = v

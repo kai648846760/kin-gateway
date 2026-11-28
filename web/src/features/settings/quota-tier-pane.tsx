@@ -1,14 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { QuotaTierKey, QuotaTierPolicy } from '@/types/panel-vm'
-import {
-  Clock3,
-  Gauge,
-  HardDrive,
-  Info,
-  ServerCog,
-} from 'lucide-react'
+import { Clock3, Gauge, HardDrive, Info, ServerCog } from 'lucide-react'
 import { isCodexVm } from '@/lib/vm-kind'
+import { claudeGateTier } from '@/lib/vm-status'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -31,12 +26,7 @@ import {
   QuotaSummary,
   RatioSetting,
 } from './quota-controls'
-import {
-  type Obj,
-  formatRpm,
-  numberOf,
-  quotaDialogClass,
-} from './quota-values'
+import { type Obj, formatRpm, numberOf, quotaDialogClass } from './quota-values'
 import { exhaustionGuardOrderError } from './routing-draft'
 import {
   ChipGroup,
@@ -48,9 +38,13 @@ import {
 type DialogKind = 'gates' | 'concurrency' | 'rpm' | 'details'
 
 const TIERS: { key: QuotaTierKey; label: string; hint: string }[] = [
-  { key: 'default', label: '默认', hint: '未知套餐或没有凭证的账号' },
-  { key: 'pro', label: 'Pro', hint: '普通 Claude 账号' },
-  { key: 'max', label: 'Max', hint: '较高并发策略' },
+  {
+    key: 'default',
+    label: '默认',
+    hint: 'Team、Enterprise 及未识别套餐的账号都走默认',
+  },
+  { key: 'pro', label: 'Pro', hint: 'Claude Pro 个人账号' },
+  { key: 'max', label: 'Max', hint: 'Claude Max 5x / 20x 个人账号' },
 ]
 
 const TIER_DEFAULTS: Record<
@@ -62,9 +56,10 @@ const TIER_DEFAULTS: Record<
     limit_7d: number
   }
 > = {
+  // 与后端 DEFAULT_TIER_POLICIES 一致(只在字段缺失时兜底)。
   default: { max_concurrency: 2, max_rpm: 0, limit_5h: 0.85, limit_7d: 0.8 },
   pro: { max_concurrency: 2, max_rpm: 0, limit_5h: 0.85, limit_7d: 0.8 },
-  max: { max_concurrency: 4, max_rpm: 0, limit_5h: 0.95, limit_7d: 0.95 },
+  max: { max_concurrency: 4, max_rpm: 0, limit_5h: 0.85, limit_7d: 0.8 },
 }
 
 const REQUEST_BODY_DEFAULT_MIB = 32
@@ -97,9 +92,11 @@ function tierSummary(
 function TierTabs({
   tier,
   onTier,
+  counts,
 }: {
   tier: QuotaTierKey
   onTier: (next: QuotaTierKey) => void
+  counts?: Record<QuotaTierKey, number>
 }) {
   return (
     <div className='space-y-2'>
@@ -121,11 +118,17 @@ function TierTabs({
             onClick={() => onTier(item.key)}
           >
             {item.label}
+            {counts ? (
+              <span className='ms-1 text-[11px] tabular-nums opacity-70'>
+                {counts[item.key]}
+              </span>
+            ) : null}
           </Button>
         ))}
       </div>
       <p className='text-xs text-muted-foreground'>
         {TIERS.find((item) => item.key === tier)?.hint}
+        {counts ? ` · 当前 ${counts[tier]} 个账号` : ''}
       </p>
     </div>
   )
@@ -138,6 +141,7 @@ function ClaudeGates({
   onTier,
   onTierChange,
   onQuotaChange,
+  counts,
 }: {
   tier: QuotaTierKey
   tiers: Record<QuotaTierKey, QuotaTierPolicy>
@@ -145,13 +149,14 @@ function ClaudeGates({
   onTier: (next: QuotaTierKey) => void
   onTierChange: (patch: QuotaTierPolicy) => void
   onQuotaChange: (patch: Obj) => void
+  counts?: Record<QuotaTierKey, number>
 }) {
   const policy = tiers[tier] || {}
   const fallback = TIER_DEFAULTS[tier]
   const exhaustionError = exhaustionGuardOrderError(quota)
   return (
     <div className='space-y-4'>
-      <TierTabs tier={tier} onTier={onTier} />
+      <TierTabs tier={tier} onTier={onTier} counts={counts} />
       <div className='grid gap-4 sm:grid-cols-2'>
         <RatioSetting
           id={`claude-${tier}-5h`}
@@ -310,11 +315,13 @@ function ClaudeConcurrency({
   tiers,
   onTier,
   onChange,
+  counts,
 }: {
   tier: QuotaTierKey
   tiers: Record<QuotaTierKey, QuotaTierPolicy>
   onTier: (next: QuotaTierKey) => void
   onChange: (patch: QuotaTierPolicy) => void
+  counts?: Record<QuotaTierKey, number>
 }) {
   const policy = tiers[tier] || {}
   const value = numberOf(
@@ -323,7 +330,7 @@ function ClaudeConcurrency({
   )
   return (
     <div className='space-y-4'>
-      <TierTabs tier={tier} onTier={onTier} />
+      <TierTabs tier={tier} onTier={onTier} counts={counts} />
       <StepperSetting
         id={`claude-${tier}-concurrency`}
         label='执行并发'
@@ -352,17 +359,19 @@ function ClaudeRpm({
   tiers,
   onTier,
   onChange,
+  counts,
 }: {
   tier: QuotaTierKey
   tiers: Record<QuotaTierKey, QuotaTierPolicy>
   onTier: (next: QuotaTierKey) => void
   onChange: (patch: QuotaTierPolicy) => void
+  counts?: Record<QuotaTierKey, number>
 }) {
   const policy = tiers[tier] || {}
   const value = numberOf(policy.max_rpm, TIER_DEFAULTS[tier].max_rpm)
   return (
     <div className='space-y-4'>
-      <TierTabs tier={tier} onTier={onTier} />
+      <TierTabs tier={tier} onTier={onTier} counts={counts} />
       <StepperSetting
         id={`claude-${tier}-rpm`}
         label='请求速率'
@@ -503,6 +512,12 @@ export function QuotaTierPane({
   }
 
   const claudeItems = (list.data?.items || []).filter((vm) => !isCodexVm(vm))
+  const tierCounts: Record<QuotaTierKey, number> = {
+    default: 0,
+    pro: 0,
+    max: 0,
+  }
+  for (const vm of claudeItems) tierCounts[claudeGateTier(vm)] += 1
   const configuredMib = numberOf(
     failover.max_request_mib,
     REQUEST_BODY_DEFAULT_MIB
@@ -672,6 +687,7 @@ export function QuotaTierPane({
           >
             {dialog === 'gates' ? (
               <ClaudeGates
+                counts={tierCounts}
                 tier={tier}
                 tiers={draftTiers}
                 quota={draftQuota}
@@ -692,6 +708,7 @@ export function QuotaTierPane({
             ) : null}
             {dialog === 'concurrency' ? (
               <ClaudeConcurrency
+                counts={tierCounts}
                 tier={tier}
                 tiers={draftTiers}
                 onTier={setTier}
@@ -705,6 +722,7 @@ export function QuotaTierPane({
             ) : null}
             {dialog === 'rpm' ? (
               <ClaudeRpm
+                counts={tierCounts}
                 tier={tier}
                 tiers={draftTiers}
                 onTier={setTier}

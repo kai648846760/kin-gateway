@@ -48,7 +48,7 @@ import { nodePlatform } from '../cluster/placement.mjs'
 import { proxyBlockedReason } from '../vm/proxy-policy.mjs'
 import { pickScheduleFields } from '../pool/schedule-state.mjs'
 import { socksProxyFamily, normalizeSocksHost } from '../vm/socks-address.mjs'
-import { accountTierKey, isNearLimit, normalizeTiers, resolveTierPolicy } from '../pool/quota-tiers.mjs'
+import { accountTierKey, isNearLimit, normalizeTiers, resolveTierPolicy, vmTierKey } from '../pool/quota-tiers.mjs'
 import { mergeBatchGroupConfig } from '../pool/batch-group.mjs'
 import { applyVmQuotaConfig, applyVmQuotaPolicy, vmQuotaOverrideOf, vmQuotaView } from '../pool/vm-quota-override.mjs'
 import { GATE_OPEN, gatePolicyFields, gateZone, quotaGateOf } from '../pool/quota-gate.mjs'
@@ -1173,7 +1173,7 @@ export async function buildProbeOne({
     qAfter.status_5h ||
     qAfter.utilization_7d != null ||
     !!(passive?.five_hour || passive?.seven_day)
-  const tier = 'default'
+  const tier = vmTierKey(vm)
   const availability = evaluateAccount({
     vm,
     account: after || {},
@@ -1749,7 +1749,7 @@ function enrichVm(v, accountQuota, active, extras = {}) {
   })
   const expiresAt = normalizePanelExpiresAt(v.expires_at, workerCred?.expires_at)
   const hasToken = isCodex ? !!(v.has_token || v.has_refresh) : !!(v.has_token || workerCred?.has_access)
-  const tierKey = isCodex ? 'codex' : 'default'
+  const tierKey = isCodex ? 'codex' : vmTierKey(v)
   const inheritedPolicy = isCodex
     ? {
         max_concurrency: openAIGlobalPolicy.max_concurrency,
@@ -1971,6 +1971,8 @@ function enrichVm(v, accountQuota, active, extras = {}) {
     weight: v.weight ?? 1,
     schedule_level: scheduleLevel.level,
     schedule_level_mode: scheduleLevel.mode,
+    // 「设为活跃」:调度时排在所有优先级之前(scheduler 按 ACTIVE_SCHEDULE_LEVEL 排)。
+    schedule_active: !isCodex && !!active && active === v.id,
     active_hours: activeHours,
     active_hours_timezone: activeHours ? activeHoursZone : null,
     // Window state on its own: availability may carry a stronger reason (cool, quota).

@@ -61,6 +61,7 @@ import { VmTestScheduleRunner } from './lib/admin/vm-test-schedule.mjs'
 import { StickyRouter } from './lib/pool/sticky-router.mjs'
 import { AccountQuota } from './lib/pool/account-quota.mjs'
 import { normalizeTiers } from './lib/pool/quota-tiers.mjs'
+import { setActiveVmResolver } from './lib/pool/credential-weight.mjs'
 import { ApiKeyStore, makeApiKeyGateError, parseKeyPlanIds } from './lib/admin/api-keys.mjs'
 import { keyScopeFromRequest, keyTierPolicyFromRecord } from './lib/admin/key-scope.mjs'
 import { VM_ORIGIN, ownerScopeFromRequest } from './lib/admin/resource-owner.mjs'
@@ -472,6 +473,10 @@ accountQuota = new AccountQuota({
   })),
 })
 accountQuota.loadVmQuotaOverrides(listVms(cfg.paths.project))
+// Gate policy per plan (Pro / Max / default) reads the slot's profile fields.
+accountQuota.setVmLookup((vmId) => getVm(cfg.paths.project, vmId))
+// 「设为活跃」的槽位在调度时排在所有优先级之前。
+setActiveVmResolver(() => getActiveVmId(cfg.paths.project))
 
 const apiKeyStore = new ApiKeyStore({ dataDir: cfg.paths.data })
 try {

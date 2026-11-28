@@ -248,7 +248,7 @@ function VmDetailBody({
         } else if (path === '/deactivate') {
           toast.success('已取消活跃')
         } else if (path === '/activate') {
-          toast.success('已设为活跃槽')
+          toast.success('已设为活跃：优先接新会话')
         } else {
           toast.success('已执行 ' + path)
         }
@@ -760,7 +760,7 @@ function VmDetailBody({
                 {id}
               </p>
               <p className='mt-2'>
-                本地槽和集群槽都换成当前 claude code cli 驱动与 Go 遥测的容器。
+                本地槽和集群槽都换成当前 Claude Code CLI 驱动与 Go 遥测的容器。
               </p>
             </>
           }

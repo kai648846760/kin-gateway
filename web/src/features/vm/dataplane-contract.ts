@@ -4,7 +4,7 @@ export function kernelRouteLabel(
   _dataplane?: unknown,
   _legacyVersion?: unknown
 ): string {
-  return 'claude code cli'
+  return 'Claude Code CLI'
 }
 
 export function kernelRouteHint(

@@ -1,9 +1,9 @@
 /**
- * Account-neutral quota + concurrency policy.
+ * Quota + concurrency policy per Claude plan.
  *
- * Historical `pro`/`max` keys are accepted when reading old config files, but
- * they intentionally resolve to the same open policy. kin-gateway does not sell or
- * grant subscription tiers.
+ * Three policies: `pro`, `max` and `default`. A Pro account uses `pro`, a Max
+ * account (5x / 20x) uses `max`; every other account — Team, Enterprise, Free,
+ * unidentified — uses `default`.
  *
  * Canonical names: limit_5h / limit_7d. Disk may still have safety_ratio /
  * weekly_safety_ratio; both are written back so old readers keep working.
@@ -24,8 +24,26 @@ export const DEFAULT_TIER_POLICIES = {
     weekly_safety_ratio: 0.8,
     warn_ratio: 0.75,
   },
-  pro: null,
-  max: null,
+  // Product defaults for a fresh install; an existing config gets `default`
+  // copied into pro / max once (migrateTiersScheme) so nothing shifts on upgrade.
+  pro: {
+    max_concurrency: 2,
+    max_rpm: 0,
+    limit_5h: 0.85,
+    limit_7d: 0.8,
+    safety_ratio: 0.85,
+    weekly_safety_ratio: 0.8,
+    warn_ratio: 0.75,
+  },
+  max: {
+    max_concurrency: 4,
+    max_rpm: 0,
+    limit_5h: 0.85,
+    limit_7d: 0.8,
+    safety_ratio: 0.85,
+    weekly_safety_ratio: 0.8,
+    warn_ratio: 0.75,
+  },
 }
 
 export function clampRatio(n, fallback) {
@@ -52,6 +70,56 @@ export function resolveTierKey(tier) {
   return k === 'pro' || k === 'max' ? k : 'default'
 }
 
+const lower = (v) => String(v || '').trim().toLowerCase()
+const PLAN_LABELS = new Set(['free', 'pro', 'max', 'team', 'enterprise'])
+
+/**
+ * Claude plan of an account from its profile metadata: pro | max | team |
+ * enterprise | free | null. Same rules as the panel badge (web claudeTier):
+ * an organisation seat (Team / Enterprise) wins over the rate-limit tier —
+ * Team Premium seats carry `default_claude_max_5x` but are not Max accounts.
+ */
+export function claudePlanOf(src = {}) {
+  const tier = lower(src.account_tier)
+  const rlt = lower(src.rate_limit_tier)
+  const orgType = lower(src.organization_type)
+  const seat = lower(src.seat_tier)
+  if (tier === 'team' || tier === 'enterprise') return tier
+  if (orgType.includes('enterprise')) return 'enterprise'
+  if (orgType.includes('team') || /^team_/.test(seat)) return 'team'
+  if (tier === 'max') return 'max'
+  if (tier === 'pro' && lower(src.account_tier_source) === 'profile') return 'pro'
+  // Imported credentials may carry a default Pro subscription next to a Max rate limit.
+  if ((!tier || tier === 'free' || tier === 'pro') && /(?:^|_)claude_max(?:_|$)/.test(rlt)) return 'max'
+  // `raven` is the Team plan's rate-limit tier.
+  if (!tier && /(?:^|_)raven(?:_|$)/.test(rlt)) return 'team'
+  return PLAN_LABELS.has(tier) ? tier : null
+}
+
+/** Gate policy key for a Claude plan: pro / max, everything else default. */
+export function tierKeyForPlan(plan) {
+  return plan === 'pro' || plan === 'max' ? plan : 'default'
+}
+
+/** Profile fields of a slot record (raw vm.json or listVms summary). */
+export function vmPlanFields(vm) {
+  if (!vm || typeof vm !== 'object') return {}
+  const c = vm.claude && typeof vm.claude === 'object' ? vm.claude : {}
+  const pick = (k) => c[k] ?? vm[k] ?? null
+  return {
+    account_tier: pick('account_tier'),
+    account_tier_source: pick('account_tier_source'),
+    rate_limit_tier: pick('rate_limit_tier'),
+    seat_tier: pick('seat_tier'),
+    organization_type: pick('organization_type'),
+  }
+}
+
+/** Gate policy key of a slot. */
+export function vmTierKey(vm) {
+  return tierKeyForPlan(claudePlanOf(vmPlanFields(vm)))
+}
+
 export function mergeTierMaps(prev = {}, next = {}) {
   const out = { ...prev }
   if (!next || typeof next !== 'object') return out
@@ -75,8 +143,8 @@ export function normalizeTiers(raw = {}, _quota = {}, _concurrency = {}) {
   const src = raw && typeof raw === 'object' ? raw : {}
   const out = {}
   for (const key of TIER_KEYS) {
-    const t = key === 'default' && src[key] && typeof src[key] === 'object' ? src[key] : {}
-    const base = DEFAULT_TIER_POLICIES.default
+    const t = src[key] && typeof src[key] === 'object' ? src[key] : {}
+    const base = DEFAULT_TIER_POLICIES[key]
     const limit5 = readLimit5h(t, base)
     const limit7 = readLimit7d(t, base)
     let warn = clampRatio(t.warn_ratio, base.warn_ratio)
@@ -94,16 +162,43 @@ export function normalizeTiers(raw = {}, _quota = {}, _concurrency = {}) {
   return out
 }
 
+/**
+ * Configs written before per-plan tiers came back had `pro` / `max` reset to the
+ * built-in defaults while every account actually ran on `default`. Copy
+ * `default` into them once so upgrading changes nothing until an admin edits them.
+ */
+export const TIERS_SCHEME = 2
+export function migrateTiersScheme(doc) {
+  if (!doc || typeof doc !== 'object' || Number(doc.tiers_scheme) >= TIERS_SCHEME) return false
+  const tiers = doc.tiers && typeof doc.tiers === 'object' ? doc.tiers : {}
+  const def = tiers.default && typeof tiers.default === 'object' ? tiers.default : {}
+  doc.tiers = { ...tiers, default: { ...def }, pro: { ...def }, max: { ...def } }
+  doc.tiers_scheme = TIERS_SCHEME
+  return true
+}
+
+/** Policy of one gate key (`pro` / `max` / `default`; anything else = `default`). */
 export function resolveTierPolicy(config = {}, tier) {
   const tiers =
     config?.tiers && typeof config.tiers === 'object'
       ? normalizeTiers(config.tiers, config.quota, config.concurrency)
       : normalizeTiers({}, config.quota, config.concurrency)
-  return tiers.default
+  return tiers[resolveTierKey(tier)] || tiers.default
 }
 
-export function accountTierKey(acc) {
-  return 'default'
+/** Gate policy key of a pool account; `vm` (its slot record) carries the profile fields. */
+export function accountTierKey(acc, vm = null) {
+  const fromVm = vmPlanFields(vm)
+  const u = acc?.unified || {}
+  return tierKeyForPlan(
+    claudePlanOf({
+      account_tier: fromVm.account_tier ?? u.account_tier ?? acc?.account_tier,
+      account_tier_source: fromVm.account_tier_source ?? u.account_tier_source ?? acc?.account_tier_source,
+      rate_limit_tier: fromVm.rate_limit_tier ?? acc?.rate_limit_tier,
+      seat_tier: fromVm.seat_tier ?? acc?.seat_tier,
+      organization_type: fromVm.organization_type ?? acc?.organization_type,
+    }),
+  )
 }
 
 function utilRatio(value) {

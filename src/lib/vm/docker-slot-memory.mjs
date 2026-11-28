@@ -197,13 +197,38 @@ export async function raiseDockerSlotMemory(projectRoot, vm, requestedMemory, { 
     return { ok: false, code: 'memory_swap_unrestorable', message: '原 swap 为默认值 0，无法可靠恢复，未修改限额' }
   const mem = validated.memory
   const requestedBytes = memoryMiB(mem) * 1024 ** 2
-  if (before.bytes > requestedBytes)
-    return {
-      ok: false,
-      code: 'live_memory_not_increased',
-      message: '实际容器限额高于请求值，拒绝降低内存',
-      container_memory: before.memory,
+  if (before.bytes > requestedBytes) {
+    // The container already runs above the request (record lagging behind a
+    // live limit): never lower it — adopt the live value into the record.
+    const live = formatDockerMemoryBytes(before.bytes)
+    if (!live || !VM_MEMORY_OPTIONS.includes(live)) {
+      return {
+        ok: false,
+        code: 'live_memory_not_increased',
+        message: `容器实际内存 ${before.memory || live || '未知'} 已高于所选，拒绝降低内存`,
+        container_memory: before.memory,
+      }
     }
+    let adopted
+    try {
+      adopted = patchVmRecord(projectRoot, vm.id, (record) => ({
+        machine: { ...(record.machine || {}), memory: live },
+        ...(record.runtime && typeof record.runtime === 'object' ? { runtime: { ...record.runtime, memory: live } } : {}),
+      }))
+    } catch {
+      return { ok: false, code: 'vm_config_write_failed', message: '同步容器内存到配置失败', config_unchanged: null }
+    }
+    if (!adopted) return { ok: false, code: 'vm_not_found', message: 'vm not found' }
+    return {
+      ok: true,
+      adopted: true,
+      memory: live,
+      previous: validated.previous,
+      container_memory: live,
+      warnings: [],
+      vm: adopted,
+    }
+  }
   let warnings = []
   let updateError
   // Hosts without the cgroup memsw controller (cgroup v1 without swap limits,

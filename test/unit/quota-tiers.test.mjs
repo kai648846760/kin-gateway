@@ -6,6 +6,9 @@ import path from 'node:path'
 import {
   DEFAULT_TIER_POLICIES,
   accountTierKey,
+  claudePlanOf,
+  migrateTiersScheme,
+  vmTierKey,
   mergeTierMaps,
   normalizeTiers,
   resolveTierKey,
@@ -312,4 +315,74 @@ test('manual conc and rpm pins ignore live tier', () => {
   })
   assert.equal(q.limitFor(q.repo.get('pin')), 1)
   assert.equal(q.rpmLimitFor(q.repo.get('pin')), 2)
+})
+
+test('plan → gate tier: Pro / Max use their own tier, Team / Enterprise / unknown use default', () => {
+  const vm = (claude) => ({ id: 'vm-x', claude })
+  assert.equal(vmTierKey(vm({ account_tier: 'pro', account_tier_source: 'profile' })), 'pro')
+  assert.equal(vmTierKey(vm({ account_tier: 'max', rate_limit_tier: 'default_claude_max_20x' })), 'max')
+  // Imported credentials default to Pro next to a Max rate limit.
+  assert.equal(vmTierKey(vm({ account_tier: 'pro', rate_limit_tier: 'default_claude_max_5x' })), 'max')
+  // Team Premium seats carry the Max 5x rate limit but are Team.
+  const premium = { account_tier: 'team', rate_limit_tier: 'default_claude_max_5x', seat_tier: 'team_tier_1', organization_type: 'claude_team' }
+  assert.equal(claudePlanOf(premium), 'team')
+  assert.equal(vmTierKey(vm(premium)), 'default')
+  // Freshly imported, profile not back yet: seat / org type / raven still say Team.
+  assert.equal(claudePlanOf({ rate_limit_tier: 'default_claude_max_5x', seat_tier: 'team_tier_1' }), 'team')
+  assert.equal(claudePlanOf({ rate_limit_tier: 'default_raven' }), 'team')
+  assert.equal(claudePlanOf({ organization_type: 'claude_enterprise' }), 'enterprise')
+  assert.equal(vmTierKey(vm({})), 'default')
+  // listVms summaries carry the same fields at the top level.
+  assert.equal(vmTierKey({ id: 'vm-y', account_tier: 'max' }), 'max')
+  assert.equal(accountTierKey({ vm_id: 'vm-x' }, vm(premium)), 'default')
+})
+
+test('saved Pro / Max gates survive normalization (they used to snap back to defaults)', () => {
+  const tiers = normalizeTiers({
+    default: { limit_5h: 0.95, limit_7d: 0.95, max_concurrency: 4 },
+    pro: { limit_5h: 0.7, limit_7d: 0.6 },
+    max: { limit_5h: 0.9, limit_7d: 0.85, max_concurrency: 6 },
+  })
+  assert.equal(tiers.default.limit_5h, 0.95)
+  assert.equal(tiers.pro.limit_5h, 0.7)
+  assert.equal(tiers.pro.limit_7d, 0.6)
+  assert.equal(tiers.max.limit_5h, 0.9)
+  assert.equal(tiers.max.max_concurrency, 6)
+  assert.equal(resolveTierPolicy({ tiers }, 'team').limit_5h, 0.95, 'team falls back to default')
+})
+
+test('upgrading copies the default tier into pro / max once', () => {
+  const doc = {
+    tiers: {
+      default: { limit_5h: 0.95, limit_7d: 0.95, max_concurrency: 4 },
+      pro: { limit_5h: 0.85, limit_7d: 0.8, max_concurrency: 2 },
+      max: { limit_5h: 0.85, limit_7d: 0.8, max_concurrency: 2 },
+    },
+  }
+  assert.equal(migrateTiersScheme(doc), true)
+  assert.equal(doc.tiers.max.limit_5h, 0.95)
+  assert.equal(doc.tiers.pro.max_concurrency, 4)
+  assert.equal(doc.tiers_scheme, 2)
+  doc.tiers.max.limit_5h = 0.7
+  assert.equal(migrateTiersScheme(doc), false, 'runs once')
+  assert.equal(doc.tiers.max.limit_5h, 0.7)
+})
+
+test('AccountQuota reads the slot plan through the VM lookup', () => {
+  const q = new AccountQuota({
+    dataDir: tmpDir(),
+    config: {
+      quota: { block_on_5h: true, block_on_7d: true, gate_overshoot: 0 },
+      tiers: normalizeTiers({ default: { limit_5h: 0.95 }, max: { limit_5h: 0.6 } }),
+    },
+  })
+  const vms = {
+    'vm-max': { id: 'vm-max', claude: { account_tier: 'max' } },
+    'vm-team': { id: 'vm-team', claude: { account_tier: 'team', rate_limit_tier: 'default_claude_max_5x', seat_tier: 'team_tier_1' } },
+  }
+  q.setVmLookup((id) => vms[id] || null)
+  q.ensure({ account_id: 'a-max', vm_id: 'vm-max' })
+  q.ensure({ account_id: 'a-team', vm_id: 'vm-team' })
+  assert.equal(q.policyFor(q.repo.get('a-max')).limit_5h, 0.6)
+  assert.equal(q.policyFor(q.repo.get('a-team')).limit_5h, 0.95)
 })

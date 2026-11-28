@@ -190,7 +190,7 @@ export function VmShellCard({
             </Button>
             <span className='text-xs text-muted-foreground'>
               进入 <span className='font-mono'>{container || id}</span>{' '}
-              容器，终端与 claude code cli 共用槽位隔离环境。凭证自动同步，也可输入 /sync
+              容器，终端与 Claude Code CLI 共用槽位隔离环境。凭证自动同步，也可输入 /sync
               手动修复链接。空行输入 <span className='font-mono'>/help</span>{' '}
               查看快捷指令
             </span>
