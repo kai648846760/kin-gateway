@@ -2,13 +2,12 @@
 #
 # Kin Gateway 一键安装 / 更新 / 自动更新
 #
-# 仓库是私有的，安装和更新都需要一个能读这个仓库的 GitHub Token
-# （classic token 勾 repo，或 fine-grained token 给本仓库 Contents: Read-only）。
+# 仓库公开，安装和更新不需要 Token。从私有 fork 安装时设 KIN_GITHUB_REPO=owner/name
+# 和 KIN_GITHUB_TOKEN（classic token 勾 repo，或 fine-grained token 给 Contents: Read-only）。
 #
 # 安装（首次）:
-#   curl -fsSL -H "Authorization: Bearer <TOKEN>" \
-#     https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh \
-#     | sudo KIN_GITHUB_TOKEN=<TOKEN> bash -s -- install
+#   curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh \
+#     | sudo bash -s -- install
 #
 # 之后（脚本已在安装目录里）:
 #   sudo /opt/kin-gateway/install.sh update            # 更新到最新版本（失败自动回滚）
@@ -64,12 +63,15 @@ token() {
   printf '%s' "$t"
 }
 
-# git against the private repo. The token goes in through git's environment
-# config (never the command line, never .git/config).
+# git against the repo. Public repo: plain anonymous git. A token (private fork)
+# goes in through git's environment config (never the command line, never .git/config).
 git_auth() {
   local t
   t="$(token)"
-  [ -n "$t" ] || die "缺少 GitHub Token：设置 KIN_GITHUB_TOKEN（或写进 $INSTALL_DIR/.env）"
+  if [ -z "$t" ]; then
+    GIT_TERMINAL_PROMPT=0 git "$@"
+    return
+  fi
   local basic
   basic="$(printf 'x-access-token:%s' "$t" | base64 | tr -d '\n')"
   GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 \
@@ -293,7 +295,7 @@ cmd_install() {
   fi
   local tag="${TARGET_VERSION:-}"
   [ -n "$tag" ] || tag="$(latest_tag)"
-  [ -n "$tag" ] || die "读不到 ${REPO} 的版本标签：检查 Token 是否能读这个私有仓库"
+  [ -n "$tag" ] || die "读不到 ${REPO} 的版本标签：检查网络能否访问 GitHub（私有 fork 需设 KIN_GITHUB_TOKEN）"
   info "下载 ${REPO} ${tag} 到 ${INSTALL_DIR}"
   mkdir -p "$(dirname "$INSTALL_DIR")"
   git_auth clone -q --branch "$tag" "https://github.com/${REPO}.git" "$INSTALL_DIR"
@@ -327,7 +329,7 @@ cmd_update() {
   current="v$(local_version)"
   target="${TARGET_VERSION:-$requested}"
   [ -n "$target" ] || target="$(latest_tag)"
-  [ -n "$target" ] || { write_status failed "cannot read release tags"; die "读不到最新版本（Token 失效或网络不通）"; }
+  [ -n "$target" ] || { write_status failed "cannot read release tags"; die "读不到最新版本（网络不通；私有 fork 检查 KIN_GITHUB_TOKEN）"; }
   if [ "$target" = "$current" ] || { [ -z "${TARGET_VERSION:-}$requested" ] && ! version_gt "${target#v}" "${current#v}"; }; then
     [ "${AUTO:-0}" = 1 ] || ok "已是最新版本 ${current}"
     write_status idle "up to date ${current}"

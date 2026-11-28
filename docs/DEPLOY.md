@@ -21,25 +21,28 @@ KIN_DB_SECRET=随机生成的数据库密钥
 读取宿主机的 Claude Code 配置；登录流程生成的 OAuth 凭据只写入对应槽位的隔离
 目录。
 
-## Docker Compose（推荐）
+## 安装脚本（推荐）
 
 ```sh
-mkdir -p /opt/kin-gateway
-cd /opt/kin-gateway
-curl -fsSLO -H "Authorization: Bearer <TOKEN>" https://raw.githubusercontent.com/kai648846760/kin-gateway/main/docker-compose.yml
-curl -fsSL -H "Authorization: Bearer <TOKEN>" https://raw.githubusercontent.com/kai648846760/kin-gateway/main/.env.example -o .env
-chmod 600 .env
-# 编辑 .env 后启动
-docker compose pull
-docker compose up -d
-curl -fsS http://127.0.0.1:8787/health
+curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo bash -s -- install
+sudo /opt/kin-gateway/install.sh update
 ```
 
-官方安装脚本会完成相同流程，并根据 `uname -m` 选择控制面镜像：
+脚本把最新版本检出到 `/opt/kin-gateway`、生成 `.env` 里的随机密钥、在本机构建镜像（不从镜像仓库拉取）并启动。
+
+## 手动 Docker Compose
+
+镜像在本机构建，不发布到镜像仓库。手动部署时必须和安装脚本用同一组 compose 文件——
+只用 `docker-compose.yml` 时 PostgreSQL / Redis 会落在另一组命名卷上（空库）：
 
 ```sh
-curl -fsSL -H "Authorization: Bearer <TOKEN>" https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo KIN_GITHUB_TOKEN=<TOKEN> bash -s -- install
-sudo /opt/kin-gateway/install.sh update
+git clone --branch "$(git ls-remote --tags --refs https://github.com/kai648846760/kin-gateway.git 'v*' | awk -F/ '{print $3}' | sort -V | tail -n1)" \
+  https://github.com/kai648846760/kin-gateway.git /opt/kin-gateway
+cd /opt/kin-gateway
+cp .env.example .env && chmod 600 .env   # 填好 KIN_API_KEY、KIN_DB_SECRET、POSTGRES_PASSWORD 等
+printf 'COMPOSE_PROJECT_NAME=kin-gateway\nCOMPOSE_FILE=docker-compose.yml:docker-compose.build.yml:docker-compose.local.yml\n' >> .env
+docker compose up -d --build
+curl -fsS http://127.0.0.1:8787/health
 ```
 
 保留安装目录中的 `.env`、`vms/`、`data/` 和 `bin/`。升级不会删除槽位、OAuth 凭据

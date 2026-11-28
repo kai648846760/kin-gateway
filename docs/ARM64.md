@@ -38,7 +38,7 @@ python3 deploy/prepare-arm64.py
 安装脚本按 `uname -m` 选择镜像架构：
 
 ```sh
-curl -fsSL -H "Authorization: Bearer <TOKEN>" https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo KIN_GITHUB_TOKEN=<TOKEN> bash -s -- install
+curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo bash -s -- install
 sudo /opt/kin-gateway/install.sh update
 ```
 

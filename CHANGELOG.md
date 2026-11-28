@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.1.11 — 2026-11-28 · 仓库公开:安装 / 更新不再需要 Token
+
+- **仓库改为公开**:一键安装与 `install.sh update`(以及面板「立即更新」)直接匿名访问 GitHub,不再需要 GitHub Token:
+
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo bash -s -- install
+  ```
+
+  从私有 fork 安装时仍可设 `KIN_GITHUB_REPO` 与 `KIN_GITHUB_TOKEN`。
+- **部署文档**:「Docker Compose」一节原来写的是 `docker compose pull` 且只用 `docker-compose.yml`——镜像并不发布到镜像仓库,只用这一个文件时 PostgreSQL / Redis 还会落在另一组空的命名卷上。改为推荐安装脚本,手动部署时写明要用同一组 compose 文件。
+
 ## 2.1.10 — 2026-11-28 · 每日套餐到期推送修复
 
 - **「每日套餐到期」只发出「KIN」三个字母**:到期报告以纯文字传给通知渠道,而 Telegram / 企业微信 / 飞书 / 邮件都只读消息对象里的正文字段,读不到就发兜底的「KIN」(定时推送和「立即发送一次」都是这样)。现在报告按标准通知格式发送:每个用户一行「用户 · 套餐 · 还剩 N 天(日期 到期)」,已到期、3 天内到期的排前面,永久套餐也列出,末尾带发送时间。超过 Telegram 单条 4096 字时自动截断。通知分发也改为能接受纯文字,同类问题不会再出现。

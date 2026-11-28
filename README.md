@@ -28,12 +28,9 @@ worker 为每个槽位创建独立的 `HOME`、`CLAUDE_CONFIG_DIR`、凭据文�
 
 ## 一键安装
 
-仓库是私有的，需要一个能读本仓库的 GitHub Token（classic token 勾 `repo`，或 fine-grained token 给本仓库 Contents 只读）：
-
 ```sh
-curl -fsSL -H "Authorization: Bearer <TOKEN>" \
-  https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh \
-  | sudo KIN_GITHUB_TOKEN=<TOKEN> bash -s -- install
+curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh \
+  | sudo bash -s -- install
 ```
 
 脚本会安装 Docker（缺少时）、下载最新版本到 `/opt/kin-gateway`、生成 `.env` 里的随机密钥和管理员密码、在本机构建镜像并启动，最后打印面板地址和管理员账号。

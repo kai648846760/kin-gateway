@@ -1,6 +1,7 @@
 # A `v*` tag publishes a GitHub Release whose notes are that version's
 # CHANGELOG section. Hosts update from tags (install.sh update / the panel),
 # building images on the host, so nothing is pushed to a registry here.
+# The repo is public: install.sh and the panel read tags anonymously.
 name: release
 
 on:
