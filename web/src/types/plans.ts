@@ -8,7 +8,8 @@ export type PlanWindowKey = '5h' | '7d' | 'fable'
  * 窗口状态:ok 正常 | fresh 对齐账号窗口还没开始用(按满额放行) | pending 总额还在校准(按无额度)
  * | unset 未配置 | missing 对齐账号已失效 | fable_disabled 账号没开通 Fable 额度。
  */
-export type PlanWindowState = 'ok' | 'fresh' | 'pending' | 'unset' | 'missing' | 'fable_disabled'
+export type PlanWindowState =
+  'ok' | 'fresh' | 'pending' | 'unset' | 'missing' | 'fable_disabled'
 
 export type PlanCalibrationBasis = {
   /** solid = 账号用量增长 ≥5 个百分点的正式推算;provisional = 1–4 个百分点的初步推算。 */

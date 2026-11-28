@@ -12,7 +12,9 @@ export const DEFAULT_ADMIN_PASSWORD = '123456'
 
 export const STEPS_BY_ROLE = Object.freeze({
   admin: Object.freeze(['admin_password', 'egress', 'slot_account', 'schedulable', 'api_key', 'first_request']),
-  user: Object.freeze(['egress', 'slot_account', 'schedulable', 'api_key', 'first_request']),
+  // 2.0: tenants have no slots. They use the plans an admin assigned, sign a key
+  // (optionally bound to some of those plans) and send a request.
+  user: Object.freeze(['plan', 'api_key', 'first_request']),
   super: Object.freeze(['schedulable', 'first_request']),
 })
 
@@ -67,6 +69,9 @@ export function isStepDone(id, facts = {}) {
       return Number(facts.vmWithTokenCount) >= 1
     case 'schedulable':
       return Number(facts.schedulableCount) >= 1
+    case 'plan':
+      // No plan assigned = unlimited: nothing for the tenant to do here.
+      return Number(facts.planCount) >= 1 || facts.planUnlimited === true
     case 'api_key':
       return Number(facts.activeKeyCount) >= 1
     case 'first_request':
@@ -110,6 +115,7 @@ export function buildOnboardingPayload({
     steps,
     done_count,
     total,
+    ...(r === 'user' ? { plan_count: Number(facts.planCount) || 0 } : {}),
   }
 }
 

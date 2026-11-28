@@ -81,12 +81,17 @@ function StatsBody({ item, vms }: { item: ApiKeyItem; vms: Vm[] }) {
   return (
     <div className='space-y-3 pb-1'>
       <div className='text-xs text-muted-foreground'>
-        {item.group_type === 'anthropic'
-          ? 'Anthropic'
-          : item.group_type === 'openai'
-            ? 'OpenAI'
-            : '全局'}
-        {' · '}近 {usage?.days ?? 30} 天 · 官方价
+        {usage && !usage.vms ? null : (
+          <>
+            {item.group_type === 'anthropic'
+              ? 'Anthropic'
+              : item.group_type === 'openai'
+                ? 'OpenAI'
+                : '全局'}
+            {' · '}
+          </>
+        )}
+        近 {usage?.days ?? 30} 天 · 官方价
       </div>
       {q.isLoading ? (
         <div className='space-y-3'>
@@ -271,9 +276,11 @@ function StatsBody({ item, vms }: { item: ApiKeyItem; vms: Vm[] }) {
               empty='近期没有请求'
             />
           </ChartCard>
-          <ChartCard title='VM 分布' meta='按请求数'>
-            <EndpointBars rows={vmRows} />
-          </ChartCard>
+          {usage?.vms ? (
+            <ChartCard title='VM 分布' meta='按请求数'>
+              <EndpointBars rows={vmRows} />
+            </ChartCard>
+          ) : null}
         </>
       )}
     </div>

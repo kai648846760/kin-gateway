@@ -116,9 +116,11 @@ function Cost({ value }: { value: number | null | undefined }) {
 export function SummaryTab({
   row,
   scrollToRedirect,
+  tenant = false,
 }: {
   row: UsageLogRow
   scrollToRedirect: boolean
+  tenant?: boolean
 }) {
   const audit = resolveModelAuditDisplay(row)
   const success = isSuccessStatus(row.statusCode)
@@ -198,7 +200,9 @@ export function SummaryTab({
           <p className='text-sm text-muted-foreground'>
             {success
               ? '请求成功完成'
-              : '请求失败，以下是详细的错误信息和虚拟机决策链'}
+              : tenant
+                ? '请求失败，以下是详细的错误信息'
+                : '请求失败，以下是详细的错误信息和虚拟机决策链'}
           </p>
         </div>
       </div>

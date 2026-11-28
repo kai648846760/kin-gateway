@@ -58,7 +58,8 @@ export type KeyUsageStats = {
   since: string | null
   history: VmUsageStatsDay[]
   models: VmUsageStatsRank[]
-  vms: VmUsageStatsRank[]
+  /** 只有管理员有：租户没有槽位维度。 */
+  vms?: VmUsageStatsRank[]
 }
 
 export type KeyStatsPayload = {

@@ -4,6 +4,7 @@ import type { ApiKeyItem, VmPool } from '@/types/panel-keys'
 import type { Vm } from '@/types/panel-vm'
 import { slotDisplayTitle, slotRawEmail } from '@/lib/vm-kind'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -11,7 +12,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -487,7 +487,10 @@ export function KeyLimitsDialog({
                 {plans.map((plan) => {
                   const checked = (draft.plan_ids || []).includes(plan.id)
                   return (
-                    <label key={plan.id} className='flex cursor-pointer items-center gap-2 text-sm'>
+                    <label
+                      key={plan.id}
+                      className='flex cursor-pointer items-center gap-2 text-sm'
+                    >
                       <Checkbox
                         checked={checked}
                         onCheckedChange={(on) =>
@@ -495,7 +498,9 @@ export function KeyLimitsDialog({
                             const cur = d.plan_ids || []
                             return {
                               ...d,
-                              plan_ids: on ? [...cur, plan.id] : cur.filter((id) => id !== plan.id),
+                              plan_ids: on
+                                ? [...cur, plan.id]
+                                : cur.filter((id) => id !== plan.id),
                             }
                           })
                         }
@@ -572,7 +577,6 @@ function blankDraft(): KeyLimitsDraft {
 }
 
 function groupOf(value: string | undefined): KeyGroupType {
-  if (value === 'anthropic' || value === 'openai')
-    return value
+  if (value === 'anthropic' || value === 'openai') return value
   return 'all'
 }

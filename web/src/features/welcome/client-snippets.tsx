@@ -5,14 +5,23 @@ import { CopyButton, CopyChip } from '@/components/copy-chip'
 import { Reveal } from './reveal'
 import { docsHref } from './steps'
 
-const NOTES = [
-  '密钥用控制台签发的 sk-vm-…，明文只显示一次。',
-  'Master 的 KIN_API_KEY 能改面板，不要写进客户端。',
-  'Claude Code 的 base URL 填主机；Codex 与 OpenAI SDK 填主机加 /v1。',
-] as const
+const KEY_NOTE = '密钥用控制台签发的 sk-vm-…，明文只显示一次。'
+const MASTER_NOTE = 'Master 的 KIN_API_KEY 能改面板，不要写进客户端。'
+const URL_NOTE =
+  'Claude Code 的 base URL 填主机；Codex 与 OpenAI SDK 填主机加 /v1。'
 
-export function WelcomeClientSnippets({ baseUrl }: { baseUrl: string }) {
+export function WelcomeClientSnippets({
+  baseUrl,
+  tenant = false,
+}: {
+  baseUrl: string
+  /** 租户没有主控密钥，不提它。 */
+  tenant?: boolean
+}) {
   const base = baseUrl.replace(/\/$/, '') || location.origin
+  const notes = tenant
+    ? [KEY_NOTE, URL_NOTE]
+    : [KEY_NOTE, MASTER_NOTE, URL_NOTE]
   const tabs = [
     {
       id: 'claude',
@@ -29,7 +38,9 @@ export function WelcomeClientSnippets({ baseUrl }: { baseUrl: string }) {
       id: 'codex',
       label: 'Codex',
       file: '~/.codex/config.toml',
-      hint: 'env_key 指向 KIN_GATEWAY_KEY，不是 Master 的 KIN_API_KEY',
+      hint: tenant
+        ? 'env_key 指向 KIN_GATEWAY_KEY，填你的 sk-vm- 密钥'
+        : 'env_key 指向 KIN_GATEWAY_KEY，不是 Master 的 KIN_API_KEY',
       code: [
         'model = "gpt-5.4"',
         'model_provider = "kin-gateway"',
@@ -45,7 +56,7 @@ export function WelcomeClientSnippets({ baseUrl }: { baseUrl: string }) {
       id: 'curl',
       label: 'curl',
       file: 'POST /v1/messages',
-      hint: '鉴权通过且有可调度槽位时返回 content',
+      hint: '密钥有效、额度未用完时返回 content',
       code: [
         `curl -sS ${base}/v1/messages \\`,
         '  -H "Authorization: Bearer sk-vm-xxxx" \\',
@@ -83,7 +94,7 @@ export function WelcomeClientSnippets({ baseUrl }: { baseUrl: string }) {
             <CopyChip text={`${base}/v1`} className='rounded-lg px-3 py-1.5' />
           </div>
           <ul className='mt-6 space-y-3'>
-            {NOTES.map((n) => (
+            {notes.map((n) => (
               <li
                 key={n}
                 className='flex gap-2.5 text-sm leading-relaxed text-muted-foreground'

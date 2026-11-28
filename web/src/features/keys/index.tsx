@@ -26,6 +26,7 @@ import { StatusMark } from '@/components/status-mark'
 import { apiEndpointsQueryOptions } from '@/features/api-endpoints/queries'
 import { meQueryOptions } from '@/features/auth/queries'
 import { apiKeysQueryOptions } from '@/features/keys/queries'
+import { plansQueryOptions } from '@/features/plans/queries'
 import { vmsListQueryOptions } from '@/features/vm/queries'
 import {
   keyExpiryText,
@@ -37,7 +38,6 @@ import {
   maskApiKeyItem,
   plaintextFromPayload,
 } from './key-format'
-import { plansQueryOptions } from '@/features/plans/queries'
 import { KeyLimitsDialog } from './key-limits-dialog'
 import { keyLimitsPayload, type KeyLimitsDraft } from './key-payload'
 import { KeyRevealDialog, type RevealedKey } from './key-reveal-dialog'
@@ -55,9 +55,16 @@ export function KeysPage() {
   const isAdmin = me.data?.role === 'admin'
   const pools = useQuery({ ...vmPoolsQueryOptions(), enabled: isAdmin })
   // A tenant binds its own keys to its plans (GET /plans returns only its own).
-  const myPlans = useQuery({ ...plansQueryOptions(), enabled: me.isSuccess && !isAdmin })
-  const planOptions = isAdmin ? undefined : (myPlans.data?.items || []).map((p) => ({ id: p.id, name: p.name }))
-  const planName = new Map((myPlans.data?.items || []).map((p) => [p.id, p.name]))
+  const myPlans = useQuery({
+    ...plansQueryOptions(),
+    enabled: me.isSuccess && !isAdmin,
+  })
+  const planOptions = isAdmin
+    ? undefined
+    : (myPlans.data?.items || []).map((p) => ({ id: p.id, name: p.name }))
+  const planName = new Map(
+    (myPlans.data?.items || []).map((p) => [p.id, p.name])
+  )
   const vms = useQuery(vmsListQueryOptions())
   const vmItems = vms.data?.items || []
   const [createOpen, setCreateOpen] = useState(false)
@@ -214,7 +221,11 @@ export function KeysPage() {
   return (
     <PageHeader
       title={VIEW_TITLES.keys}
-      description='发给客户端的 sk-vm- 密钥。请求走这张密钥，不要把主控密钥写进环境变量。'
+      description={
+        isAdmin
+          ? '发给客户端的 sk-vm- 密钥。请求走这张密钥，不要把主控密钥写进环境变量。'
+          : '发给客户端的 sk-vm- 密钥。生成或编辑时可以选它消耗哪些套餐，不选就按顺序用你的全部套餐。'
+      }
       extra={<Button onClick={() => setCreateOpen(true)}>生成</Button>}
     >
       {isAdmin ? <VmPoolsCard vms={vmItems} /> : null}
@@ -235,7 +246,7 @@ export function KeysPage() {
               <TableRow>
                 <TableHead>名称</TableHead>
                 <TableHead>Key</TableHead>
-                <TableHead>分类</TableHead>
+                {isAdmin ? <TableHead>分类</TableHead> : null}
                 <TableHead>状态</TableHead>
                 <TableHead>额度</TableHead>
                 <TableHead>限制</TableHead>
@@ -248,6 +259,7 @@ export function KeysPage() {
                 <KeyRow
                   key={k.id}
                   item={k}
+                  tenant={!isAdmin}
                   plansText={
                     isAdmin
                       ? undefined
@@ -372,6 +384,7 @@ function draftName(payload: unknown): string | undefined {
 function KeyRow({
   item,
   plansText,
+  tenant = false,
   busy,
   onView,
   onCopy,
@@ -384,6 +397,8 @@ function KeyRow({
 }: {
   item: ApiKeyItem
   plansText?: string
+  /** 租户：没有分类、槽位/账号池这些概念，只看套餐。 */
+  tenant?: boolean
   busy: boolean
   onView: () => void
   onCopy: () => void
@@ -405,12 +420,18 @@ function KeyRow({
       <TableCell>
         <div className='font-medium'>{item.name || 'default'}</div>
         <div className='text-xs text-muted-foreground'>
-          {scopeText(item)}
-          {' · '}
+          {tenant ? null : (
+            <>
+              {scopeText(item)}
+              {' · '}
+            </>
+          )}
           {fmtNum(item.requests || 0)} 请求
           {item.inflight ? ` · ${item.inflight} 进行中` : ''}
         </div>
-        {plansText ? <div className='text-xs text-muted-foreground'>{plansText}</div> : null}
+        {plansText ? (
+          <div className='text-xs text-muted-foreground'>{plansText}</div>
+        ) : null}
       </TableCell>
       <TableCell>
         <div className='flex flex-wrap items-center gap-1'>
@@ -446,13 +467,15 @@ function KeyRow({
           )}
         </div>
       </TableCell>
-      <TableCell>
-        {item.category === 'api'
-          ? 'API'
-          : item.category === 'all'
-            ? '全部'
-            : 'OAuth'}
-      </TableCell>
+      {tenant ? null : (
+        <TableCell>
+          {item.category === 'api'
+            ? 'API'
+            : item.category === 'all'
+              ? '全部'
+              : 'OAuth'}
+        </TableCell>
+      )}
       <TableCell>
         <StatusMark tone={keyStatusTone(item)} />
       </TableCell>

@@ -51,7 +51,7 @@ test('default password remains pending until the effective admin password change
   }
 })
 
-test('step sets follow role: admin 6, user 5, super schedulable+first_request', () => {
+test('step sets follow role: admin 6, user 3 (plan, key, request), super schedulable+first_request', () => {
   assert.deepEqual(idsOf('admin'), [
     'admin_password',
     'egress',
@@ -61,12 +61,12 @@ test('step sets follow role: admin 6, user 5, super schedulable+first_request', 
     'first_request',
   ])
   assert.equal(STEPS_BY_ROLE.admin.length, 6)
-  assert.deepEqual(idsOf('user'), ['egress', 'slot_account', 'schedulable', 'api_key', 'first_request'])
+  assert.deepEqual(idsOf('user'), ['plan', 'api_key', 'first_request'])
   assert.equal(
     payload('user').steps.some((s) => s.id === 'admin_password'),
     false,
   )
-  assert.equal(payload('user').total, 5)
+  assert.equal(payload('user').total, 3)
   assert.deepEqual(idsOf('super'), ['schedulable', 'first_request'])
   assert.equal(payload('super').total, 2)
   assert.deepEqual(
@@ -147,17 +147,16 @@ test('PUT complete / dismiss / reset round-trip through settings; invalid action
   )
 })
 
-test('2.0：租户看不到 VM，onboarding 步骤不再由个人 VM 驱动', () => {
-  const vms = [
-    { id: 'vm-a', owner_user_id: 'u1', has_token: false, schedulable: true },
-    { id: 'vm-b', owner_user_id: 'u2', has_token: true, schedulable: true },
-  ]
-  const tenantSteps = (userId) => payload('user', vmStepFacts(filterVmsForPanel(vms, { role: 'user', userId }))).steps
-  assert.equal(tenantSteps('u1').find((s) => s.id === 'slot_account').done, false)
-  assert.equal(tenantSteps('u1').find((s) => s.id === 'schedulable').done, false)
-  assert.equal(tenantSteps('u2').find((s) => s.id === 'slot_account').done, false)
-  const adminFacts = vmStepFacts(filterVmsForPanel(vms, { role: 'admin' }))
-  assert.deepEqual(adminFacts, { vmWithTokenCount: 1, schedulableCount: 1 })
+test('2.0：租户没有槽位，引导按套餐走；没分配套餐 = 不限额，这一步无需操作', () => {
+  const steps = (facts) => payload('user', facts).steps
+  assert.equal(steps({}).some((s) => ['egress', 'slot_account', 'schedulable'].includes(s.id)), false)
+  assert.equal(steps({ planCount: 2 }).find((s) => s.id === 'plan').done, true)
+  assert.equal(payload('user', { planCount: 2 }).plan_count, 2)
+  assert.equal(steps({ planCount: 0, planUnlimited: true }).find((s) => s.id === 'plan').done, true)
+  assert.equal(steps({ planCount: 0 }).find((s) => s.id === 'plan').done, false)
+  assert.equal(payload('admin', {}).plan_count, undefined)
+  const vms = [{ id: 'vm-b', owner_user_id: 'u2', has_token: true, schedulable: true }]
+  assert.deepEqual(vmStepFacts(filterVmsForPanel(vms, { role: 'admin' })), { vmWithTokenCount: 1, schedulableCount: 1 })
 })
 
 test('first_request EXISTS uses the same ownerPred as request-log stats', () => {

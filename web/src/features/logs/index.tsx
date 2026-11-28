@@ -83,6 +83,11 @@ export function LogsPage() {
   const [detail, setDetail] = useState<DetailState | null>(null)
   const [mutedOverride, setMutedOverride] = useState<string[] | null>(null)
   const [hiddenColumns, setHiddenColumns] = useState<LogsTableColumn[]>([])
+  // 租户没有槽位的概念：虚拟机列对租户恒不显示，也不出现在列选择里。
+  const tenant = role === 'user'
+  const tableHidden: LogsTableColumn[] = tenant
+    ? [...hiddenColumns.filter((id) => id !== 'provider'), 'provider']
+    : hiddenColumns
   useEffect(() => {
     if (user) setHiddenColumns(readHiddenColumns(user))
   }, [user])
@@ -298,6 +303,7 @@ export function LogsPage() {
               </Button>
               <ColumnVisibilityDropdown
                 hidden={hiddenColumns}
+                omit={tenant ? ['provider'] : undefined}
                 onChange={(next) => {
                   setHiddenColumns(next)
                   if (user) writeHiddenColumns(user, next)
@@ -358,12 +364,16 @@ export function LogsPage() {
           <VirtualizedLogsTable
             filters={apiFilters}
             autoRefreshEnabled={!isFullscreen && isAutoRefresh}
-            hiddenColumns={hiddenColumns}
+            hiddenColumns={tableHidden}
             onOpenDetail={openDetail}
           />
         </div>
       </div>
-      <LogDetailDialog state={detail} onClose={() => setDetail(null)} />
+      <LogDetailDialog
+        state={detail}
+        onClose={() => setDetail(null)}
+        tenant={tenant}
+      />
       <ExportDialog
         open={exportOpen}
         onOpenChange={setExportOpen}
@@ -373,6 +383,7 @@ export function LogsPage() {
       />
       {isFullscreen ? (
         <LogsFullscreen
+          showProvider={!tenant}
           title={VIEW_TITLES.logs}
           filters={apiFilters}
           onOpenDetail={openDetail}

@@ -15,6 +15,7 @@ type GuideTo =
   | '/risk'
   | '/system'
   | '/keys'
+  | '/plans'
   | '/api'
   | '/wrap'
   | '/database'
@@ -120,6 +121,13 @@ const GROUPS: { title: string; items: GuideItem[] }[] = [
         detail: '不要把主控密钥写进环境变量。可按槽、模型和并发收口。',
       },
       {
+        title: '套餐',
+        view: 'plans',
+        to: '/plans',
+        summary:
+          '给用户的 5 小时 / 7 天 / Fable 美元额度，可固定或对齐某个账号；一个用户可绑多个套餐，按顺序扣减。',
+      },
+      {
         title: 'API',
         view: 'api',
         to: '/api',
@@ -158,6 +166,47 @@ const GROUPS: { title: string; items: GuideItem[] }[] = [
   },
 ]
 
+/** 租户只有这四页，没有槽位、出口这些概念。 */
+const TENANT_GROUPS: { title: string; items: GuideItem[] }[] = [
+  {
+    title: '额度与密钥',
+    items: [
+      {
+        title: '套餐',
+        view: 'plans',
+        to: '/plans',
+        summary:
+          '管理员分配给你的套餐：5 小时 / 7 天 / Fable 各剩多少（百分比）和重置时间。每个窗口从你自己第一次使用开始计时。',
+      },
+      {
+        title: '密钥',
+        view: 'keys',
+        to: '/keys',
+        summary: '给客户端用的 sk-vm- 密钥。',
+        detail:
+          '生成或编辑时可以选它消耗哪些套餐；不选就用你的全部套餐，前一个用完才用下一个，不会重复扣。',
+      },
+    ],
+  },
+  {
+    title: '用量',
+    items: [
+      {
+        title: '统计',
+        view: 'statistics',
+        to: '/statistics',
+        summary: '你自己的请求数、花费、耗时和模型排行。',
+      },
+      {
+        title: '日志',
+        view: 'logs',
+        to: '/logs',
+        summary: '你的每一条请求，可按密钥、模型筛选和导出。',
+      },
+    ],
+  },
+]
+
 function GuideTitle({ item }: { item: GuideItem }) {
   const className =
     'text-sm font-medium underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
@@ -175,7 +224,20 @@ function GuideTitle({ item }: { item: GuideItem }) {
   )
 }
 
-export function WelcomeModuleGuide({ views }: { views?: string[] | null }) {
+export function WelcomeModuleGuide({
+  views,
+  role,
+}: {
+  views?: string[] | null
+  role?: string | null
+}) {
+  // 打不开的页不列出来（以前是灰掉，租户会看到一堆槽位、出口相关的页）。
+  const groups = (role === 'user' ? TENANT_GROUPS : GROUPS)
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => hasPanelView(views, item.view)),
+    }))
+    .filter((group) => group.items.length > 0)
   return (
     <section
       className='relative z-10 px-6 pt-2 pb-8'
@@ -189,22 +251,15 @@ export function WelcomeModuleGuide({ views }: { views?: string[] | null }) {
           各页在管什么
         </h2>
         <div className='grid gap-6 lg:grid-cols-2'>
-          {GROUPS.map((group) => (
+          {groups.map((group) => (
             <div key={group.title} className='min-w-0'>
               <h3 className='mb-2 text-sm font-medium'>{group.title}</h3>
               <dl className='divide-y rounded-2xl border bg-background/70'>
                 {group.items.map((item) => {
-                  const allowed = hasPanelView(views, item.view)
                   return (
                     <div key={item.title} className='px-3 py-2.5'>
                       <dt>
-                        {allowed ? (
-                          <GuideTitle item={item} />
-                        ) : (
-                          <span className='text-sm font-medium text-muted-foreground'>
-                            {item.title}
-                          </span>
-                        )}
+                        <GuideTitle item={item} />
                       </dt>
                       <dd className='mt-0.5 text-xs leading-relaxed text-muted-foreground'>
                         {item.summary}

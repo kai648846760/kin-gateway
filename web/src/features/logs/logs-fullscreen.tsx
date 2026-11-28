@@ -48,7 +48,10 @@ export function LogsFullscreen({
   filters,
   onOpenDetail,
   onExit,
+  showProvider = true,
 }: {
+  /** 租户没有虚拟机列，也就没有「隐藏虚拟机列」开关。 */
+  showProvider?: boolean
   title: string
   filters: UsageLogFilters
   onOpenDetail: OpenDetail
@@ -129,19 +132,21 @@ export function LogsFullscreen({
         </div>
       </div>
 
-      <div className='group fixed top-20 right-0 z-[80] flex translate-x-[calc(100%-6px)] items-start transition-transform duration-300 focus-within:translate-x-0 hover:translate-x-0'>
-        <div className='mt-4 h-16 w-1.5 rounded-l-sm bg-primary/20 group-hover:bg-primary/50' />
-        <div className='flex w-72 flex-col gap-3 rounded-l-lg border border-r-0 bg-popover p-4 shadow-xl'>
-          <div className='flex items-center justify-between gap-3'>
-            <div className='text-sm font-medium'>隐藏虚拟机列</div>
-            <Switch
-              checked={hideProvider}
-              onCheckedChange={setHideProvider}
-              aria-label='隐藏虚拟机列'
-            />
+      {showProvider ? (
+        <div className='group fixed top-20 right-0 z-[80] flex translate-x-[calc(100%-6px)] items-start transition-transform duration-300 focus-within:translate-x-0 hover:translate-x-0'>
+          <div className='mt-4 h-16 w-1.5 rounded-l-sm bg-primary/20 group-hover:bg-primary/50' />
+          <div className='flex w-72 flex-col gap-3 rounded-l-lg border border-r-0 bg-popover p-4 shadow-xl'>
+            <div className='flex items-center justify-between gap-3'>
+              <div className='text-sm font-medium'>隐藏虚拟机列</div>
+              <Switch
+                checked={hideProvider}
+                onCheckedChange={setHideProvider}
+                aria-label='隐藏虚拟机列'
+              />
+            </div>
           </div>
         </div>
-      </div>
+      ) : null}
 
       <div className='flex-1 p-4'>
         <VirtualizedLogsTable
@@ -150,7 +155,9 @@ export function LogsFullscreen({
           autoRefreshIntervalMs={3000}
           hideStatusBar
           hideScrollToTop
-          hiddenColumns={hideProvider ? ['provider'] : undefined}
+          hiddenColumns={
+            hideProvider || !showProvider ? ['provider'] : undefined
+          }
           bodyClassName='h-[calc(100dvh_-_56px_-_32px_-_40px)]'
           onOpenDetail={onOpenDetail}
         />

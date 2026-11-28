@@ -1093,18 +1093,24 @@ function csvCell(v) {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 
-export function logsToCsv(items = []) {
-  const header = EXPORT_COLUMNS.join(',')
-  const rows = items.map((row) => EXPORT_COLUMNS.map((k) => csvCell(row[k])).join(','))
+function exportColumns(omit) {
+  return omit?.length ? EXPORT_COLUMNS.filter((k) => !omit.includes(k)) : EXPORT_COLUMNS
+}
+
+export function logsToCsv(items = [], { omit } = {}) {
+  const columns = exportColumns(omit)
+  const header = columns.join(',')
+  const rows = items.map((row) => columns.map((k) => csvCell(row[k])).join(','))
   return [header, ...rows].join('\n') + (items.length ? '\n' : '')
 }
 
-export function logsToJsonl(items = []) {
+export function logsToJsonl(items = [], { omit } = {}) {
+  const columns = exportColumns(omit)
   return (
     items
       .map((row) => {
         const out = {}
-        for (const k of EXPORT_COLUMNS) out[k] = row[k] ?? null
+        for (const k of columns) out[k] = row[k] ?? null
         return JSON.stringify(out)
       })
       .join('\n') + (items.length ? '\n' : '')

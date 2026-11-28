@@ -206,8 +206,17 @@ describe('key plan binding', () => {
     allowed_models: '',
   }
   it('sends the bound plans only when the selector was shown', () => {
-    expect(keyLimitsPayload(base, 'create', { isAdmin: false })).not.toHaveProperty('plan_ids')
-    expect(keyLimitsPayload({ ...base, plan_ids: [] }, 'create', { isAdmin: false }).plan_ids).toEqual([])
-    expect(keyLimitsPayload({ ...base, plan_ids: ['a', 'b', 'a'] }, 'edit', { isAdmin: false }).plan_ids).toEqual(['a', 'b'])
+    expect(
+      keyLimitsPayload(base, 'create', { isAdmin: false })
+    ).not.toHaveProperty('plan_ids')
+    expect(
+      keyLimitsPayload({ ...base, plan_ids: [] }, 'create', { isAdmin: false })
+        .plan_ids
+    ).toEqual([])
+    expect(
+      keyLimitsPayload({ ...base, plan_ids: ['a', 'b', 'a'] }, 'edit', {
+        isAdmin: false,
+      }).plan_ids
+    ).toEqual(['a', 'b'])
   })
 })

@@ -76,7 +76,8 @@ export function navGroupsFor(views?: readonly string[] | null): NavGroup[] {
 
 /** Landing page for a role: 总览, else 虚拟机, else its first sidebar page. */
 export function homePathFor(views?: readonly string[] | null): string {
-  const preferred = ['/overview', '/vm'].find((path) =>
+  // Tenants have neither: their home is their plans (quota left, reset time).
+  const preferred = ['/overview', '/vm', '/plans'].find((path) =>
     canOpenPath(views, path)
   )
   if (preferred) return preferred

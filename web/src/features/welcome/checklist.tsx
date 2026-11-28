@@ -9,6 +9,7 @@ import {
   KeyRound,
   ListChecks,
   LockKeyhole,
+  Package,
   Power,
   Send,
   type LucideIcon,
@@ -21,12 +22,13 @@ import {
   docsHref,
   hasPanelView,
   isOnboardingStepId,
-  STEP_META,
+  stepMetaFor,
   type OnboardingStepId,
 } from './steps'
 import type { OnboardingPayload } from './types'
 
 const STEP_ICONS: Record<OnboardingStepId, LucideIcon> = {
+  plan: Package,
   admin_password: LockKeyhole,
   egress: Globe,
   slot_account: Boxes,
@@ -51,6 +53,9 @@ export function WelcomeChecklist({
   const total = known.length
   const percent = total === 0 ? 100 : Math.round((doneCount / total) * 100)
   const next = known.find((step) => !step.done)
+  const tenant = payload.role === 'user'
+  const metaOf = (id: OnboardingStepId) =>
+    stepMetaFor(id, payload.role, { planCount: payload.plan_count })
 
   function run(kind: 'complete' | 'dismiss' | 'reset') {
     action.mutate(kind, {
@@ -87,19 +92,21 @@ export function WelcomeChecklist({
               <div className='flex max-w-2xl flex-col gap-1'>
                 <div className='flex items-center gap-2 text-xs font-medium tracking-wider text-muted-foreground uppercase'>
                   <ListChecks aria-hidden className='size-3.5' />
-                  首配清单
+                  {tenant ? '开始使用' : '首配清单'}
                 </div>
                 <h2 className='text-xl font-semibold tracking-tight sm:text-2xl'>
-                  几分钟把这台网关配到能用
+                  {tenant ? '三步用上你的套餐' : '几分钟把这台网关配到能用'}
                 </h2>
                 <p className='text-sm leading-relaxed text-muted-foreground'>
-                  状态读自网关当前的真实数据，做完一步刷新就会打勾。
+                  {tenant
+                    ? '看套餐、签密钥、发请求。做完一步刷新就会打勾。'
+                    : '状态读自网关当前的真实数据，做完一步刷新就会打勾。'}
                 </p>
               </div>
 
               <ol className='rounded-2xl border bg-background/45 p-2 backdrop-blur'>
                 {known.map((step, i) => {
-                  const meta = STEP_META[step.id]
+                  const meta = metaOf(step.id)
                   const Icon = STEP_ICONS[step.id]
                   const StatusIcon = step.done ? Check : Circle
                   const showPanel = hasPanelView(views, meta.panelView)
@@ -222,15 +229,15 @@ export function WelcomeChecklist({
                 <div className='rounded-xl border bg-card px-3 py-3'>
                   <p className='text-xs text-muted-foreground'>下一步</p>
                   <p className='mt-0.5 text-sm font-medium'>
-                    {STEP_META[next.id].title}
+                    {metaOf(next.id).title}
                   </p>
-                  {hasPanelView(views, STEP_META[next.id].panelView) ? (
+                  {hasPanelView(views, metaOf(next.id).panelView) ? (
                     <Button
                       asChild
                       size='sm'
                       className='group mt-3 h-8 w-full rounded-lg text-xs'
                     >
-                      <Link to={STEP_META[next.id].panelTo}>
+                      <Link to={metaOf(next.id).panelTo}>
                         去完成
                         <ArrowRight
                           aria-hidden

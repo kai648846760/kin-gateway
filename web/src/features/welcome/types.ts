@@ -27,4 +27,6 @@ export type OnboardingPayload = {
   guide_used: boolean
   done_count: number
   total: number
+  /** 租户名下套餐数（只对 user 角色返回）。 */
+  plan_count?: number
 }

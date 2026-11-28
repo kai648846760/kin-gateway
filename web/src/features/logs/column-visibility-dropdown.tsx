@@ -14,18 +14,25 @@ import { LOGS_TABLE_COLUMNS, type LogsTableColumn } from './column-visibility'
 export function ColumnVisibilityDropdown({
   hidden,
   onChange,
+  omit,
 }: {
   hidden: readonly LogsTableColumn[]
   onChange: (hidden: LogsTableColumn[]) => void
+  /** 这个角色没有的列（租户没有虚拟机列）。 */
+  omit?: readonly LogsTableColumn[]
 }) {
-  const total = LOGS_TABLE_COLUMNS.length
+  const columns = LOGS_TABLE_COLUMNS.filter(
+    (column) => !omit?.includes(column.id)
+  )
+  const total = columns.length
+  const hiddenCount = hidden.filter((id) => !omit?.includes(id)).length
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button variant='outline' size='sm' className='h-8 gap-1.5'>
           <Columns3 className='h-3.5 w-3.5' />
           <span className='hidden sm:inline'>
-            {total - hidden.length}/{total}
+            {total - hiddenCount}/{total}
           </span>
         </Button>
       </DropdownMenuTrigger>
@@ -34,7 +41,7 @@ export function ColumnVisibilityDropdown({
           显示/隐藏列
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
-        {LOGS_TABLE_COLUMNS.map((column) => {
+        {columns.map((column) => {
           const visible = !hidden.includes(column.id)
           return (
             <DropdownMenuItem

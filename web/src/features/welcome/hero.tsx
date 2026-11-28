@@ -19,9 +19,12 @@ const CLIENTS = [
 export function WelcomeHero({
   signedIn,
   baseUrl,
+  tenant = false,
 }: {
   signedIn: boolean
   baseUrl: string
+  /** 已登录的租户：讲套餐和密钥，不讲槽位与出口。 */
+  tenant?: boolean
 }) {
   return (
     <section className='relative z-10 overflow-hidden px-6 pt-28 pb-16 md:pt-36 md:pb-24 lg:pb-28'>
@@ -48,25 +51,28 @@ export function WelcomeHero({
               <span className='absolute inline-flex size-full animate-ping rounded-full bg-blue-400 opacity-75 motion-reduce:animate-none' />
               <span className='relative inline-flex size-1.5 rounded-full bg-blue-500 dark:bg-blue-400' />
             </span>
-            虚拟化号池网关 · 自建部署
+            {tenant
+              ? 'Claude 订阅 API · 按套餐计量'
+              : '虚拟化号池网关 · 自建部署'}
           </div>
 
           <h1
             className='welcome-fade-up text-[clamp(2.25rem,4.5vw,3.25rem)] leading-[1.15] font-bold tracking-tight'
             style={{ animationDelay: '60ms' }}
           >
-            把订阅号池
+            {tenant ? '一张密钥' : '把订阅号池'}
             <br />
             <span className='bg-gradient-to-r from-blue-400 via-violet-400 to-purple-500 bg-clip-text text-transparent'>
-              变成标准 API
+              {tenant ? '接入 Claude Code' : '变成标准 API'}
             </span>
           </h1>
           <p
             className='welcome-fade-up mt-5 max-w-xl text-base leading-relaxed text-muted-foreground md:text-[15px]'
             style={{ animationDelay: '120ms' }}
           >
-            每个槽位里跑官方客户端，账号与出口一一隔离。对外提供 Anthropic /
-            OpenAI 兼容接口，Claude Code、Codex 和现有 SDK 改个地址就能用。
+            {tenant
+              ? '把网关地址和你的 sk-vm- 密钥填进 Claude Code、Codex 或现有 SDK 就能用。用量按套餐计算，剩余额度和重置时间在「套餐」页。'
+              : '每个槽位里跑官方客户端，账号与出口一一隔离。对外提供 Anthropic / OpenAI 兼容接口，Claude Code、Codex 和现有 SDK 改个地址就能用。'}
           </p>
 
           <div
@@ -109,7 +115,7 @@ export function WelcomeHero({
                 )
               }
             >
-              {signedIn ? '首配清单' : '快速开始'}
+              {tenant ? '开始使用' : signedIn ? '首配清单' : '快速开始'}
             </Button>
             <Button
               asChild

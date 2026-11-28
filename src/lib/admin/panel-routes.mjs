@@ -300,6 +300,12 @@ import { apiKeyBetaHeader, setupTokenBetaHeader } from '../protocol/claude-code-
 import { countTokensEnabled } from '../protocol/user-count-tokens.mjs'
 import { rustKernelHealth, toPublicKernelHealth } from '../transport/rust-kernel-client.mjs'
 import { applyNativeTelemetry } from '../vm/fleet-update.mjs'
+import {
+  redactTenantFilterOptions,
+  redactTenantLogBatch,
+  redactTenantLogRecord,
+  redactTenantSessions,
+} from './tenant-redact.mjs'
 import { codexKernelHealth } from '../transport/codex-kernel-client.mjs'
 import { normalizeHealthProbeConfig } from './health-probe.mjs'
 import { normalizeUsageProbeConfig } from '../oauth/usage-probe-monitor.mjs'
@@ -371,7 +377,13 @@ function collectOnboardingFacts(req, ctx) {
     ...vmStepFacts(visible),
     activeKeyCount: mine.filter((k) => k.status === 'active').length,
     hasFirstRequest: ctx.requestLog.hasSuccessfulRequest({ owner_user_id: ownerUserId }),
+    ...(ident.role === 'user' ? tenantPlanFacts(ctx, req.panelUserId) : {}),
   }
+}
+
+function tenantPlanFacts(ctx, userId) {
+  const count = (ctx.plansStore?.listUserPlans?.(userId) || []).length
+  return { planCount: count, planUnlimited: count === 0 }
 }
 
 function onboardingPayloadFor(req, ctx) {
@@ -403,8 +415,9 @@ function usageLogFilters(req, u) {
     cursor_id: get('cursor_id'),
     user_id: isUser ? null : get('user_id'),
     key_id: get('key_id'),
-    vm_id: get('vm_id'),
-    account_id: get('account_id'),
+    // Slots and pool accounts are not a tenant's to filter by.
+    vm_id: isUser ? null : get('vm_id'),
+    account_id: isUser ? null : get('account_id'),
     session_id: get('session_id'),
     model: get('model'),
     endpoint: get('endpoint'),
@@ -2077,7 +2090,10 @@ export function createPanelHandler(ctx) {
         if (denyIfUserMissesKey(req, res, { apiKeyStore, json, keyId: id })) return true
         const rec = apiKeyStore.getById(id)
         if (!rec) return json(res, 404, { ok: false, error: { message: 'api key not found' } })
-        const usage_stats = requestLog?.keyUsageStats?.({ apiKeyId: id, days: 30 }) || null
+        const stats = requestLog?.keyUsageStats?.({ apiKeyId: id, days: 30 }) || null
+        // Tenants have no slots: no per-slot breakdown for them.
+        const usage_stats =
+          stats && panelIdentity(req).role === 'user' ? (({ vms: _vms, ...rest }) => rest)(stats) : stats
         return json(res, 200, { ok: true, item: publicKeyView(rec, { reveal: false }), usage_stats })
       }
       if (req.method === 'POST' && p === '/api/panel/api-keys') {
@@ -2585,14 +2601,17 @@ export function createPanelHandler(ctx) {
             ok: true,
             mode: 'debug',
             config: requestLog.snapshot(),
-            items: requestLog.listDebug({
-              limit,
-              error_class: u.searchParams.get('error_class') || null,
-              exclude_error_class: u.searchParams.get('exclude_error_class') || null,
-              include_muted: u.searchParams.get('include_muted') === '1',
-              owner_user_id:
-                panelIdentity(req).role === 'user' ? req.panelUserId : u.searchParams.get('user_id') || null,
-            }),
+            items: (() => {
+              const tenant = panelIdentity(req).role === 'user'
+              const rows = requestLog.listDebug({
+                limit,
+                error_class: u.searchParams.get('error_class') || null,
+                exclude_error_class: u.searchParams.get('exclude_error_class') || null,
+                include_muted: u.searchParams.get('include_muted') === '1',
+                owner_user_id: tenant ? req.panelUserId : u.searchParams.get('user_id') || null,
+              })
+              return tenant ? rows.map(redactTenantLogRecord) : rows
+            })(),
           })
         }
         const filters = {
@@ -2612,7 +2631,12 @@ export function createPanelHandler(ctx) {
           q: u.searchParams.get('q') || null,
           owner_user_id: panelIdentity(req).role === 'user' ? req.panelUserId : u.searchParams.get('user_id') || null,
         }
-        const { items, total } = requestLog.queryNormal(filters)
+        if (panelIdentity(req).role === 'user') {
+          filters.vm_id = null
+          filters.account_id = null
+        }
+        const { items: rawItems, total } = requestLog.queryNormal(filters)
+        const items = panelIdentity(req).role === 'user' ? rawItems.map(redactTenantLogRecord) : rawItems
         return json(res, 200, {
           ok: true,
           mode: 'normal',
@@ -2643,9 +2667,11 @@ export function createPanelHandler(ctx) {
         const exported =
           (await readUsage('view', 'exportRows', [filters])) ||
           new UsageLogsView(getDb(), { mutedErrorClasses: requestLog?.mutedErrorClasses }).exportRows(filters)
-        const { items, total, capped } = exported
+        const { total, capped } = exported
+        const items = panelIdentity(req).role === 'user' ? exported.items.map(redactTenantLogRecord) : exported.items
         const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')
-        const body = format === 'csv' ? logsToCsv(items) : logsToJsonl(items)
+        const omit = panelIdentity(req).role === 'user' ? ['vm_id'] : undefined
+        const body = format === 'csv' ? logsToCsv(items, { omit }) : logsToJsonl(items, { omit })
         const filename = `kin-gateway-logs-${stamp}.${format}`
         res.writeHead(
           200,
@@ -2706,9 +2732,9 @@ export function createPanelHandler(ctx) {
       }
       if (req.method === 'GET' && /^\/api\/panel\/request-logs\/[^/]+\/attempts$/.test(p)) {
         const requestId = p.split('/')[4]
-        const owner_user_id = panelIdentity(req).role === 'user' ? req.panelUserId : null
-        if (owner_user_id && !requestLog.getDebug(requestId, { owner_user_id })) {
-          return json(res, 404, { ok: false, error: { message: 'debug log not found' } })
+        // The attempt chain is slot routing (which slot / account, why): operator-only.
+        if (panelIdentity(req).role === 'user') {
+          return json(res, 403, { ok: false, error: { code: 'forbidden', message: '无权查看调度明细' } })
         }
         return json(
           res,
@@ -2727,7 +2753,7 @@ export function createPanelHandler(ctx) {
         const owner_user_id = panelIdentity(req).role === 'user' ? req.panelUserId : null
         const rec = requestLog.getDebug(id, { owner_user_id })
         if (!rec) return json(res, 404, { ok: false, error: { message: 'debug log not found' } })
-        return json(res, 200, { ok: true, item: rec })
+        return json(res, 200, { ok: true, item: owner_user_id ? redactTenantLogRecord(rec) : rec })
       }
 
       // ---- Scrolling usage logs (keyset cursor, camelCase rows) ----
@@ -2739,14 +2765,16 @@ export function createPanelHandler(ctx) {
       const tenantId = () => (panelIdentity(req).role === 'user' ? req.panelUserId : null)
       if (req.method === 'GET' && p === '/api/panel/usage-logs') {
         const u = new URL(req.url, 'http://x')
-        return json(res, 200, panel.ok(await readView('listBatch', usageLogFilters(req, u))))
+        const batch = await readView('listBatch', usageLogFilters(req, u))
+        return json(res, 200, panel.ok(tenantId() ? redactTenantLogBatch(batch) : batch))
       }
       if (req.method === 'GET' && p === '/api/panel/usage-logs/summary') {
         const u = new URL(req.url, 'http://x')
         return json(res, 200, panel.ok(await readView('summary', usageLogFilters(req, u))))
       }
       if (req.method === 'GET' && p === '/api/panel/usage-logs/filter-options') {
-        return json(res, 200, panel.ok(await readView('filterOptions', { owner_user_id: tenantId() })))
+        const options = await readView('filterOptions', { owner_user_id: tenantId() })
+        return json(res, 200, panel.ok(tenantId() ? redactTenantFilterOptions(options) : options))
       }
       if (req.method === 'GET' && p === '/api/panel/usage-logs/session-suggestions') {
         const u = new URL(req.url, 'http://x')
@@ -2758,7 +2786,8 @@ export function createPanelHandler(ctx) {
         const u = new URL(req.url, 'http://x')
         const minutes = u.searchParams.get('minutes')
         const limit = u.searchParams.get('limit')
-        return json(res, 200, panel.ok(await readView('activeSessions', { minutes, limit, owner_user_id: tenantId() })))
+        const sessions = await readView('activeSessions', { minutes, limit, owner_user_id: tenantId() })
+        return json(res, 200, panel.ok(tenantId() ? redactTenantSessions(sessions) : sessions))
       }
       if (req.method === 'GET' && p === '/api/panel/usage-logs/overview') {
         const u = new URL(req.url, 'http://x')

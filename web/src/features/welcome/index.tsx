@@ -41,12 +41,14 @@ export function WelcomePage() {
 
   const base =
     (onboarding.data?.base_url || '').replace(/\/$/, '') || location.origin
+  // 已登录的租户：没有槽位、出口、部署这些概念，只留套餐、密钥和客户端接入。
+  const tenant = signedIn && me.data?.role === 'user'
 
   return (
     <div className='welcome-theme min-h-svh overflow-x-hidden bg-background text-foreground'>
-      <WelcomeTopBar signedIn={signedIn} username={username} />
+      <WelcomeTopBar signedIn={signedIn} username={username} tenant={tenant} />
       <main>
-        <WelcomeHero signedIn={signedIn} baseUrl={base} />
+        <WelcomeHero signedIn={signedIn} baseUrl={base} tenant={tenant} />
         {signedIn && onboarding.data ? (
           <>
             {me.data?.role === 'admin' ? (
@@ -56,14 +58,18 @@ export function WelcomePage() {
               payload={onboarding.data}
               views={me.data?.views}
             />
-            <WelcomeModuleGuide views={me.data?.views} />
+            <WelcomeModuleGuide views={me.data?.views} role={me.data?.role} />
           </>
         ) : null}
-        <WelcomeStats />
-        <WelcomeCapabilities />
-        <WelcomeQuickStart />
-        <WelcomeClientSnippets baseUrl={base} />
-        <WelcomeCta signedIn={signedIn} />
+        {tenant ? null : (
+          <>
+            <WelcomeStats />
+            <WelcomeCapabilities />
+            <WelcomeQuickStart />
+          </>
+        )}
+        <WelcomeClientSnippets baseUrl={base} tenant={tenant} />
+        <WelcomeCta signedIn={signedIn} tenant={tenant} />
       </main>
       <WelcomeFooter />
     </div>

@@ -33,15 +33,19 @@ const TAB_ICON = 'h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4'
 export function LogDetailDialog({
   state,
   onClose,
+  tenant = false,
 }: {
   state: DetailState | null
   onClose: () => void
+  /** 租户：没有「决策链」（落在哪个槽、哪个账号是运营方的信息）。 */
+  tenant?: boolean
 }) {
   const [tab, setTab] = useState<DetailTab>('summary')
   useEffect(() => {
     if (!state) return
-    setTab(state.scrollToRedirect ? 'summary' : (state.tab ?? 'summary'))
-  }, [state])
+    const wanted = state.scrollToRedirect ? 'summary' : (state.tab ?? 'summary')
+    setTab(tenant && wanted === 'logic-trace' ? 'summary' : wanted)
+  }, [state, tenant])
   const row = state?.row
 
   return (
@@ -77,15 +81,19 @@ export function LogDetailDialog({
               className='flex min-h-0 flex-1 flex-col'
             >
               <div className='px-6 pt-3'>
-                <TabsList className='grid h-auto w-full grid-cols-4 p-1'>
+                <TabsList
+                  className={`grid h-auto w-full p-1 ${tenant ? 'grid-cols-3' : 'grid-cols-4'}`}
+                >
                   <TabsTrigger value='summary' className={TAB_TRIGGER}>
                     <FileText className={TAB_ICON} />
                     <span>概览</span>
                   </TabsTrigger>
-                  <TabsTrigger value='logic-trace' className={TAB_TRIGGER}>
-                    <GitBranch className={TAB_ICON} />
-                    <span>决策链</span>
-                  </TabsTrigger>
+                  {tenant ? null : (
+                    <TabsTrigger value='logic-trace' className={TAB_TRIGGER}>
+                      <GitBranch className={TAB_ICON} />
+                      <span>决策链</span>
+                    </TabsTrigger>
+                  )}
                   <TabsTrigger value='performance' className={TAB_TRIGGER}>
                     <Gauge className={TAB_ICON} />
                     <span>性能</span>
@@ -101,14 +109,17 @@ export function LogDetailDialog({
                   <SummaryTab
                     row={row}
                     scrollToRedirect={!!state?.scrollToRedirect}
+                    tenant={tenant}
                   />
                 </TabsContent>
-                <TabsContent value='logic-trace' className='mt-0'>
-                  <LogicTraceTab
-                    row={row}
-                    initialExpandedIndex={state?.chainIndex}
-                  />
-                </TabsContent>
+                {tenant ? null : (
+                  <TabsContent value='logic-trace' className='mt-0'>
+                    <LogicTraceTab
+                      row={row}
+                      initialExpandedIndex={state?.chainIndex}
+                    />
+                  </TabsContent>
+                )}
                 <TabsContent value='performance' className='mt-0'>
                   <PerformanceTab row={row} />
                 </TabsContent>

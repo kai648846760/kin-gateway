@@ -384,9 +384,9 @@ test('panel routes owner-scope statistics for users and reject the user grouping
       return response
     }
     assert.equal((await call('user', '/api/panel/statistics?dimension=user')).status, 400)
-    const vmBoard = await call('user', '/api/panel/statistics/leaderboard?scope=vm')
-    assert.equal(vmBoard.status, 200)
-    assert.deepEqual(vmBoard.body.data.entries, [])
+    // Tenants have no slots: the slot ranking is not a dimension they can ask for.
+    assert.equal((await call('user', '/api/panel/statistics/leaderboard?scope=vm')).status, 400)
+    assert.equal((await call('user', '/api/panel/statistics?dimension=vm')).status, 400)
     assert.equal((await call('admin', '/api/panel/statistics?range=never')).status, 400)
 
     const mine = await call('user', '/api/panel/statistics/leaderboard?scope=key&range=today&user_id=u2')

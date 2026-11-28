@@ -15,9 +15,12 @@ const NAV_LINK =
 export function WelcomeTopBar({
   signedIn,
   username,
+  tenant = false,
 }: {
   signedIn: boolean
   username: string
+  /** 已登录的租户：页面只留「开始使用」和「客户端接入」。 */
+  tenant?: boolean
 }) {
   const [scrolled, setScrolled] = useState(false)
 
@@ -28,12 +31,17 @@ export function WelcomeTopBar({
     return () => window.removeEventListener('scroll', onScroll)
   }, [])
 
-  const sections = [
-    ...(signedIn ? [{ id: 'welcome-setup', label: '首配清单' }] : []),
-    { id: 'welcome-features', label: '能力' },
-    { id: 'welcome-quick-start', label: '快速开始' },
-    { id: 'welcome-clients', label: '客户端接入' },
-  ]
+  const sections = tenant
+    ? [
+        { id: 'welcome-setup', label: '开始使用' },
+        { id: 'welcome-clients', label: '客户端接入' },
+      ]
+    : [
+        ...(signedIn ? [{ id: 'welcome-setup', label: '首配清单' }] : []),
+        { id: 'welcome-features', label: '能力' },
+        { id: 'welcome-quick-start', label: '快速开始' },
+        { id: 'welcome-clients', label: '客户端接入' },
+      ]
 
   return (
     <header className='pointer-events-none fixed inset-x-0 top-0 z-50'>
@@ -61,7 +69,9 @@ export function WelcomeTopBar({
               aria-hidden
               className='size-7 transition-transform duration-300 group-hover:scale-105'
             />
-            <span className='text-sm font-semibold tracking-tight'>Kin Gateway</span>
+            <span className='text-sm font-semibold tracking-tight'>
+              Kin Gateway
+            </span>
           </button>
 
           <div className='flex items-center gap-0.5'>

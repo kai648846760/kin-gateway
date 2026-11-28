@@ -297,12 +297,12 @@ export type UsageLogsSummary = {
   avgTtftMs: number | null
 }
 
-/** `GET /api/panel/usage-logs/filter-options` 的 `data`（惰性拉取）。user 角色只含本人数据。 */
+/** `GET /api/panel/usage-logs/filter-options` 的 `data`（惰性拉取）。user 角色只含本人数据，且没有 vms / accounts。 */
 export type UsageLogFilterOptions = {
   users: { id: string; name: string }[]
   keys: { id: string; name: string; userId: string | null }[]
-  vms: { id: string; name: string }[]
-  accounts: { id: string; name: string }[]
+  vms?: { id: string; name: string }[]
+  accounts?: { id: string; name: string }[]
   models: string[]
   protocols: string[]
   endpoints: string[]

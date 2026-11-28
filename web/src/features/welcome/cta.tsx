@@ -5,7 +5,13 @@ import { Button } from '@/components/ui/button'
 import { Reveal } from './reveal'
 import { docsHref } from './steps'
 
-export function WelcomeCta({ signedIn }: { signedIn: boolean }) {
+export function WelcomeCta({
+  signedIn,
+  tenant = false,
+}: {
+  signedIn: boolean
+  tenant?: boolean
+}) {
   return (
     <section className='relative z-10 overflow-hidden px-6 py-24 md:py-32'>
       <div
@@ -20,14 +26,16 @@ export function WelcomeCta({ signedIn }: { signedIn: boolean }) {
       />
       <Reveal animation='scale-in' className='mx-auto max-w-2xl text-center'>
         <h2 className='text-2xl leading-tight font-bold tracking-tight md:text-4xl'>
-          {signedIn ? '配置完成后' : '准备好了吗'}
+          {tenant ? '接好客户端后' : signedIn ? '配置完成后' : '准备好了吗'}
           <br />
           <span className='bg-gradient-to-r from-blue-400 via-violet-400 to-purple-500 bg-clip-text text-transparent'>
             {signedIn ? '去控制台看第一条请求' : '登录开始首配'}
           </span>
         </h2>
         <p className='mx-auto mt-5 max-w-md text-sm leading-relaxed text-muted-foreground md:text-base'>
-          控制台里能看到每个槽位的额度、每次调度和每条请求日志。
+          {tenant
+            ? '控制台里能看到你的套餐还剩多少、每条请求和它的花费。'
+            : '控制台里能看到每个槽位的额度、每次调度和每条请求日志。'}
         </p>
         <div className='mt-8 flex items-center justify-center gap-3'>
           {signedIn ? (

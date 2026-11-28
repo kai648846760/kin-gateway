@@ -18,7 +18,8 @@ import { lookupNames } from './usage-logs-view.mjs'
 export const STATS_RANGES = ['today', '7days', '30days', 'thisMonth']
 export const STATS_DIMENSIONS = ['user', 'key', 'model', 'vm']
 /** Tenant groupings. `user` would name other tenants. `vm` is only that tenant's own slots. */
-export const USER_ROLE_DIMENSIONS = ['key', 'model', 'vm']
+// Tenants have no slots: they rank by their own keys and models only.
+export const USER_ROLE_DIMENSIONS = ['key', 'model']
 
 const MAX_SERIES = 8
 const OTHERS_ID = '__others__'

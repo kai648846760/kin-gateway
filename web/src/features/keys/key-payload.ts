@@ -41,8 +41,7 @@ export function parseModelList(text: string): string[] {
 }
 
 function groupTypeOf(value: string): KeyGroupType {
-  if (value === 'anthropic' || value === 'openai')
-    return value
+  if (value === 'anthropic' || value === 'openai') return value
   return 'all'
 }
 
