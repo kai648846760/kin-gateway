@@ -353,3 +353,21 @@ test('Claude family session limits round-trip through package export, import, an
   assert.equal(saved.policy.maxSubagentsPerSession, null)
   assert.equal(saved.policy.maxSubagentsPerSessionOverride, false)
 })
+
+test('a package exported by vm2api (before the rename) still imports', () => {
+  const legacy = JSON.parse(JSON.stringify(claudePackage('vm-02')))
+  legacy.type = 'vm2api-vm-package'
+  // vm2api 1.x fields 2.0 has no choice for any more.
+  legacy.vm.dataplane = 'wrap'
+  legacy.vm.crag_kernel_version = ''
+  legacy.vm.inference_engine = 'crag'
+  const parsed = parseVmPackage(legacy)
+  assert.equal(parsed.ok, true, parsed.error?.message)
+  assert.equal(parsed.value.id, 'vm-02')
+  assert.equal(parsed.value.vm.dataplane, '')
+  assert.equal(parsed.value.vm.inference_engine, '')
+  assert.ok(parsed.value.credential?.oauth?.access_token || parsed.value.credential?.oauth?.refresh_token)
+  // The current format stays strict.
+  assert.equal(parseVmPackage({ ...legacy, type: 'kin-gateway-vm-package' }).ok, false)
+  assert.equal(parseVmPackage({ ...legacy, type: 'other-vm-package' }).ok, false)
+})

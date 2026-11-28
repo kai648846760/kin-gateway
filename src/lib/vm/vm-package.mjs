@@ -41,6 +41,16 @@ import {
 } from './slot-engine.mjs'
 export const VM_PACKAGE_TYPE = 'kin-gateway-vm-package'
 export const VM_PACKAGE_VERSION = 1
+/**
+ * Packages exported before the rename (vm2api 1.x / 2.0). Same layout; 1.x
+ * also carries fields 2.0 no longer has a choice for (dataplane "wrap",
+ * crag_kernel_version, gateway inference engines): those import as "inherit".
+ */
+export const LEGACY_VM_PACKAGE_TYPES = Object.freeze(['vm2api-vm-package'])
+
+export function isVmPackageType(type) {
+  return type === VM_PACKAGE_TYPE || LEGACY_VM_PACKAGE_TYPES.includes(type)
+}
 
 const DEFAULT_KERNEL = 'ubuntu-24.04'
 
@@ -365,16 +375,17 @@ function parseCredential(raw, codex) {
 
 export function parseVmPackage(doc) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return fail('invalid_package', '包必须是 JSON 对象')
-  if (doc.type !== VM_PACKAGE_TYPE || doc.version !== VM_PACKAGE_VERSION) {
-    return fail('invalid_package', '不是 kin-gateway 单槽包')
+  if (!isVmPackageType(doc.type) || doc.version !== VM_PACKAGE_VERSION) {
+    return fail('invalid_package', '不是 Kin Gateway / vm2api 单槽包')
   }
+  const legacy = doc.type !== VM_PACKAGE_TYPE
   const vm = doc.vm && typeof doc.vm === 'object' ? doc.vm : null
   if (!vm) return fail('invalid_package', '缺少 vm')
   const id = String(vm.id || '').replace(/[^a-zA-Z0-9_-]/g, '')
   if (!isValidVmId(id)) return fail('invalid_id', 'vm.id 无效')
   const probe = { platform: vm.platform, family: vm.family }
   const codex = isCodexVm(probe)
-  if (vm.kernel != null && vm.kernel !== '' && !OS_CATALOG[vm.kernel]) {
+  if (!legacy && vm.kernel != null && vm.kernel !== '' && !OS_CATALOG[vm.kernel]) {
     return fail('invalid_kernel', '未知系统')
   }
   let timezone = null
@@ -386,11 +397,12 @@ export function parseVmPackage(doc) {
   if (source && source !== 'auto' && source !== 'manual' && source !== 'proxy_geo') {
     return fail('invalid_package', 'timezone_source 无效')
   }
-  const engine = engineOf(vm.inference_engine)
+  const engine = engineOf(vm.inference_engine) ?? (legacy ? '' : null)
   if (engine == null) return fail('invalid_package', 'inference_engine 无效')
   const persona = personaOf(vm.persona_preset)
   if (persona == null) return fail('invalid_package', 'persona_preset 无效')
-  const dataplane = parseKernelDataplanePatch(vm.dataplane)
+  let dataplane = parseKernelDataplanePatch(vm.dataplane)
+  if (!dataplane.ok && legacy) dataplane = { ok: true, value: '' }
   if (!dataplane.ok) return fail('invalid_package', dataplane.error || 'dataplane 无效')
   const policy = parsePolicy(vm.policy, codex)
   if (!policy.ok) return policy

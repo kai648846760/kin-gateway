@@ -138,7 +138,7 @@ func Run(args []string, stdin io.Reader, stdout io.Writer) int {
 	result, err := refresher.Ensure(ctx, force)
 	if err != nil {
 		code := classifyError(err)
-		return writeAndReturn(stdout, errorEnvelope(refreshErrorStatus(err), code, errorMessage(code)), 0)
+		return writeAndReturn(stdout, errorEnvelope(refreshErrorStatus(err), code, refreshErrorMessage(code, err)), 0)
 	}
 	return writeAndReturn(stdout, responseEnvelope{
 		OK:     true,
@@ -676,6 +676,21 @@ func classifyError(err error) string {
 	default:
 		return "upstream_transport_error"
 	}
+}
+
+// refreshErrorMessage keeps the upstream's verdict in the answer: a dead
+// refresh token (invalid_grant) needs re-authorization, and the control plane
+// only sees this envelope, not the attempt event that carried the code.
+func refreshErrorMessage(code string, err error) string {
+	message := errorMessage(code)
+	var refreshErr *kinoauth.RefreshError
+	if code == "refresh_failed" && errors.As(err, &refreshErr) {
+		switch refreshErr.Code {
+		case "invalid_grant", "invalid_refresh_token":
+			return message + " (" + refreshErr.Code + ")"
+		}
+	}
+	return message
 }
 
 func refreshErrorStatus(err error) int {

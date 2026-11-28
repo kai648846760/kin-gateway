@@ -36,8 +36,13 @@ export function readPackageFacts(text: string): PackageRead | null {
     return { ok: false, error: 'JSON 还不是一份完整的包' }
   }
   const root = record(doc)
-  if (!root || root.type !== 'kin-gateway-vm-package') {
-    return { ok: false, error: '这不是 Kin Gateway 单槽包' }
+  // vm2api-vm-package：改名前（vm2api）导出的包，格式相同。
+  if (
+    !root ||
+    (root.type !== 'kin-gateway-vm-package' &&
+      root.type !== 'vm2api-vm-package')
+  ) {
+    return { ok: false, error: '这不是 Kin Gateway / vm2api 单槽包' }
   }
   const vm = record(root.vm)
   if (!vm) return { ok: false, error: '包里没有 vm' }

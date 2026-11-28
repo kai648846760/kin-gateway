@@ -400,13 +400,15 @@ export class UsageLogsRepo {
   /**
    * USD 花费聚合(套餐门控用):该用户 since 以来的 total_cost 之和。
    * opts.planId:只统计归属到该套餐的请求(多套餐排队);opts.fableOnly:只统计
-   * claude-fable* 模型(fable 独立额度)。
+   * claude-fable* 模型(fable 独立额度);opts.excludeFable:不含 fable 模型
+   * (套餐配了 Fable 窗口时,5h/7d 预算不承担 fable 花费)。
    */
-  sumUserCost(userId, sinceIso, { planId = null, fableOnly = false } = {}) {
+  sumUserCost(userId, sinceIso, { planId = null, fableOnly = false, excludeFable = false } = {}) {
     const conds = ['user_id = ?', 'created_at >= ?']
     const args = [String(userId || ''), String(sinceIso || '')]
     if (planId) { conds.push('plan_id = ?'); args.push(String(planId)) }
     if (fableOnly) conds.push("lower(model) LIKE 'claude-fable%'")
+    else if (excludeFable) conds.push("lower(COALESCE(model, '')) NOT LIKE 'claude-fable%'")
     const row = this.db
       .prepare(`SELECT COALESCE(SUM(COALESCE(total_cost, 0)), 0) AS s FROM usage_logs WHERE ${conds.join(' AND ')}`)
       .get(...args)
@@ -417,9 +419,10 @@ export class UsageLogsRepo {
    * 用户在某套餐下、某时刻(含)之后第一笔有花费的请求的开始时间(ms);没有返回 null。
    * 套餐窗口按用户自己的使用计时,用它推导窗口起点。
    */
-  firstUserPlanCostMs(userId, planId, sinceIso, { fableOnly = false } = {}) {
+  firstUserPlanCostMs(userId, planId, sinceIso, { fableOnly = false, excludeFable = false } = {}) {
     const conds = ['user_id = ?', 'plan_id = ?', 'created_at >= ?', 'total_cost > 0']
     if (fableOnly) conds.push("lower(model) LIKE 'claude-fable%'")
+    else if (excludeFable) conds.push("lower(COALESCE(model, '')) NOT LIKE 'claude-fable%'")
     const row = this.db
       .prepare(`SELECT MIN(created_at) AS t FROM usage_logs WHERE ${conds.join(' AND ')}`)
       .get(String(userId || ''), String(planId || ''), String(sinceIso || ''))
@@ -439,12 +442,16 @@ export class UsageLogsRepo {
     return Number(row?.s) || 0
   }
 
-  /** 套餐校准用:某 VM 窗口内每笔请求的起止时间与花费(结束 = created_at + duration_ms)。 */
+  /**
+   * 套餐校准用:某 VM 窗口内每笔请求的起止时间与花费(结束 = created_at + duration_ms)。
+   * 不含 fable 模型:fable 走 extra usage(usage credits),不计入账号的 5h/7d 用量比例,
+   * 算进来会把反推出的 5h/7d 总额抬高。
+   */
   listVmSpendRows(vmId, sinceIso) {
     if (!vmId) return []
     return this.db
       .prepare(
-        'SELECT created_at, duration_ms, total_cost FROM usage_logs WHERE vm_id = ? AND created_at >= ? AND total_cost > 0',
+        "SELECT created_at, duration_ms, total_cost FROM usage_logs WHERE vm_id = ? AND created_at >= ? AND total_cost > 0 AND lower(COALESCE(model, '')) NOT LIKE 'claude-fable%'",
       )
       .all(String(vmId), String(sinceIso || ''))
       .map((r) => {

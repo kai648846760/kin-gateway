@@ -91,6 +91,12 @@ export function isCredentialRefreshFailed({
     },
     { last_probe: probe },
   )
+  // The access token is past its expiry and the last refresh failed: whatever
+  // the reason, this slot has nothing to send until a refresh succeeds.
+  const expMs = liveAccessTtlMs(vm, workerCredential || {}, expiresAt)
+  if (recordedError && expMs && expMs <= now && !isLiveRefreshedAccess({ vm, expiresAt, workerCredential, now })) {
+    return true
+  }
   const bits = [scheduleDisabledReason, vm.schedule_disabled_reason]
   if (!(accessLive && (transientRecorded || accessOutlives))) bits.push(recordedError)
   // Leftover worker last_error must not keep a freshly rotated ticket out of the pool.

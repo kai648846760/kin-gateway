@@ -441,3 +441,16 @@ func TestContextRejectsFlagShapedModel(t *testing.T) {
 		t.Fatalf("envelope = %+v", envelope)
 	}
 }
+
+// The control plane classifies a refresh from the final envelope only, so a
+// dead refresh token has to be named there for the slot to leave the pool.
+func TestRefreshErrorMessageNamesDeadGrant(t *testing.T) {
+	dead := &kinoauth.RefreshError{Status: 400, Code: "invalid_grant"}
+	if got := refreshErrorMessage(classifyError(dead), dead); got != "OAuth refresh failed (invalid_grant)" {
+		t.Fatalf("invalid_grant must reach the control plane, got %q", got)
+	}
+	busy := &kinoauth.RefreshError{Status: 503, Code: "overloaded", Retryable: true}
+	if got := refreshErrorMessage(classifyError(busy), busy); got != "OAuth refresh failed" {
+		t.Fatalf("other upstream codes keep the plain message, got %q", got)
+	}
+}

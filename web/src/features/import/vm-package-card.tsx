@@ -13,6 +13,8 @@ type ImportResult = {
   renamed_from?: string | null
   start_error?: string | null
   probe?: { ok?: boolean; error?: string } | null
+  /** 包里的凭证已过期且刷新失败时的说明。 */
+  credential_warning?: string | null
 }
 
 export function progressOf(
@@ -40,9 +42,7 @@ export function progressOf(
     ? `${result.renamed_from} 已占用，落到 ${result.vm.id}`
     : ''
   const failure =
-    result.start_error ||
-    result.probe?.error ||
-    ''
+    result.credential_warning || result.start_error || result.probe?.error || ''
   const detail = [renamed, failure].filter(Boolean).join('；')
   return { value, label, detail }
 }
@@ -64,11 +64,14 @@ export function VmPackageImportCard() {
     onSuccess: async (data) => {
       setResult(data)
       const id = data?.vm?.id
-      toast.success(
-        data?.renamed_from
-          ? `${data.renamed_from} 已占用，已创建 ${id}`
-          : `已创建 ${id || '虚拟机'}`
-      )
+      const created = data?.renamed_from
+        ? `${data.renamed_from} 已占用，已创建 ${id}`
+        : `已创建 ${id || '虚拟机'}`
+      if (data?.credential_warning)
+        toast.warning(`${created}，但${data.credential_warning}`, {
+          duration: 15000,
+        })
+      else toast.success(created)
       await qc.invalidateQueries({ queryKey: dashboardQueryOptions().queryKey })
     },
     onError: (e: Error) => toast.error(e.message || '导入失败'),
@@ -116,7 +119,7 @@ export function VmPackageImportCard() {
         value={text}
         disabled={busy}
         aria-label='虚拟机包 JSON'
-        placeholder='把 kin-gateway-vm-package 贴在这里'
+        placeholder='把单槽包 JSON 贴在这里（kin-gateway-vm-package，或旧版 vm2api-vm-package）'
         onChange={(e) => {
           setText(e.target.value)
           if (parseError) setParseError('')

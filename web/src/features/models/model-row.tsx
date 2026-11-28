@@ -113,14 +113,14 @@ export function ModelRow({
     >
       <div
         className={cn(
-          'group rounded-xl border border-border/70 bg-card p-3 text-sm shadow-sm transition-[border-color,box-shadow,transform,background-color] duration-200 hover:-translate-y-0.5 hover:border-primary/35 hover:bg-muted/15 hover:shadow-md',
+          'group h-full rounded-xl border border-border/70 bg-card p-3 text-sm shadow-sm transition-[border-color,box-shadow,transform,background-color] duration-200 hover:-translate-y-0.5 hover:border-primary/35 hover:bg-muted/15 hover:shadow-md',
           !on && 'opacity-65'
         )}
       >
         <div
           role='button'
           tabIndex={0}
-          className='grid gap-3 outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:grid-cols-[minmax(0,1fr)_auto]'
+          className='flex h-full flex-col gap-3 outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2'
           onClick={onToggleOpen}
           onKeyDown={(event) => {
             if (event.key !== 'Enter' && event.key !== ' ') return
@@ -128,89 +128,36 @@ export function ModelRow({
             onToggleOpen()
           }}
         >
-          <div className='min-w-0 space-y-3'>
-            <div className='flex items-start gap-3'>
-              <div className='mt-0.5 grid size-9 shrink-0 place-items-center rounded-lg bg-muted/70 ring-1 ring-border/60'>
-                <ModelVendorIcon modelId={model.id} className='size-5' />
-              </div>
-              <div className='min-w-0 flex-1'>
-                <div className='flex flex-wrap items-center gap-2'>
-                  <h3 className='truncate text-base font-semibold tracking-tight'>
-                    {displayName}
-                  </h3>
-                  <Badge variant={live ? 'default' : 'secondary'}>
-                    {live ? '对外' : '隐藏'}
-                  </Badge>
-                  {on ? null : <Badge variant='outline'>停用</Badge>}
-                </div>
-                <p className='mt-1 truncate font-mono text-[11px] text-muted-foreground'>
-                  {model.id}
-                </p>
-                <div className='mt-1.5 flex flex-wrap items-center gap-1.5'>
-                  <span className='font-mono text-xs tabular-nums'>
-                    {openai ? fmtOpenaiRates(price) : fmtBaseRates(price)}
-                  </span>
-                  <span className='text-[10px] text-muted-foreground'>
-                    每 1M
-                  </span>
-                  <Badge variant={priceSourceVariant(priceSource)}>
-                    {priceSourceLabel(priceSource)}
-                  </Badge>
-                </div>
-              </div>
+          <div className='flex items-start gap-3'>
+            <div className='grid size-9 shrink-0 place-items-center rounded-lg bg-muted/70 ring-1 ring-border/60'>
+              <ModelVendorIcon modelId={model.id} className='size-5' />
             </div>
-
-            {facts ? (
-              <OpenaiCardMetrics facts={facts} />
-            ) : (
-              <div className='grid gap-2 text-xs sm:grid-cols-3'>
-                <Metric
-                  label='上下文'
-                  value={win.native1m ? `${win.text} 能力` : win.text}
-                  strong
-                />
-                <Metric
-                  label='输出上限'
-                  value={`${formatK(params.max_tokens_cap ?? 64000)}`}
-                />
-                <Metric label='Thinking' value={thinkingPolicyLabel(model)} />
-                <Metric
-                  label='缺省 effort'
-                  value={
-                    caps.supports_effort
-                      ? params.default_effort === 'off'
-                        ? '不补'
-                        : params.default_effort || 'high'
-                      : '上游不接受'
-                  }
-                />
-              </div>
-            )}
-
-            {claude ? (
-              <div className='flex flex-wrap gap-1.5'>
-                {(model.aliases || []).slice(0, 4).map((alias) => (
-                  <Badge key={alias} variant='outline' className='font-mono'>
-                    {alias}
+            <div className='min-w-0 flex-1'>
+              <div className='flex min-w-0 items-center gap-1.5'>
+                <h3 className='truncate text-base font-semibold tracking-tight'>
+                  {displayName}
+                </h3>
+                <Badge
+                  variant={live ? 'default' : 'secondary'}
+                  className='shrink-0'
+                >
+                  {live ? '对外' : '隐藏'}
+                </Badge>
+                {on ? null : (
+                  <Badge variant='outline' className='shrink-0'>
+                    停用
                   </Badge>
-                ))}
-                {(model.aliases || []).length > 4 ? (
-                  <Badge variant='secondary'>
-                    +{(model.aliases || []).length - 4}
-                  </Badge>
-                ) : null}
-                {!(model.aliases || []).length ? (
-                  <span className='text-xs text-muted-foreground'>
-                    未设置别名
-                  </span>
-                ) : null}
+                )}
               </div>
-            ) : null}
-          </div>
-
-          <div className='flex items-center justify-between gap-3 sm:w-32 sm:flex-col sm:items-end'>
-            <div
-              className='flex items-center gap-2 rounded-lg border border-border/60 bg-background/70 px-2 py-1.5'
+              <p
+                className='mt-0.5 truncate font-mono text-[11px] text-muted-foreground'
+                title={model.id}
+              >
+                {model.id}
+              </p>
+            </div>
+            <label
+              className='flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-border/60 bg-background/70 px-2 py-1 text-xs text-muted-foreground'
               onClick={(event) => event.stopPropagation()}
             >
               <Checkbox
@@ -218,9 +165,93 @@ export function ModelRow({
                 onCheckedChange={(value) => onToggleEnabled(value === true)}
                 aria-label={`启用 ${displayName}`}
               />
-              <span className='text-xs text-muted-foreground'>启用</span>
+              启用
+            </label>
+          </div>
+
+          <div className='flex min-w-0 items-center gap-2 rounded-lg bg-muted/30 px-2.5 py-1.5'>
+            <span
+              className='min-w-0 truncate font-mono text-xs tabular-nums'
+              title={
+                claude ? 'input / output / cache read，每 1M token' : undefined
+              }
+            >
+              {openai ? fmtOpenaiRates(price) : fmtBaseRates(price)}
+            </span>
+            {price ? (
+              <>
+                <span className='shrink-0 text-[10px] text-muted-foreground'>
+                  /1M
+                </span>
+                <Badge
+                  variant={priceSourceVariant(priceSource)}
+                  className='ml-auto shrink-0'
+                >
+                  {priceSourceLabel(priceSource)}
+                </Badge>
+              </>
+            ) : null}
+          </div>
+
+          {facts ? (
+            <OpenaiCardMetrics facts={facts} />
+          ) : (
+            <div className='grid grid-cols-2 gap-1.5 text-xs'>
+              <Metric
+                label='上下文'
+                value={win.native1m ? `${win.text} 能力` : win.text}
+                strong
+              />
+              <Metric
+                label='输出上限'
+                value={`${formatK(params.max_tokens_cap ?? 64000)}`}
+              />
+              <Metric label='Thinking' value={thinkingPolicyLabel(model)} />
+              <Metric
+                label='缺省 effort'
+                value={
+                  caps.supports_effort
+                    ? params.default_effort === 'off'
+                      ? '不补'
+                      : params.default_effort || 'high'
+                    : '上游不接受'
+                }
+              />
             </div>
-            <Button size='sm' variant='outline' className='gap-1.5'>
+          )}
+
+          <div className='mt-auto flex items-center gap-2 border-t border-border/50 pt-2.5'>
+            <div className='flex min-w-0 flex-1 flex-wrap gap-1'>
+              {claude ? (
+                <>
+                  {(model.aliases || []).slice(0, 2).map((alias) => (
+                    <Badge
+                      key={alias}
+                      variant='outline'
+                      className='max-w-[11rem] truncate font-mono text-[11px]'
+                      title={alias}
+                    >
+                      {alias}
+                    </Badge>
+                  ))}
+                  {(model.aliases || []).length > 2 ? (
+                    <Badge variant='secondary' className='text-[11px]'>
+                      +{(model.aliases || []).length - 2}
+                    </Badge>
+                  ) : null}
+                  {!(model.aliases || []).length ? (
+                    <span className='text-xs text-muted-foreground'>
+                      未设置别名
+                    </span>
+                  ) : null}
+                </>
+              ) : null}
+            </div>
+            <Button
+              size='sm'
+              variant='ghost'
+              className='h-7 shrink-0 gap-1.5 px-2 text-xs'
+            >
               <SlidersHorizontal className='size-3.5' />
               配置
             </Button>

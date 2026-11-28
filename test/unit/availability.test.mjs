@@ -627,3 +627,21 @@ test('a transient usage-probe failure does not eject a live access ticket', () =
   // A dead grant reported by the probe still ejects it.
   assert.equal(isCredentialRefreshFailed({ vm, probe: { ...probe, error: 'oauth_revoked' }, now }), true)
 })
+
+test('an expired access token whose refresh failed is not available, whatever the code', () => {
+  const now = Date.now()
+  const vm = {
+    id: 'vm-02',
+    has_token: true,
+    claude: {
+      has_access: true,
+      has_refresh: true,
+      expires_at: Math.floor(now / 1000) - 3 * 3600,
+      refresh_error: 'refresh_failed',
+    },
+  }
+  assert.equal(isCredentialRefreshFailed({ vm, now }), true)
+  // Still inside its TTL: a failed refresh alone does not eject a working ticket.
+  const live = { ...vm, claude: { ...vm.claude, expires_at: Math.floor(now / 1000) + 3 * 3600 } }
+  assert.equal(isCredentialRefreshFailed({ vm: live, now }), false)
+})

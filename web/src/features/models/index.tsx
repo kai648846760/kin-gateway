@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useBlocker } from '@tanstack/react-router'
 import { VIEW_TITLES } from '@/config/nav'
@@ -7,6 +7,7 @@ import { AlertTriangle } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { fmtAgo } from '@/lib/format'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -351,10 +352,7 @@ export function ModelsPage() {
                     <Tabs
                       value={catalogPlatform}
                       onValueChange={(value) => {
-                        if (
-                          value === 'anthropic' ||
-                          value === 'openai'
-                        ) {
+                        if (value === 'anthropic' || value === 'openai') {
                           switchPlatform(value)
                         }
                       }}
@@ -435,43 +433,17 @@ export function ModelsPage() {
                 </section>
               ) : null}
 
-              <section className='rounded-2xl border border-border/70 bg-card p-3 shadow-sm'>
-                <div className='grid gap-2 lg:grid-cols-[18rem_minmax(0,1fr)_auto] lg:items-center'>
+              <section className='space-y-2.5 rounded-2xl border border-border/70 bg-card p-3 shadow-sm'>
+                <div className='flex flex-wrap items-center gap-2'>
                   <Input
-                    className='w-full'
+                    className='w-full sm:w-72'
                     type='search'
                     placeholder='搜索模型 / 别名…'
                     aria-label='搜索模型'
                     value={qtext}
                     onChange={(e) => setQtext(e.target.value)}
                   />
-                  <div className='flex flex-wrap gap-1.5'>
-                    {families.map((f) => (
-                      <Button
-                        key={f}
-                        size='sm'
-                        className='cursor-pointer'
-                        variant={family === f ? 'default' : 'outline'}
-                        onClick={() => setFamily(f)}
-                      >
-                        {f === 'all' ? '全部' : f}
-                      </Button>
-                    ))}
-                    {claudePool
-                      ? BETA_FILTERS.map(([id, lab]) => (
-                          <Button
-                            key={id}
-                            size='sm'
-                            className='cursor-pointer'
-                            variant={beta === id ? 'secondary' : 'ghost'}
-                            onClick={() => setBeta(id)}
-                          >
-                            {lab}
-                          </Button>
-                        ))
-                      : null}
-                  </div>
-                  <div className='flex flex-wrap gap-1.5 lg:justify-end'>
+                  <div className='ml-auto flex gap-1'>
                     <Button
                       size='sm'
                       variant='ghost'
@@ -494,6 +466,32 @@ export function ModelsPage() {
                       反选
                     </Button>
                   </div>
+                </div>
+                <div className='flex flex-wrap items-center gap-x-5 gap-y-2'>
+                  <FilterGroup label='系列'>
+                    {families.map((f) => (
+                      <FilterChip
+                        key={f}
+                        active={family === f}
+                        onClick={() => setFamily(f)}
+                      >
+                        {f === 'all' ? '全部' : f}
+                      </FilterChip>
+                    ))}
+                  </FilterGroup>
+                  {claudePool ? (
+                    <FilterGroup label='1M beta'>
+                      {BETA_FILTERS.map(([id, lab]) => (
+                        <FilterChip
+                          key={id}
+                          active={beta === id}
+                          onClick={() => setBeta(id)}
+                        >
+                          {lab}
+                        </FilterChip>
+                      ))}
+                    </FilterGroup>
+                  ) : null}
                 </div>
               </section>
 
@@ -597,4 +595,47 @@ function formatCatalogSync(label: string, sync: SyncStatus | null): string {
     return `${label} ${when} · 跳过${sync.error ? `：${sync.error}` : ''}`
   }
   return `${label} ${when} · 失败${sync.error ? `：${sync.error}` : ''}`
+}
+
+function FilterGroup({
+  label,
+  children,
+}: {
+  label: string
+  children: ReactNode
+}) {
+  return (
+    <div className='flex min-w-0 items-center gap-2'>
+      <span className='shrink-0 text-xs text-muted-foreground'>{label}</span>
+      <div className='flex flex-wrap gap-0.5 rounded-lg bg-muted/60 p-0.5'>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+function FilterChip({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean
+  onClick: () => void
+  children: ReactNode
+}) {
+  return (
+    <button
+      type='button'
+      aria-pressed={active}
+      onClick={onClick}
+      className={cn(
+        'h-7 cursor-pointer rounded-md px-2.5 text-xs font-medium transition-colors',
+        active
+          ? 'bg-background text-foreground shadow-sm'
+          : 'text-muted-foreground hover:text-foreground'
+      )}
+    >
+      {children}
+    </button>
+  )
 }

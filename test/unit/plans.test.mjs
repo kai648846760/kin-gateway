@@ -5,6 +5,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { createDatabase } from '../../src/lib/db/database.mjs'
 import { bestCapEstimate } from '../../src/lib/admin/plan-calibration.mjs'
+import { UsageLogsRepo } from '../../src/lib/db/repos/usage-logs-repo.mjs'
 import {
   PlanStore,
   accountWindowEstimate,
@@ -437,4 +438,48 @@ test('密钥绑定套餐:只消耗所选套餐,仍按用户的套餐顺序依次
   assert.equal(full.ok, false)
   // 绑定的套餐都已从用户身上移除 → 没有可用套餐
   assert.deepEqual(plansForKey(mine, ['gone']), [])
+})
+
+test('套餐配了 Fable 窗口:fable 花费不占 5h/7d 预算,也不开启 5h/7d 计时;未配置时照常计入', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-plans-fable-'))
+  const db = createDatabase({ dbPath: path.join(dir, 'plans.db') })
+  t.after(() => db.close?.())
+  const s = new PlanStore({ db })
+  const logs = new UsageLogsRepo(db)
+  const withFable = s.create({ name: 'F', mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 100, mode_fable: 'fixed', limit_fable: 50 })
+  const noFable = s.create({ name: 'N', mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 100 })
+  const now = Date.now()
+  const row = (id, planId, model, cost, agoMin) =>
+    logs.insertSummary({
+      id,
+      request_id: id,
+      created_at: new Date(now - agoMin * 60e3).toISOString(),
+      user_id: 'u1',
+      plan_id: planId,
+      vm_id: 'vm-02',
+      model,
+      status: 200,
+      total_cost: cost,
+    })
+  // 先一笔 fable(9 美元),后一笔 opus(2 美元)
+  row('f1', withFable.id, 'claude-fable-5-2', 9, 60)
+  row('o1', withFable.id, 'claude-opus-5-5', 2, 30)
+  row('f2', noFable.id, 'claude-fable-5-2', 9, 60)
+  row('o2', noFable.id, 'claude-opus-5-5', 2, 30)
+  const deps = { userId: 'u1', usageRepo: logs, plansRepo: s, now }
+
+  const f5 = planWindowStatus(withFable, '5h', deps)
+  assert.equal(f5.used, 2, '5h 只算非 fable 花费')
+  assert.equal(Date.parse(f5.reset_at), Date.parse(new Date(now - 30 * 60e3).toISOString()) + 5 * 3600e3, '5h 计时从第一笔非 fable 请求开始')
+  assert.equal(planWindowStatus(withFable, 'fable', deps).used, 9, 'Fable 窗口只算 fable 花费')
+  // 非 fable 请求:5h 还剩 80%,不会因为 fable 的 9 美元被拒
+  assert.equal(assertPlanAvailable(withFable, 'u1', { model: 'claude-opus-5-5', usageRepo: logs, plansRepo: s, now }).ok, true)
+
+  const n5 = planWindowStatus(noFable, '5h', deps)
+  assert.equal(n5.used, 11, '没配 Fable 窗口:fable 回退 5h/7d,花费照常计入')
+  assert.equal(assertPlanAvailable(noFable, 'u1', { model: 'claude-opus-5-5', usageRepo: logs, plansRepo: s, now }).ok, false)
+
+  // 5h/7d 总额校准不含 fable 花费(fable 走 extra usage,不推动 5h/7d 用量比例)
+  const spend = logs.listVmSpendRows('vm-02', new Date(now - 3 * 3600e3).toISOString())
+  assert.deepEqual(spend.map((r) => r.cost).sort(), [2, 2])
 })

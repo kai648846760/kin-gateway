@@ -84,7 +84,7 @@ export class PlanStore {
    * 规则同官方 5 小时会话:用户在本套餐下第一笔有花费的请求开启窗口,窗口到期后
    * 下一笔请求再开启新窗口。起点由 usage_logs 推导,缓存在 plan_user_windows。
    */
-  userWindowStart(userId, planId, key, { usageRepo, now = Date.now() } = {}) {
+  userWindowStart(userId, planId, key, { usageRepo, now = Date.now(), excludeFable = false } = {}) {
     const uid = String(userId || '')
     const pid = String(planId || '')
     if (!uid || !pid || typeof usageRepo?.firstUserPlanCostMs !== 'function') return null
@@ -95,7 +95,7 @@ export class PlanStore {
     const cached = row ? Number(row.started_at) : null
     if (cached != null && now < cached + ms) return cached
     // 从缓存窗口的结束(没有缓存则从头)往后,一个窗口一个窗口推进到现在。
-    const opts = { fableOnly: key === 'fable' }
+    const opts = { fableOnly: key === 'fable', excludeFable: key !== 'fable' && excludeFable }
     let cursor = cached != null ? cached + ms : 0
     let latest = cached
     let active = null
@@ -300,13 +300,19 @@ function fableCapUsd(fable) {
  * 用户自己的窗口:{ since, reset, idle }。有 plansRepo 时按用户在本套餐的使用计时
  * (idle = 没有进行中的窗口,已用按 0);没有时(单测/旧调用)退回滚动窗口。
  */
+/** 套餐配了 Fable 窗口:fable 请求只走 Fable 窗口,5h/7d 不计它的花费,也不由它开启计时。 */
+function hasFableWindow(plan) {
+  return fableModeOf(plan?.mode_fable) !== 'off'
+}
+
 function userWindow(plan, key, { userId, usageRepo, plansRepo, now }) {
   const ms = windowMs(key)
   if (!userId) return { since: null, reset: null, idle: true }
   if (typeof plansRepo?.userWindowStart !== 'function' || typeof usageRepo?.firstUserPlanCostMs !== 'function') {
     return { since: new Date(now - ms).toISOString(), reset: null, idle: false }
   }
-  const start = plansRepo.userWindowStart(userId, plan?.id, key, { usageRepo, now })
+  const excludeFable = key !== 'fable' && hasFableWindow(plan)
+  const start = plansRepo.userWindowStart(userId, plan?.id, key, { usageRepo, now, excludeFable })
   if (start == null) return { since: null, reset: null, idle: true }
   return { since: new Date(start).toISOString(), reset: new Date(start + ms).toISOString(), idle: false }
 }
@@ -356,7 +362,7 @@ export function planWindowStatus(plan, windowKey, { userId, usageRepo, accountsR
   // 未配置 fable 额度:fable 模型请求回退 5h/7d,窗口本身不参与门控。
   if (key === 'fable' && mode === 'off') return statusOf({ mode: 'off', state: 'unset' })
   const win = userWindow(plan, key, { userId, usageRepo, plansRepo, now })
-  const spendOpts = { planId: plan?.id || null, fableOnly: key === 'fable' }
+  const spendOpts = { planId: plan?.id || null, fableOnly: key === 'fable', excludeFable: key !== 'fable' && hasFableWindow(plan) }
   const usedUsd = win.idle || !win.since ? 0 : Number(usageRepo?.sumUserCost?.(userId, win.since, spendOpts)) || 0
   const own = { usedUsd, reset: win.reset, idle: win.idle && !!userId }
   if (mode !== 'auto') {

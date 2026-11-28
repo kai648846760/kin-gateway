@@ -69,7 +69,7 @@ import {
   credentialModeOfVm,
   liveOauthToSetupToken,
 } from '../oauth/credential-mode.mjs'
-import { markVmRefreshError, persistSlotAuthScheme, readWorkerCredentialFile } from '../oauth/oauth-credentials.mjs'
+import { markVmRefreshError, needsRefresh, persistSlotAuthScheme, readWorkerCredentialFile } from '../oauth/oauth-credentials.mjs'
 import {
   isSub2apiAccountExport,
   sub2apiAccountToOauth,
@@ -709,11 +709,34 @@ export function createPanelHandler(ctx) {
       }
     }
     vm = getVm(cfg.paths.project, id) || vm
+    // A package can carry an access token that already expired (exported hours
+    // ago). Refresh it now, before the first /usage probe makes the CLI try its
+    // own refresh, and say plainly when the refresh token is no longer valid.
+    let credentialWarning = null
+    if (!startError && !isCodexVm(vm) && vm?.claude?.has_refresh && needsRefresh(vm?.claude?.expires_at)) {
+      const refreshed = await refreshWorkerCredentialForVm({
+        vmId: id,
+        vmPath: path.join(cfg.paths.project, 'vms', `${id}.json`),
+        homeDir: path.join(cfg.paths.project, 'vms', id, 'cli-home'),
+        vm,
+        force: false,
+      }).catch((e) => ({ ok: false, error: { code: 'refresh_failed', message: String(e?.message || e) } }))
+      if (!refreshed?.ok) {
+        const detail = `${refreshed?.error?.code || ''} ${refreshed?.error?.message || ''}`
+        // refresh_class 'fatal' = the upstream rejected the refresh token itself (invalid_grant).
+        credentialWarning = refreshed?.refresh_class === 'fatal' || /invalid_grant|invalid_refresh_token|revoked/i.test(detail)
+          ? '凭证已失效：包里的 access token 已过期，refresh token 也被官方拒绝（invalid_grant）。' +
+            '通常是这个账号仍在导出它的地方运行并已刷新过 token（refresh token 只能用一次）。' +
+            '请从当前在用的地方重新导出（并停用那边的这个号），或在本槽重新登录。'
+          : `包里的 access token 已过期，刷新没有成功（${detail.trim() || 'refresh_failed'}），稍后会自动重试。`
+      }
+      vm = getVm(cfg.paths.project, id) || vm
+    }
     const probed = await panel.buildProbeOne({ cfg, accountQuota, id, routingConfig: ctx.routingConfig })
     const probe = probed?.status
       ? { ok: false, error: probed.body?.error?.message || probed.body?.error?.code || 'probe_failed' }
       : { ok: probed?.data?.ok !== false, source: probed?.data?.source || null }
-    return { start_error: startError, probe }
+    return { start_error: startError, probe, credential_warning: credentialWarning }
   }
 
   async function handleVmTestSchedule(req, res, id) {
@@ -4548,6 +4571,7 @@ export function createPanelHandler(ctx) {
             renamed_from: result.renamed_from,
             start_error: brought.start_error,
             probe: brought.probe,
+            ...(brought.credential_warning ? { credential_warning: brought.credential_warning } : {}),
           }),
         )
       }

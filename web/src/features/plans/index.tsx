@@ -618,6 +618,11 @@ function PlanForm({
                       Fable 模型的请求按本套餐的 5 小时 / 7 天额度判定
                     </p>
                   )}
+                  {key === 'fable' && mode !== 'off' ? (
+                    <p className='text-xs text-muted-foreground'>
+                      Fable 模型的请求只扣 Fable 额度,不占 5 小时 / 7 天额度
+                    </p>
+                  ) : null}
                 </div>
               </div>
             )
