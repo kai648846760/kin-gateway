@@ -11,9 +11,9 @@ import {
   slotRawEmail,
 } from '@/lib/vm-kind'
 import { claudeTier } from '@/lib/vm-status'
-import { CliModeTag } from '@/features/wrap/cli-mode-tag'
 import { ActiveVmBadge } from '@/features/vm/active-vm-badge'
 import { cliModeShort } from '@/features/wrap/cli-mode'
+import { CliModeTag } from '@/features/wrap/cli-mode-tag'
 
 export function PlatformMark({ vm }: { vm: Vm }) {
   const gpt = isCodexVm(vm)
@@ -56,18 +56,21 @@ export function VmAccountIdentity({
       <div className='flex min-w-0 items-center gap-1.5 text-[11px]'>
         <PlatformMark vm={vm} />
         <span
-          className='min-w-0 truncate font-mono font-semibold'
+          className='shrink-0 font-mono font-semibold'
           title={vm.name ? `${vm.name} · ${vm.id}` : vm.id}
         >
           {clipLabel(vm.name || vm.id, 16)}
         </span>
         <ActiveVmBadge vm={vm} />
-        <span className='ms-auto flex shrink-0 items-center gap-1'>
-          <CliModeTag mode={vm.resolved_cli_mode} inherited={!vm.cli_mode} />
+        {/* 窄卡放不下时套餐徽标先截断，槽位号和 Tui / Cli 始终完整。 */}
+        <span className='ms-auto flex min-w-0 items-center justify-end gap-1'>
+          {compact ? null : (
+            <CliModeTag mode={vm.resolved_cli_mode} inherited={!vm.cli_mode} />
+          )}
           {tier.label && tier.label !== '—' ? (
             <span
               className={cn(
-                'shrink-0 rounded px-1.5 text-[10px] leading-[1.6] font-semibold whitespace-nowrap',
+                'min-w-0 truncate rounded px-1.5 text-[10px] leading-[1.6] font-semibold whitespace-nowrap',
                 tierVisual(vm).badge
               )}
               title={tier.text || undefined}
@@ -87,10 +90,18 @@ export function VmAccountIdentity({
         {email ? formatSlotEmail(email) : '未绑定邮箱'}
       </div>
       <div
-        className='min-w-0 truncate text-[11px] text-muted-foreground'
+        className='flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground'
         title={`推理驱动：Claude Code CLI${vm.resolved_cli_mode ? ` · ${cliModeShort(vm.resolved_cli_mode)}` : ''} · ${meta}`}
       >
-        {meta}
+        <span className='min-w-0 truncate'>{meta}</span>
+        {/* 小卡第一行放不下槽位号 + 活跃 + 驱动 + 套餐，驱动标签放到这一行。 */}
+        {compact ? (
+          <CliModeTag
+            mode={vm.resolved_cli_mode}
+            inherited={!vm.cli_mode}
+            className='ms-auto'
+          />
+        ) : null}
       </div>
     </div>
   )

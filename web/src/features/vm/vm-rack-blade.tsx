@@ -420,18 +420,21 @@ export const VmBlade = memo(function VmBlade({
       ) : (
         <BladeCallout vm={vm} accounts={accounts} state={state} />
       )}
-      <div className='hairline-t flex min-h-9 min-w-0 items-center gap-2 pt-1.5 text-[11.5px] text-muted-foreground'>
-        <VmSeats vm={vm} />
+      {/* 查询 / 重置一行，席位与开关一行：三个按钮挤在席位和开关之间会折成两行。 */}
+      <div className='hairline-t grid min-w-0 gap-0.5 pt-1 text-[11.5px] text-muted-foreground'>
         {state === 'live' ? (
           <div
-            className='min-w-0'
+            className='-ms-1.5 min-w-0'
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => e.stopPropagation()}
           >
             <VmQuotaActions vm={vm} now={now} />
           </div>
         ) : null}
-        <BladeControls vm={vm} />
+        <div className='flex min-h-8 min-w-0 items-center gap-2'>
+          <VmSeats vm={vm} />
+          <BladeControls vm={vm} />
+        </div>
       </div>
     </article>
   )
