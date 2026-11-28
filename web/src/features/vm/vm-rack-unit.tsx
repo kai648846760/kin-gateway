@@ -21,14 +21,14 @@ import {
   type WindowReadout,
 } from '@/features/vm/vm-rack-model'
 
-const BATTERY_TEXT =
+const BAR_TEXT =
   'absolute inset-0 flex items-center justify-center font-mono text-[10px] leading-none font-semibold tabular-nums'
 
 /**
- * 电量条：横向填色 = 已用比例，数字在条内。填色部分的数字用深色（clip-path 只露出
+ * 横条：横向填色 = 已用比例，数字在条内。填色部分的数字用深色（clip-path 只露出
  * 填色范围），浅色底上用前景色，两边都看得清。重置倒计时在悬停提示里。
  */
-function MiniBattery({ w, now }: { w: WindowReadout; now: number }) {
+function MiniBar({ w, now }: { w: WindowReadout; now: number }) {
   const reset = w.reset ? resetCountdown(w.reset, now) : null
   const tip = [
     `${w.label} ${w.pct == null ? w.note || '未探测' : `已用 ${Math.round(w.pct)}%`}`,
@@ -43,45 +43,38 @@ function MiniBattery({ w, now }: { w: WindowReadout; now: number }) {
       <span className='w-8 shrink-0 text-[9.5px] text-[color:var(--text-tertiary)]'>
         {w.label}
       </span>
-      <span className='relative flex min-w-0 flex-1 items-center pe-[3px]'>
-        <span className='relative block h-[15px] w-full overflow-hidden rounded-[4px] bg-[color:var(--track)]'>
-          {pct == null ? (
+      <span className='relative block h-[15px] min-w-0 flex-1 overflow-hidden rounded-[4px] bg-[color:var(--track)]'>
+        {pct == null ? (
+          <span
+            className={cn(
+              BAR_TEXT,
+              'bg-[repeating-linear-gradient(135deg,var(--muted)_0_3px,transparent_3px_6px)] text-[color:var(--text-tertiary)]'
+            )}
+          >
+            {text}
+          </span>
+        ) : (
+          <>
             <span
               className={cn(
-                BATTERY_TEXT,
-                'bg-[repeating-linear-gradient(135deg,var(--muted)_0_3px,transparent_3px_6px)] text-[color:var(--text-tertiary)]'
+                BAR_TEXT,
+                riskLevel(pct) === 'ok' ? 'text-foreground/85' : riskFg(pct)
               )}
             >
               {text}
             </span>
-          ) : (
-            <>
-              <span
-                className={cn(
-                  BATTERY_TEXT,
-                  riskLevel(pct) === 'ok' ? 'text-foreground/85' : riskFg(pct)
-                )}
-              >
-                {text}
-              </span>
-              <span
-                aria-hidden
-                className={cn(BATTERY_TEXT, 'text-[oklch(0.2_0_0)]')}
-                style={{
-                  backgroundColor: RISK_SOLID[riskLevel(pct)],
-                  clipPath: `inset(0 ${100 - pct}% 0 0)`,
-                }}
-              >
-                {text}
-              </span>
-            </>
-          )}
-        </span>
-        {/* 电池正极 */}
-        <i
-          aria-hidden
-          className='absolute end-0 top-1/2 h-[7px] w-[2.5px] -translate-y-1/2 rounded-e-[1px] bg-[color:var(--track)]'
-        />
+            <span
+              aria-hidden
+              className={cn(BAR_TEXT, 'text-[oklch(0.2_0_0)]')}
+              style={{
+                backgroundColor: RISK_SOLID[riskLevel(pct)],
+                clipPath: `inset(0 ${100 - pct}% 0 0)`,
+              }}
+            >
+              {text}
+            </span>
+          </>
+        )}
       </span>
     </span>
   )
@@ -93,7 +86,7 @@ const NOTE: Record<string, string> = {
   unprobed: '额度未探测',
 }
 
-/** 小档单元：一屏看全队。重置在电量条悬停提示里，5H / 7D / 总计成本在总计的提示里。 */
+/** 小档单元：一屏看全队。重置在横条悬停提示里，5H / 7D / 总计成本在总计的提示里。 */
 export const VmUnit = memo(function VmUnit({
   vm,
   accounts,
@@ -129,7 +122,7 @@ export const VmUnit = memo(function VmUnit({
       {state === 'live' && windows.length > 0 ? (
         <span className='grid min-w-0 content-center gap-1 self-center'>
           {windows.map((w) => (
-            <MiniBattery key={w.key} w={w} now={now} />
+            <MiniBar key={w.key} w={w} now={now} />
           ))}
         </span>
       ) : (
