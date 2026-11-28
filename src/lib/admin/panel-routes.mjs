@@ -69,7 +69,7 @@ import {
   credentialModeOfVm,
   liveOauthToSetupToken,
 } from '../oauth/credential-mode.mjs'
-import { persistSlotAuthScheme, readWorkerCredentialFile } from '../oauth/oauth-credentials.mjs'
+import { markVmRefreshError, persistSlotAuthScheme, readWorkerCredentialFile } from '../oauth/oauth-credentials.mjs'
 import {
   isSub2apiAccountExport,
   sub2apiAccountToOauth,
@@ -1549,6 +1549,35 @@ export function createPanelHandler(ctx) {
         const version = runningVersion
         const payload = { ...me, version }
         return json(res, 200, { ok: true, ...payload, data: payload })
+      }
+      // Every role changes its own password here (before the RBAC gate). The
+      // current password is required so a hijacked session cannot take over.
+      if (req.method === 'POST' && p === '/api/panel/me/password') {
+        const self = String(req.panelUser || '')
+        const rec = self ? panelUsers.getByUsername(self) : null
+        if (!rec) {
+          return json(res, 403, {
+            ok: false,
+            error: { code: 'panel_session_required', message: '请使用面板账号登录后再修改密码' },
+          })
+        }
+        const body = await readBody(req, 4096).catch(() => ({}))
+        const current = String(body?.current_password || '')
+        const next = String(body?.new_password || '')
+        if (!current) return json(res, 400, { ok: false, error: { code: 'password_required', message: '请输入当前密码' } })
+        if (!verifyPanelLogin(self, current)) {
+          return json(res, 403, { ok: false, error: { code: 'password_invalid', message: '当前密码不正确' } })
+        }
+        if (next === current) {
+          return json(res, 400, { ok: false, error: { code: 'password_unchanged', message: '新密码不能和当前密码相同' } })
+        }
+        try {
+          panelUsers.update(rec.id, { password: next }, { actorId: rec.id })
+        } catch (e) {
+          return json(res, 400, { ok: false, error: { code: e.code || 'invalid_password', message: String(e.message || e) } })
+        }
+        revokePanelSessionsForUser(self, { exceptToken: extractPanelToken(req) })
+        return json(res, 200, panel.ok({ changed: true }))
       }
       // ========== Two-factor for the signed-in account ==========
       // Before the RBAC gate on purpose: every role manages its own 2FA. A
@@ -5191,11 +5220,42 @@ export function createPanelHandler(ctx) {
           if (!committed.ok) {
             return json(res, committed.status || 502, { ok: false, error: committed.error })
           }
+          // A pasted token / API key is stored as-is, so a typo or a dead token used to
+          // "import fine" and leave a schedulable slot that 401s every request. Send one
+          // tiny test message through the slot; an auth rejection undoes the import.
+          // (OAuth link / cookie / terminal logins are verified by the official exchange.)
+          let verifyWarning = null
+          if (wantsApiKey || (accessToken && !sessionKey)) {
+            const check = await runVmTestChat({
+              projectRoot: cfg.paths.project,
+              vmId,
+              prompt: 'Reply with: ok',
+              timeoutMs: 90_000,
+              baseUrl: `http://127.0.0.1:${cfg.port}`,
+              apiKey: cfg.api_key,
+              accountQuota,
+            }).catch((e) => ({ ok: false, status: 0, error: { message: String(e?.message || e) } }))
+            const status = Number(check?.status || check?.error?.status || 0)
+            const code = String(check?.error?.code || '')
+            if (!check?.ok && (status === 401 || status === 403 || /auth|unauthorized|invalid_api_key|revoked/i.test(code))) {
+              const detail = check?.error?.upstream_message || check?.error?.message || `HTTP ${status}`
+              markVmRefreshError(vmPath, { status, error: { code: 'oauth_revoked', message: detail } })
+              return json(res, 400, {
+                ok: false,
+                error: {
+                  code: 'credential_rejected',
+                  message: `凭据无效：官方拒绝了这个${wantsApiKey ? ' API Key' : ' token'}（${detail}）。请检查是否完整、是否已失效后重新导入`,
+                },
+              })
+            }
+            if (!check?.ok) verifyWarning = check?.error?.message || '测试请求未完成'
+          }
           return json(
             res,
             200,
             panel.ok({
               vm: summarizeVm(existing, cfg.paths.project, ctx.routingConfig),
+              ...(verifyWarning ? { verify_warning: `已导入，但测试请求没有成功：${verifyWarning}` } : {}),
               proxy_used: !!proxyUrl,
               oauth_email: existing.claude.email,
               has_refresh: existing.claude.has_refresh,

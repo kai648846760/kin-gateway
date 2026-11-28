@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   evaluateAccount,
+  isCredentialRefreshFailed,
   availabilityFromQuotaRefresh,
   isUsageRefreshSuccess,
   isQuotaLimitedAccount,
@@ -612,4 +613,17 @@ test('rest stays restricted even with a stale cooldown left on the slot', () => 
   assert.equal(triad.restriction_reason, 'rest_period')
   assert.equal(triad.restriction_until, until)
   assert.equal(triad.restriction_text, '休息时段')
+})
+
+test('a transient usage-probe failure does not eject a live access ticket', () => {
+  const now = Date.now()
+  const vm = {
+    id: 'vm-01',
+    has_token: true,
+    claude: { has_access: true, has_refresh: true, expires_at: Math.floor(now / 1000) + 6 * 3600 },
+  }
+  const probe = { at: new Date(now).toISOString(), source: 'official-cc-usage', ok: false, error: 'worker_output_invalid' }
+  assert.equal(isCredentialRefreshFailed({ vm, probe, now }), false)
+  // A dead grant reported by the probe still ejects it.
+  assert.equal(isCredentialRefreshFailed({ vm, probe: { ...probe, error: 'oauth_revoked' }, now }), true)
 })

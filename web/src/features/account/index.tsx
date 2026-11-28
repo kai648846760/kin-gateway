@@ -3,6 +3,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { PageHeader } from '@/components/page-header'
 import { QueryGate } from '@/components/query-gate'
 import { twoFactorQueryOptions } from './queries'
+import { PasswordPane } from './password-pane'
 import { TwoFactorPane } from './two-factor-pane'
 
 /**
@@ -17,7 +18,8 @@ export function AccountPage() {
       title='账号安全'
       description={user ? `当前账号：${user}` : '当前登录账号的登录鉴权设置'}
     >
-      <div className='max-w-2xl'>
+      <div className='grid max-w-2xl gap-6'>
+        <PasswordPane />
         <QueryGate loading={isPending} error={error}>
           {data ? <TwoFactorPane status={data} /> : null}
         </QueryGate>

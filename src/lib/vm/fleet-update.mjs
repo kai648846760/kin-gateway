@@ -11,11 +11,10 @@ import {
   rustKernelHealth,
 } from '../transport/rust-kernel-client.mjs'
 import path from 'node:path'
-import { syncNativeTelemetry } from './vm-runtime.mjs'
 import { writeSlotSeedFiles } from './slot-seed.mjs'
 import { readVmProxyGeo, writeVmProxyTelemetryEgress } from './native-telemetry.mjs'
 import { slotHost } from './slot-host.mjs'
-import { readSlotProcessStatus, retireLegacyTelemetry } from './slot-process-status.mjs'
+import { retireLegacyTelemetry } from './slot-process-status.mjs'
 import fs from 'node:fs'
 import { withVmLock } from './vm-file.mjs'
 import { normalizeVmKind } from './vm-kind.mjs'
@@ -51,7 +50,6 @@ export async function applyNativeTelemetry({
   projectRoot,
   vm,
   routing = {},
-  timeoutMs = 6000,
   replaceEnv = false,
   lifecycle,
   ops = {},
@@ -79,8 +77,12 @@ export async function applyNativeTelemetry({
         }
       }
       const placement = publicationPlacement(record)
-      const retired = await (ops.retire || retireLegacyTelemetry)({ projectRoot, vm: record })
-      if (!retired.ok) return { ...result, ...retired, published: false, applied: false }
+      let retired = await (ops.retire || retireLegacyTelemetry)({ projectRoot, vm: record })
+      // Only a sender that refused to stop blocks publication; an unreachable
+      // runtime just means we cannot tell whether the slot is up.
+      if (!retired.ok && retired.code !== 'telemetry_runtime_unavailable')
+        return { ...result, ...retired, published: false, applied: false }
+      if (!retired.ok) retired = { ok: true, running: false, unverified: true }
       record = current()
       if (placement !== publicationPlacement(record)) {
         return { ...result, code: 'telemetry_publication_superseded', error: 'VM placement changed during publication' }
@@ -101,8 +103,6 @@ export async function applyNativeTelemetry({
         routing,
       })
       result.wrote = result.seed.wrote === true
-      const written = syncNativeTelemetry(record, projectRoot, routing, { publish: false })
-      if (!written.supported || !written.wrote) return { ...result, code: written.error || 'telemetry_config_failed' }
       const geo = readVmProxyGeo(record)
       const egress = writeVmProxyTelemetryEgress(projectRoot, record, geo)
       if (geo && !egress.wrote && egress.reason !== 'proxy_geo_unavailable') {
@@ -120,27 +120,17 @@ export async function applyNativeTelemetry({
           error: 'VM configuration changed during publication',
         }
       }
-      if (!retired.running) return { ...result, ok: true, action: 'published', state: 'stopped' }
-      const deadline = Date.now() + timeoutMs
-      do {
-        const { telemetry } = await readSlotProcessStatus({ projectRoot, vm: record })
-        if (publicationRevision(current()) !== revision) {
-          return {
-            ...result,
-            code: 'telemetry_publication_superseded',
-            error: 'VM configuration changed during observation',
-          }
-        }
-        if (
-          telemetry?.state !== 'launch_policy' &&
-          telemetry?.enabled === written.enabled &&
-          (written.enabled || (telemetry.state === 'disabled' && telemetry.pending_events === 0))
-        ) {
-          return { ...result, ...telemetry, ok: true, action: 'applied', applied: true }
-        }
-        await sleep(100)
-      } while (Date.now() < deadline)
-      return { ...result, code: 'telemetry_not_ready', error: 'native telemetry did not acknowledge policy' }
+      // 2.0 has no in-slot telemetry sender to acknowledge: the official CLI
+      // reads settings.json (telemetry/traffic env, TZ, locale) when each
+      // session starts, so a published seed is the applied policy. Live
+      // sessions keep the old env until they end or the idle reaper recycles them.
+      return {
+        ...result,
+        ok: true,
+        action: retired.running ? 'applied' : 'published',
+        applied: true,
+        state: retired.running ? 'next_session' : 'stopped',
+      }
     } catch {
       return {
         ...result,

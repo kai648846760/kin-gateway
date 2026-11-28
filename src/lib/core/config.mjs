@@ -245,6 +245,8 @@ export function loadConfig() {
       queue_keepalive_delay_ms: queueKeepaliveDelayMs(null),
       rate_capacity: parseNonNegativeEnv(process.env.KIN_RATE_CAP, 60),
       rate_refill: parseNonNegativeEnv(process.env.KIN_RATE_REFILL, 1),
+      panel_rate_capacity: parseNonNegativeEnv(process.env.KIN_PANEL_RATE_CAP, 600),
+      panel_rate_refill: parseNonNegativeEnv(process.env.KIN_PANEL_RATE_REFILL, 20),
       rate_capacity_explicit: process.env.KIN_RATE_CAP != null && String(process.env.KIN_RATE_CAP).trim() !== '',
     },
     // Admin/status snapshot of the *active* VM only.

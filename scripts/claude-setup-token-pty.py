@@ -16,14 +16,16 @@ import termios
 import time
 from pathlib import Path
 
+# Claude Code <=2.1.3xx printed claude.com/cai/...; 2.1.330 prints a short
+# claude.ai/oauth/authorize?<id> link. Accept both.
 URL_RE = re.compile(
-    rb"https://claude\.com/cai/oauth/authorize\?[^\s\x1b\x07\x08\"']+"
+    rb"https://(?:claude\.com/cai|claude\.ai)/oauth/authorize\?[^\s\x1b\x07\x08\"']+"
 )
 OSC_URL_RE = re.compile(
-    rb"\x1b\]8;[^;]*;(https://claude\.com/cai/oauth/authorize\?[^\x07]+)\x07"
+    rb"\x1b\]8;[^;]*;(https://(?:claude\.com/cai|claude\.ai)/oauth/authorize\?[^\x07]+)\x07"
 )
 TOKEN_RE = re.compile(rb"sk-ant-oat01-[A-Za-z0-9._~+/-]{80,}=*")
-ANSI_RE = re.compile(rb"\x1b(?:\[[0-9;]*[A-Za-z]|\].*?(?:\x07|\x1b\\))")
+ANSI_RE = re.compile(rb"\x1b(?:\[[0-9;?]*[A-Za-z]|\].*?(?:\x07|\x1b\\)|[78=>])")
 INVALID_RE = re.compile(rb"Invalid code|full code was copied", re.I)
 OAUTH_FAIL_RE = re.compile(rb"OAuth error:\s*([^\r\n\x1b]+)", re.I)
 RETRY_RE = re.compile(rb"Press Enter to retry", re.I)
@@ -74,17 +76,38 @@ def write_status(**fields) -> None:
     write_json(path, doc)
 
 
+CURSOR_FORWARD_RE = re.compile(rb"\x1b\[(\d*)C")
+
+
 def strip_ansi(raw: bytes) -> bytes:
-    return ANSI_RE.sub(b"", raw)
+    # The CLI draws spaces as cursor-forward moves; keep them as spaces so
+    # "Paste code here" / "Invalid code" still match.
+    spaced = CURSOR_FORWARD_RE.sub(lambda m: b" " * max(1, int(m.group(1) or 1)), raw)
+    return ANSI_RE.sub(b"", spaced)
+
+
+URL_START_RE = re.compile(rb"https://(?:claude\.com/cai|claude\.ai)/oauth/authorize\?\S*")
 
 
 def decode_url(raw: bytes) -> str:
     osc = OSC_URL_RE.search(raw)
     if osc:
         return osc.group(1).decode("ascii", "ignore")
-    compact = re.sub(rb"[\r\n\t ]+", b"", strip_ansi(raw))
-    m = URL_RE.search(compact)
-    return m.group(0).decode("ascii", "ignore") if m else ""
+    lines = strip_ansi(raw).replace(b"\r", b"").split(b"\n")
+    for i, line in enumerate(lines):
+        m = URL_START_RE.search(line)
+        if not m:
+            continue
+        url = m.group(0)
+        # A long URL wraps onto following lines; a continuation line is one unbroken run.
+        if not line[m.end():].strip():
+            for nxt in lines[i + 1:]:
+                part = nxt.strip()
+                if not part or re.search(rb"\s", part):
+                    break
+                url += part
+        return url.decode("ascii", "ignore")
+    return ""
 
 
 def decode_token(raw: bytes) -> str:
@@ -171,7 +194,7 @@ def build_argv() -> list[str]:
 def sanitize_transcript(raw: bytes) -> str:
     text = strip_ansi(raw).decode("utf-8", "replace")
     text = re.sub(r"sk-ant-[a-z0-9]+-[A-Za-z0-9_-]{8,}", "sk-ant-***", text, flags=re.I)
-    text = re.sub(r"https://claude\.com/cai/oauth/authorize\S+", "https://claude.com/cai/oauth/authorize?***", text)
+    text = re.sub(r"https://(?:claude\.com/cai|claude\.ai)/oauth/authorize\S+", "https://claude.ai/oauth/authorize?***", text)
     text = re.sub(r"(code_challenge|state|code)=[A-Za-z0-9_\-~.]+", r"\1=***", text)
     return text[-4000:]
 

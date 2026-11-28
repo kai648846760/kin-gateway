@@ -309,9 +309,9 @@ function VmDetailBody({
       ),
     onSuccess: async (result) => {
       const state = seedSaveState(result)
-      if (state === 'applied') toast.success('播种已发布，VM 已确认生效')
+      if (state === 'applied') toast.success('已保存并发布，新开的会话即按此生效')
       else if (state === 'published')
-        toast.info('播种文件已发布，等待 VM 启动或确认')
+        toast.info('已保存并发布，槽启动后生效')
       else if (state === 'unsupported')
         toast.warning('播种已保存；此环境不支持 VM 原生遥测')
       else toast.warning('策略已保存，原生生效状态尚未确认')

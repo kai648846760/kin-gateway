@@ -96,7 +96,10 @@ export function isCredentialRefreshFailed({
   // Leftover worker last_error must not keep a freshly rotated ticket out of the pool.
   if (!accessLive) bits.push(workerLastError)
   if (!staleProbe && !(accessLive && isUsageRefreshSuccess(probe))) {
-    bits.push(probe?.error, probe?.message)
+    // A probe that failed on a slot-side glitch (CLI output unreadable, binary
+    // briefly missing during a restart) says nothing about a live ticket.
+    const probeTransient = TRANSIENT_CREDENTIAL_REFRESH_FAIL.test(`${probe?.error || ''} ${probe?.message || ''}`)
+    if (!(accessLive && probeTransient)) bits.push(probe?.error, probe?.message)
   }
   return CREDENTIAL_REFRESH_FAIL.test(bits.filter(Boolean).join(' '))
 }

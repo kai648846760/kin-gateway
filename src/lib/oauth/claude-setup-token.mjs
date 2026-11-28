@@ -29,14 +29,37 @@ export function setupTokenSessionDir(projectRoot, vmId) {
   return path.join(String(projectRoot || ''), 'vms', String(vmId || ''), 'run', 'setup-token')
 }
 
+// Claude Code <=2.1.3xx printed claude.com/cai/oauth/authorize?...; 2.1.330
+// prints a short claude.ai/oauth/authorize?<id> link. Accept both.
+const AUTHORIZE_URL = String.raw`https:\/\/(?:claude\.com\/cai|claude\.ai)\/oauth\/authorize\?`
+
+/** Terminal output as the user sees it: cursor-forward moves become spaces, other escapes go. */
+function visibleTerminalText(raw) {
+  return String(raw || '')
+    .replace(/\x1b\[(\d*)C/g, (_, n) => ' '.repeat(Math.max(1, Number(n || 1))))
+    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+    .replace(/\x1b[78=>]/g, '')
+    .replace(/\r/g, '')
+}
+
 export function extractSetupTokenAuthUrl(raw = '') {
   const text = String(raw || '')
-  const osc = text.match(/\x1b\]8;[^;]*;(https:\/\/claude\.com\/cai\/oauth\/authorize\?[^\x07]+)\x07/)
+  const osc = text.match(new RegExp(String.raw`\x1b\]8;[^;]*;(` + AUTHORIZE_URL + String.raw`[^\x07]+)\x07`))
   if (osc?.[1]) return osc[1].trim()
-  const stripped = text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').replace(/\r/g, '')
-  const compact = stripped.replace(/\s+/g, '')
-  const match = compact.match(/https:\/\/claude\.com\/cai\/oauth\/authorize\?[A-Za-z0-9_\-.=&%+]+/)
-  return match ? match[0] : ''
+  const lines = visibleTerminalText(text).split('\n')
+  const start = new RegExp(AUTHORIZE_URL + String.raw`\S*`)
+  for (let i = 0; i < lines.length; i++) {
+    const hit = lines[i].match(start)
+    if (!hit) continue
+    // A long URL wraps onto following lines; a continuation line is one unbroken run.
+    let url = hit[0]
+    if (lines[i].slice(hit.index + url.length).trim() === '') {
+      for (let j = i + 1; j < lines.length && /^\S+$/.test(lines[j].trim()); j++) url += lines[j].trim()
+    }
+    return url
+  }
+  return ''
 }
 
 export function extractSetupTokenValue(raw = '') {

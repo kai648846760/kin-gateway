@@ -329,9 +329,21 @@ export class BackupService {
 
   // ---------- list / delete ----------
 
+  /**
+   * Records store an absolute file path. When the install directory moves (or a
+   * restore lands on another host) that path goes stale while the file sits in
+   * this backup dir under the same name — use it from here.
+   */
+  _locate(rec) {
+    if (!rec?.file_path || fs.existsSync(rec.file_path)) return rec
+    const here = path.join(this.backupDir, rec.file_name || path.basename(rec.file_path))
+    return fs.existsSync(here) ? { ...rec, file_path: here } : rec
+  }
+
   list({ limit = 100 } = {}) {
     return this._repo()
       .list({ limit })
+      .map((r) => this._locate(r))
       .map((r) => ({
         ...r,
         file_exists: !!(r.file_path && fs.existsSync(r.file_path)),
@@ -339,11 +351,11 @@ export class BackupService {
   }
 
   get(id) {
-    return this._repo().get(id)
+    return this._locate(this._repo().get(id))
   }
 
   remove(id) {
-    const rec = this._repo().get(id)
+    const rec = this.get(id)
     if (!rec) return false
     try {
       if (rec.file_path && fs.existsSync(rec.file_path)) fs.rmSync(rec.file_path, { force: true })
@@ -481,7 +493,7 @@ export class BackupService {
    * automatic `pre_restore` safety-net snapshot. Re-binds stores via onRestored.
    */
   async restoreBackup(id) {
-    const rec = this._repo().get(id)
+    const rec = this.get(id)
     if (!rec) throw Object.assign(new Error('backup not found'), { code: 'backup_not_found' })
     if (rec.status !== 'ok')
       throw Object.assign(new Error('backup record is not restorable'), { code: 'backup_not_ok' })

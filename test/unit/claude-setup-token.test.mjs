@@ -120,3 +120,19 @@ test('stopClaudeSetupTokenSession docker pkill stays byte-identical', async () =
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+// Claude Code 2.1.330 prints a short claude.ai/oauth/authorize?<id> link and draws
+// spaces as cursor-forward moves; the old matcher only knew claude.com/cai/... and
+// glued the next words onto the URL once whitespace was squeezed out.
+test('setup-token: short claude.ai authorize link from CLI 2.1.330', async () => {
+  const { extractSetupTokenAuthUrl } = await import('../../src/lib/oauth/claude-setup-token.mjs')
+  const cf = (s) => s.replace(/ /g, '\x1b[1C')
+  const out =
+    cf("Welcome to Claude Code\r\n\r\nBrowser didn't open? Use the URL below\r\n\r\n") +
+    'https://claude.ai/oauth/authorize?Ixzk_mfrJP6mRzcgkcPf_iU62EJzkLpj4_yTRPnlBAcw' +
+    cf('\r\n\r\nPaste code here if prompted\r\n')
+  assert.equal(extractSetupTokenAuthUrl(out), 'https://claude.ai/oauth/authorize?Ixzk_mfrJP6mRzcgkcPf_iU62EJzkLpj4_yTRPnlBAcw')
+  const long = 'https://claude.com/cai/oauth/authorize?code=true&client_id=abc&redirect_uri=https%3A%2F%2Fx&state=' + 'z'.repeat(150)
+  const wrapped = long.slice(0, 100) + '\r\n' + long.slice(100) + '\r\n\r\n' + cf('Paste code here') + '\r\n'
+  assert.equal(extractSetupTokenAuthUrl(wrapped), long)
+})

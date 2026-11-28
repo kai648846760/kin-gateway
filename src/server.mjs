@@ -304,6 +304,13 @@ const allowRate = createRateLimiter({
   capacity: cfg.limits.rate_capacity,
   refillPerSec: cfg.limits.rate_refill,
 })
+// The panel is a single-page app: one page load fires a dozen requests and
+// several views poll. Sharing the inference bucket (60 burst, 1/s) made the
+// panel randomly 429 after a minute of use, so sessions get their own bucket.
+const allowPanelRate = createRateLimiter({
+  capacity: cfg.limits.panel_rate_capacity,
+  refillPerSec: cfg.limits.panel_rate_refill,
+})
 
 // --- Persistent store (PostgreSQL or SQLite) ---
 const dataDir = cfg.paths.data || path.join(cfg.paths.root, 'data')
@@ -977,7 +984,7 @@ function requireAuth(req, res, { keyGate = true } = {}) {
   // Panel session
   const session = verifyPanelSession(token)
   if (session) {
-    if (!allowRate('panel:' + session.user)) {
+    if (!allowPanelRate('panel:' + session.user)) {
       return rejectAuth(
         req,
         res,

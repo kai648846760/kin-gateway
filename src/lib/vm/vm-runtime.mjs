@@ -565,6 +565,7 @@ async function reloadSlotWorkerAdmitted(vm, projectRoot, { routing }) {
   if (!restartPolicy.ok) return { ok: false, error: restartPolicy.stderr || 'slot restart policy update failed' }
   if (isKvmRuntime(vm)) {
     if (!existing.running) {
+      restageGuestBin(projectRoot)
       const r = sh(['docker', 'start', name], { timeout: 60_000 })
       if (!r.ok) return { ok: false, error: r.stderr || 'docker start failed' }
       const chownErr = applyKvmBindChown(name, vm)
@@ -598,6 +599,7 @@ async function reloadSlotWorkerAdmitted(vm, projectRoot, { routing }) {
     return { ok: true, action: 'reloaded', runtime: vm.runtime }
   }
   const cmd = existing.running ? ['docker', 'restart', name] : ['docker', 'start', name]
+  restageGuestBin(projectRoot)
   const r = sh(cmd, { timeout: 60_000 })
   if (!r.ok) return { ok: false, error: r.stderr || `${cmd.join(' ')} failed` }
   runtimePatch(vm, inspectContainer(name), { ...workerRuntimeExtra(worker), memory: slotMemory(vm, routing), routing })
@@ -900,8 +902,21 @@ export function ensureSlotGuestBinDir(projectRoot, { workerBin, claudeBin, kerne
 
 /** Re-point an existing staging dir after host binaries were replaced (e.g. on control start). */
 export function refreshSlotGuestBinDir(projectRoot) {
-  if (!projectRoot || !fs.existsSync(slotGuestBinDir(projectRoot))) return null
+  if (!projectRoot) return null
   return ensureSlotGuestBinDir(projectRoot, { workerBin: WORKER_BIN, claudeBin: CLAUDE_BIN })
+}
+
+/**
+ * An existing slot container bind-mounts the staging dir as /usr/local/bin.
+ * If data/ was moved or emptied, `docker start` would exec a missing
+ * kin-worker; restage before every start/restart of an existing container.
+ */
+function restageGuestBin(projectRoot) {
+  try {
+    refreshSlotGuestBinDir(projectRoot)
+  } catch (err) {
+    console.warn('[slot] slot-guest-bin restage failed:', err?.message || err)
+  }
 }
 
 /**
@@ -1170,6 +1185,7 @@ async function startVmRuntimeAdmitted(
     return { ok: true, action: 'already-running', runtime: vm.runtime }
   }
   if (existing) {
+    restageGuestBin(projectRoot)
     const r = sh(['docker', 'start', name])
     if (!r.ok) return { ok: false, error: r.stderr || 'docker start failed' }
     const chownErr = applyKvmBindChown(name, vm)

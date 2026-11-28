@@ -41,6 +41,8 @@ import { vmQueryOptions } from '@/features/vm/queries'
 
 export type CommitResult = LoginCommit & {
   oauth_email?: string
+  /** Imported, but the test request after it did not complete (network etc.). */
+  verify_warning?: string
 }
 
 const SESSION_KEY_PREFIX = /^sk-ant-sid/i
@@ -288,7 +290,8 @@ function ClaudeCredentialPanel({
       setApiKey('')
       setSessionKey('')
       await invalidate()
-      toast.success('凭证已导入并同步到 VM 客户端')
+      if (d?.verify_warning) toast.warning(d.verify_warning)
+      else toast.success('凭证已导入并验证通过')
       onCommitted?.(d, vmId, '已导入并同步')
     },
     onError: (e: Error) => toast.error(importErrorMessage(e)),
