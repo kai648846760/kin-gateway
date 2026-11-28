@@ -245,6 +245,32 @@ EOF
   echo v1 >"$up/agent"
 }
 
+# Panel-owned config that is also tracked in the repo (defaults ship with it).
+# `git checkout --force <tag>` would reset these to the release defaults, so the
+# operator's live copies are set aside before the checkout and put back after.
+LIVE_CONFIG=(src/config/routing.json src/config/distill-rules.json src/config/intercept-rules.json)
+
+save_live_config() {
+  local keep="$INSTALL_DIR/$UPGRADE_DIR_REL/live-config" f
+  rm -rf "$keep"
+  mkdir -p "$keep"
+  for f in "${LIVE_CONFIG[@]}"; do
+    [ -f "$INSTALL_DIR/$f" ] || continue
+    mkdir -p "$keep/$(dirname "$f")"
+    cp -p "$INSTALL_DIR/$f" "$keep/$f"
+  done
+}
+
+restore_live_config() {
+  local keep="$INSTALL_DIR/$UPGRADE_DIR_REL/live-config" f
+  [ -d "$keep" ] || return 0
+  for f in "${LIVE_CONFIG[@]}"; do
+    [ -f "$keep/$f" ] || continue
+    cp -p "$keep/$f" "$INSTALL_DIR/$f"
+  done
+  info "保留了面板里的设置（routing / 规则文件）"
+}
+
 write_status() { # state message
   local up="$INSTALL_DIR/$UPGRADE_DIR_REL"
   mkdir -p "$up"
@@ -308,7 +334,9 @@ cmd_update() {
   git_auth fetch -q --tags --force origin
   local previous
   previous="$(git rev-parse HEAD)"
-  git checkout -q --force "$target" || { write_status failed "no such version ${target}"; die "没有版本 ${target}"; }
+  save_live_config
+  git checkout -q --force "$target" || { restore_live_config; write_status failed "no such version ${target}"; die "没有版本 ${target}"; }
+  restore_live_config
   chmod +x install.sh
   # Apply with the NEW script: build steps may have changed in this release.
   exec 9>&-
@@ -332,7 +360,9 @@ cmd_apply() {
     return 0
   fi
   warn "新版本没有通过健康检查，回滚到 ${APPLY_FROM}"
+  save_live_config
   git checkout -q --force "$APPLY_PREVIOUS"
+  restore_live_config
   build_and_start || warn "回滚后仍未通过健康检查，请看 docker compose -p $PROJECT logs $SERVICE"
   write_status failed "${APPLY_TO} failed health check; rolled back to ${APPLY_FROM}"
   exit 1
