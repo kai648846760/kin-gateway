@@ -190,29 +190,41 @@ function AdminPlansPage() {
                 <TableCell className='text-muted-foreground'>
                   {fmtAgo(plan.created_at) || '--'}
                 </TableCell>
-                <TableCell className='space-x-1 text-end whitespace-nowrap'>
+                {/* 图标按钮:三个文字按钮在 1440 宽下会把操作列挤出表格。 */}
+                <TableCell className='text-end whitespace-nowrap'>
                   <Button
-                    size='sm'
+                    size='icon'
                     variant='ghost'
+                    className='size-8'
+                    title='编辑'
+                    aria-label={`编辑 ${plan.name}`}
                     onClick={() => setEditing(plan)}
                   >
-                    <Pencil className='size-4' /> 编辑
+                    <Pencil className='size-4' />
                   </Button>
-                  {plan.mode_5h === 'auto' || plan.mode_7d === 'auto' ? (
+                  {plan.mode_5h === 'auto' ||
+                  plan.mode_7d === 'auto' ||
+                  plan.mode_fable === 'auto' ? (
                     <Button
-                      size='sm'
+                      size='icon'
                       variant='ghost'
+                      className='size-8'
+                      title='重新校准对齐账号'
+                      aria-label={`重新校准 ${plan.name}`}
                       onClick={() => setRecalibrating(plan)}
                     >
-                      <RotateCcw className='size-4' /> 重新校准
+                      <RotateCcw className='size-4' />
                     </Button>
                   ) : null}
                   <Button
-                    size='sm'
+                    size='icon'
                     variant='ghost'
+                    className='size-8 text-muted-foreground hover:text-destructive'
+                    title='删除'
+                    aria-label={`删除 ${plan.name}`}
                     onClick={() => setRemoving(plan)}
                   >
-                    <Trash2 className='size-4' /> 删除
+                    <Trash2 className='size-4' />
                   </Button>
                 </TableCell>
               </TableRow>
@@ -287,6 +299,7 @@ function PlanWindowBlock({
   now: number
 }) {
   const note = windowNote(st)
+  const none = windowState(st) === 'none'
   const used = usedRatio(st)
   const usedPct = used == null ? null : used * 100
   const reset = st?.reset_at ? resetCountdown(st.reset_at, now) : null
@@ -294,7 +307,14 @@ function PlanWindowBlock({
     <div className='space-y-1.5'>
       <div className='flex items-baseline justify-between gap-2 text-xs'>
         <span className='font-medium text-muted-foreground'>{label}</span>
-        {note ? (
+        {none ? (
+          <span
+            className='font-mono font-semibold text-[color:var(--text-tertiary)]'
+            title='本套餐不含这项额度'
+          >
+            {note}
+          </span>
+        ) : note ? (
           <span className='font-medium text-[color:var(--status-warn)]'>
             {note}
           </span>
@@ -311,7 +331,7 @@ function PlanWindowBlock({
           </span>
         )}
       </div>
-      {usedPct == null ? (
+      {none ? null : usedPct == null ? (
         <div
           className='h-[5px] w-full rounded-full track-recessed'
           aria-hidden='true'
@@ -319,7 +339,12 @@ function PlanWindowBlock({
       ) : (
         <UsageMeter value={usedPct} size='sm' ticks={false} />
       )}
-      <div className='flex justify-between gap-2 text-[11px] text-muted-foreground tabular-nums'>
+      <div
+        className={cn(
+          'flex justify-between gap-2 text-[11px] text-muted-foreground tabular-nums',
+          none && 'hidden'
+        )}
+      >
         <span>{usedPct == null ? '' : `已用 ${Math.round(usedPct)}%`}</span>
         <span>
           {note
@@ -353,7 +378,8 @@ function MyPlansPage() {
           >
             <p className='font-medium text-destructive'>套餐已到期</p>
             <p className='mt-1 text-muted-foreground'>
-              {planLapseText(lapse)},目前请求会被拒绝。请联系管理员续期或分配新套餐。
+              {planLapseText(lapse)}
+              ,目前请求会被拒绝。请联系管理员续期或分配新套餐。
             </p>
           </div>
         ) : items.length === 0 ? (
@@ -477,7 +503,11 @@ function PlanForm({
     },
     fable: {
       mode: plan?.mode_fable ?? 'off',
-      limit: String(plan?.limit_fable || ''),
+      // Fable 固定额度 0 = 不含 Fable,编辑时要显示 0 而不是空框。
+      limit:
+        plan?.mode_fable === 'fixed'
+          ? String(plan.limit_fable ?? 0)
+          : String(plan?.limit_fable || ''),
       account: plan?.account_id_fable ?? '',
     },
   }))
@@ -508,6 +538,14 @@ function PlanForm({
         const f = WINDOW_FIELDS[key]
         if (w[key].mode === 'auto' && !w[key].account)
           throw new Error(`${f.label}额度选了自动对齐,请先选择账号`)
+        if (key === 'fable' && w.fable.mode === 'fixed') {
+          const v = w.fable.limit.trim()
+          if (v === '' || !(Number(v) >= 0))
+            throw new Error(
+              'Fable 固定额度请填金额;填 0 表示本套餐不含 Fable 额度'
+            )
+          continue
+        }
         if (w[key].mode === 'fixed' && !(Number(w[key].limit) > 0))
           throw new Error(`${f.label}固定额度必须大于 0`)
       }
@@ -609,7 +647,9 @@ function PlanForm({
                         step='0.01'
                         inputMode='decimal'
                         className='pl-6'
-                        placeholder='美元上限'
+                        placeholder={
+                          key === 'fable' ? '美元上限,0 = 不含' : '美元上限'
+                        }
                         value={limit}
                         onChange={(e) => setWin(key, { limit: e.target.value })}
                         aria-label={`${f.label}固定额度(美元)`}
@@ -650,9 +690,18 @@ function PlanForm({
                       Fable 模型的请求按本套餐的 5 小时 / 7 天额度判定
                     </p>
                   )}
-                  {key === 'fable' && mode !== 'off' ? (
+                  {key === 'fable' &&
+                  mode === 'fixed' &&
+                  limit.trim() !== '' &&
+                  Number(limit) === 0 ? (
                     <p className='text-xs text-muted-foreground'>
-                      Fable 模型的请求只扣 Fable 额度,不占 5 小时 / 7 天额度
+                      本套餐不含 Fable 额度:Fable 请求不走这个套餐(用户有其他含
+                      Fable 的套餐时排到那里,否则拒绝),展示为「--」
+                    </p>
+                  ) : key === 'fable' && mode !== 'off' ? (
+                    <p className='text-xs text-muted-foreground'>
+                      Fable 模型的请求只扣 Fable 额度,不占 5 小时 / 7
+                      天额度;不含 Fable 的套餐填 0
                     </p>
                   ) : null}
                 </div>

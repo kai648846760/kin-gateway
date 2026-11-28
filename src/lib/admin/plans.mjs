@@ -421,7 +421,8 @@ function assertPlanShape(rec) {
       err.code = 'plan_account_required'
       throw err
     }
-    if (rec[`mode_${k}`] === 'fixed' && !(rec[`limit_${k}`] > 0)) {
+    // Fable 固定额度可以是 0 = 本套餐不含 Fable 额度(Fable 请求不走这个套餐);5h/7d 必须 > 0。
+    if (rec[`mode_${k}`] === 'fixed' && !(rec[`limit_${k}`] > 0) && !(k === 'fable' && rec.limit_fable === 0)) {
       const err = new Error('固定额度必须是大于 0 的美元金额')
       err.code = 'plan_limit_invalid'
       throw err
@@ -504,6 +505,7 @@ function statusOf({ mode, state, usedUsd = null, cap = null, utilization = null,
     ...(state === 'unset' ? { unset: true } : {}),
     ...(state === 'missing' ? { missing: true } : {}),
     ...(state === 'fable_disabled' ? { fable_disabled: true } : {}),
+    ...(state === 'none' ? { none: true } : {}),
     ...(idle ? { idle: true } : {}),
     ...(accountReset ? { account_reset_at: accountReset } : {}),
     ...(floored ? { floored: true } : {}),
@@ -516,7 +518,8 @@ function statusOf({ mode, state, usedUsd = null, cap = null, utilization = null,
  * auto = 对齐账号校准出的窗口总额(账号只决定总额,不决定用户的计时)。预算只统计
  * 归属到本套餐的花费(多套餐排队);fable 窗口只统计 claude-fable* 模型。
  * state:ok 正常(对齐账号的总额不足 $5 或还没推算出来时按 $5,floored=true)
- *   | unset 未配置 | missing 对齐账号失效 | fable_disabled 账号没开通 Fable 额度。
+ *   | unset 未配置 | missing 对齐账号失效 | fable_disabled 账号没开通 Fable 额度
+ *   | none 套餐不含该额度(Fable 固定 0)。
  * idle=true:用户在这个窗口还没有进行中的计时(已用 0%)。
  * remaining/used_ratio 为 0..1;remaining=null 表示不参与门控。
  */
@@ -525,6 +528,8 @@ export function planWindowStatus(plan, windowKey, { userId, usageRepo, accountsR
   const mode = key === 'fable' ? fableModeOf(plan?.mode_fable) : plan?.[`mode_${key}`] === 'auto' ? 'auto' : 'fixed'
   // 未配置 fable 额度:fable 模型请求回退 5h/7d,窗口本身不参与门控。
   if (key === 'fable' && mode === 'off') return statusOf({ mode: 'off', state: 'unset' })
+  // Fable 固定额度 0:套餐不含 Fable,fable 请求在这个套餐上一律拒绝(排队到下一个套餐)。
+  if (key === 'fable' && mode === 'fixed' && !(Number(plan?.limit_fable) > 0)) return statusOf({ mode, state: 'none' })
   // Team 高级席位:对齐账号有 Fable 7 天窗口 → 套餐的 Fable 窗口也按 7 天、按该窗口校准。
   const fableAccount = key === 'fable' && mode === 'auto' ? accountsRepo?.get?.(plan.account_id_fable) || null : null
   const weeklyFable = hasWeeklyFable(fableAccount)
@@ -602,7 +607,8 @@ export function assertPlanAvailable(plans, userId, { model, usageRepo, accountsR
           ok: false,
           window: key,
           limit_type: key === '7d' ? 'plan_7d' : key === 'fable' ? 'plan_fable' : 'plan_5h',
-          message: '当前额度不足',
+          message: st.state === 'none' ? '当前套餐不含 Fable 额度' : '当前额度不足',
+          excluded: st.state === 'none',
           plan_id: plan.id,
           plan_name: plan.name,
           mode: st.mode,
@@ -617,9 +623,11 @@ export function assertPlanAvailable(plans, userId, { model, usageRepo, accountsR
       }
     }
     if (!deny) return { ok: true, plan }
-    if (!firstDeny) firstDeny = deny
+    // 有套餐含 Fable 但已用满时,报「额度不足」,而不是排在前面的「不含 Fable」。
+    if (!firstDeny || (firstDeny.excluded && !deny.excluded)) firstDeny = deny
   }
-  return firstDeny
+  const { excluded, ...out } = firstDeny
+  return out
 }
 
 /** auto 套餐编辑页/列表的账号额度:当前已用比例 + 校准出的窗口总额(未校准为 null)。 */

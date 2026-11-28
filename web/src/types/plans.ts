@@ -6,10 +6,11 @@ export type PlanWindowKey = '5h' | '7d' | 'fable'
 
 /**
  * 窗口状态:ok 正常 | fresh 对齐账号窗口还没开始用(按满额放行) | pending 总额还在校准(按无额度)
- * | unset 未配置 | missing 对齐账号已失效 | fable_disabled 账号没开通 Fable 额度。
+ * | unset 未配置 | missing 对齐账号已失效 | fable_disabled 账号没开通 Fable 额度
+ * | none 套餐不含该额度(Fable 固定额度 0,Fable 请求不走这个套餐;展示为「--」)。
  */
 export type PlanWindowState =
-  'ok' | 'fresh' | 'pending' | 'unset' | 'missing' | 'fable_disabled'
+  'ok' | 'fresh' | 'pending' | 'unset' | 'missing' | 'fable_disabled' | 'none'
 
 export type PlanCalibrationBasis = {
   /** solid = 账号用量增长 ≥5 个百分点的正式推算;provisional = 1–4 个百分点的初步推算。 */
@@ -45,6 +46,8 @@ export type PlanWindowStatus = {
   unset?: boolean
   /** auto 对齐的账号没开通官方 extra usage。 */
   fable_disabled?: boolean
+  /** 套餐不含该额度(Fable 固定 0)。 */
+  none?: boolean
   reset_at: string | null
   label: string
   missing?: boolean

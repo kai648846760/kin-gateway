@@ -145,6 +145,11 @@ ensure_env_update() {
   [ -f "$f" ] || die "$f 不存在"
   env_set KIN_GITHUB_REPO "$REPO"
   if [ -n "$(token)" ]; then env_set KIN_GITHUB_TOKEN "$(token)"; fi
+  # A plain `docker compose` in the install dir must use the same project and files as this
+  # script: docker-compose.yml alone puts Postgres / Redis on named volumes — an empty, different
+  # database — and `up -d` silently switches the running gateway onto it.
+  env_set COMPOSE_PROJECT_NAME "$PROJECT"
+  env_set COMPOSE_FILE "docker-compose.yml:docker-compose.build.yml:docker-compose.local.yml"
   chmod 600 "$f"
 }
 

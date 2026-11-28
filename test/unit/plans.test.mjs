@@ -398,6 +398,46 @@ test('fable fixed:fable 模型只看 Fable 窗口,fable 花费与全部花费分
   assert.equal(st.used, 10)
 })
 
+test('fable fixed 0 = 套餐不含 Fable:Fable 请求排到含 Fable 的套餐,都不含时拒绝;5h/7d 仍要求 > 0', (t) => {
+  const s = store(t)
+  const noFable = s.create({
+    name: '不含fable',
+    mode_5h: 'fixed', limit_5h: 100, mode_7d: 'fixed', limit_7d: 1000,
+    mode_fable: 'fixed', limit_fable: 0,
+  })
+  assert.equal(noFable.limit_fable, 0)
+  assert.throws(() => s.create({ name: '坏', mode_5h: 'fixed', limit_5h: 0, mode_7d: 'fixed', limit_7d: 10 }), /大于 0/)
+  const repo = { sumUserCost: () => 0, sumVmCost: () => 0 }
+  const st = planWindowStatus(noFable, 'fable', { userId: 'u1', usageRepo: repo })
+  assert.equal(st.state, 'none')
+  assert.equal(st.none, true)
+  // 只有不含 Fable 的套餐:Fable 请求拒绝,其它模型正常
+  const d = assertPlanAvailable([noFable], 'u1', { model: 'claude-fable-5-2', usageRepo: repo })
+  assert.equal(d.ok, false)
+  assert.equal(d.limit_type, 'plan_fable')
+  assert.equal(d.message, '当前套餐不含 Fable 额度')
+  assert.equal('excluded' in d, false)
+  assert.equal(assertPlanAvailable([noFable], 'u1', { model: 'claude-opus-5-5', usageRepo: repo }).ok, true)
+  // 排在后面的套餐含 Fable:Fable 请求归属它
+  const withFable = s.create({
+    name: '含fable',
+    mode_5h: 'fixed', limit_5h: 100, mode_7d: 'fixed', limit_7d: 1000,
+    mode_fable: 'fixed', limit_fable: 20,
+  })
+  const d2 = assertPlanAvailable([noFable, withFable], 'u1', { model: 'claude-fable-5-2', usageRepo: repo })
+  assert.equal(d2.ok, true)
+  assert.equal(d2.plan.id, withFable.id)
+  // 含 Fable 的套餐也用满:报「额度不足」,不是排在前面的「不含 Fable」
+  const full = { sumUserCost: (uid, since, opts = {}) => (opts.fableOnly ? 20 : 0), sumVmCost: () => 0 }
+  const d3 = assertPlanAvailable([noFable, withFable], 'u1', { model: 'claude-fable-5-2', usageRepo: full })
+  assert.equal(d3.ok, false)
+  assert.equal(d3.message, '当前额度不足')
+  assert.equal(d3.plan_id, withFable.id)
+  // 改回正数 / 改成 0 都能保存
+  assert.equal(s.update(noFable.id, { limit_fable: 5 }).limit_fable, 5)
+  assert.equal(s.update(noFable.id, { limit_fable: 0 }).limit_fable, 0)
+})
+
 test('fable auto:官方金额是美分,月度上限换算成美元即总额;没有上限时 已用÷比例;账号没开通按无额度', (t) => {
   const s = store(t)
   const account = (eu) => ({ account_id: 'acc-f', vm_id: 'vm-01', name: 'owner@x', unified: { extra_usage: eu } })

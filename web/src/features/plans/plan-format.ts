@@ -18,7 +18,12 @@ type AnyWindow = Pick<
   Partial<
     Pick<
       PlanWindowStatus,
-      'unset' | 'missing' | 'fable_disabled' | 'sampled' | 'utilization'
+      | 'unset'
+      | 'missing'
+      | 'fable_disabled'
+      | 'none'
+      | 'sampled'
+      | 'utilization'
     >
   >
 
@@ -32,6 +37,7 @@ export function windowState(
   if (st.mode === 'off' || s.unset) return 'unset'
   if (s.missing) return 'missing'
   if (s.fable_disabled) return 'fable_disabled'
+  if (s.none) return 'none'
   if (st.mode === 'auto' && !s.sampled)
     return (s.utilization ?? 0) > 0 ? 'pending' : 'fresh'
   return 'ok'
@@ -49,11 +55,16 @@ export function usedRatio(st?: AnyWindow | MyPlanWindow | null): number | null {
     : null
 }
 
+/** 套餐不含这项额度(Fable 固定 0)时的展示。 */
+export const NO_QUOTA_TEXT = '--'
+
 /** 窗口不可用时给用户看的一句话;可用时为 null。 */
 export function windowNote(
   st?: AnyWindow | MyPlanWindow | null
 ): string | null {
   switch (windowState(st)) {
+    case 'none':
+      return NO_QUOTA_TEXT
     case 'unset':
       return '未配置'
     case 'pending':
@@ -82,6 +93,7 @@ export function windowSummary(st?: PlanWindowStatus | null): string {
   if (!st) return '--'
   const state = windowState(st)
   if (state === 'unset') return '未配置'
+  if (state === 'none') return '不含 Fable 额度(Fable 请求不走这个套餐)'
   if (state === 'fable_disabled') return '账号未开通 Fable 额度(按无额度)'
   if (st.mode === 'auto') {
     if (state === 'missing') return '对齐账号已失效(按无额度)'
@@ -109,6 +121,8 @@ export type WindowCellParts = {
 export function windowCellParts(st?: PlanWindowStatus | null): WindowCellParts {
   const state = windowState(st)
   if (!st || state === 'unset') return { main: '未配置', muted: true }
+  if (state === 'none')
+    return { main: NO_QUOTA_TEXT, sub: '不含 Fable 额度', muted: true }
   if (state === 'fable_disabled')
     return { main: '无额度', sub: '账号未开通 Fable 额度', warn: true }
   if (state === 'missing')

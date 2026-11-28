@@ -7,6 +7,7 @@ import {
   usedRatio,
   windowCellParts,
   windowNote,
+  windowState,
   windowSummary,
 } from './plan-format'
 
@@ -154,6 +155,13 @@ describe('plan-format', () => {
       main: '未配置',
       muted: true,
     })
+    // Fable 固定 0 = 套餐不含 Fable:展示「--」
+    const none = { ...auto, mode: 'fixed' as const, state: 'none' as const }
+    expect(windowCellParts(none).main).toBe('--')
+    expect(windowCellParts(none).muted).toBe(true)
+    expect(remainingPctText(none)).toBe('--')
+    expect(windowSummary(none)).toContain('不含 Fable')
+    expect(windowState({ ...none, state: undefined, none: true })).toBe('none')
     expect(
       windowCellParts({
         mode: 'fixed',
