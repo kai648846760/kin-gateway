@@ -8,6 +8,7 @@ import { useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useSearch } from '@tanstack/react-router'
 import { useAuthStore } from '@/stores/auth-store'
+import { gatewayOrigin } from '@/lib/session'
 import { meQueryOptions } from '@/features/auth/queries'
 import { WelcomeCapabilities } from './capabilities'
 import { WelcomeChecklist } from './checklist'
@@ -39,8 +40,8 @@ export function WelcomePage() {
     return () => window.clearTimeout(timer)
   }, [search.setup, onboarding.data])
 
-  const base =
-    (onboarding.data?.base_url || '').replace(/\/$/, '') || location.origin
+  // 客户端接入地址取当前访问面板的地址，不用服务端配置的 base_url。
+  const base = gatewayOrigin()
   // 已登录的租户：没有槽位、出口、部署这些概念，只留套餐、密钥和客户端接入。
   const tenant = signedIn && me.data?.role === 'user'
 

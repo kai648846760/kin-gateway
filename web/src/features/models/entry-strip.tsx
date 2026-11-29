@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown } from 'lucide-react'
+import { gatewayOrigin } from '@/lib/session'
 import {
   Collapsible,
   CollapsibleContent,
@@ -7,16 +8,12 @@ import {
 } from '@/components/ui/collapsible'
 import { CopyChip } from '@/components/copy-chip'
 import { modelsQueryOptions } from '@/features/models/queries'
-import { dashboardQueryOptions } from '@/features/overview/queries'
 
 /** Client-facing entry: the base URLs keys call, and every model id they may send. */
 export function EntryStrip() {
-  const dash = useQuery(dashboardQueryOptions())
   const models = useQuery(modelsQueryOptions())
-  const base = String(dash.data?.health?.base_url || location.origin).replace(
-    /\/$/,
-    ''
-  )
+  // 当前访问面板用的地址，而不是服务端写死的 base_url。
+  const base = gatewayOrigin()
   const ids = (models.data?.items || []).map((m) => m.id)
 
   return (

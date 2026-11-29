@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ArrowUpRight, Check } from 'lucide-react'
+import { gatewayOrigin } from '@/lib/session'
 import { cn } from '@/lib/utils'
 import { CopyButton, CopyChip } from '@/components/copy-chip'
 import { Reveal } from './reveal'
@@ -18,7 +19,7 @@ export function WelcomeClientSnippets({
   /** 租户没有主控密钥，不提它。 */
   tenant?: boolean
 }) {
-  const base = baseUrl.replace(/\/$/, '') || location.origin
+  const base = baseUrl.replace(/\/$/, '') || gatewayOrigin()
   const notes = tenant
     ? [KEY_NOTE, URL_NOTE]
     : [KEY_NOTE, MASTER_NOTE, URL_NOTE]

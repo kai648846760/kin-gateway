@@ -18,6 +18,15 @@ export function apiBase(): string {
   return ''
 }
 
+/**
+ * 客户端接入的网关地址：面板单独配了后端（登录页「API 地址」）就用它，否则就是
+ * 打开这个面板的地址（当前 URL 的协议 + 主机 + 端口）。不用服务端配置的 base_url ——
+ * 换了域名、经反向代理、从内网 IP 访问时它就不对了。
+ */
+export function gatewayOrigin(): string {
+  return (apiBase() || location.origin).replace(/\/+$/, '')
+}
+
 export function setApiBase(base: string) {
   const trimmed = base.trim().replace(/\/$/, '')
   if (sameOriginPanel() || !trimmed) {
