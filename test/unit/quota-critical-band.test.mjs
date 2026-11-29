@@ -544,16 +544,28 @@ test('admission and the panel agree near the gate (vm-10: pro, 7d 90% of a 95% l
     })
   }
 
+  // Below the operator's line: the scheduler already brakes (one call at a time),
+  // but the slot has not reached the line, so the console keeps it 可用 with a hint.
   const near = panel(0.9)
-  assert.equal(near.key, 'drain', 'the console must not paint this as 可用')
+  assert.equal(near.key, 'ok', 'below the configured line the slot is not 受限')
+  assert.equal(near.near_gate, '7d')
   assert.equal(near.accept, true)
   assert.equal(q.canAccept('vm10', { requestRisk: smallRisk }).ok, true)
   q.inflight.set('vm10', 1)
   assert.equal(q.canAccept('vm10', { requestRisk: smallRisk }).reason, 'quota_band_inflight')
   q.inflight.set('vm10', 0)
 
+  // At / past the line (before line + overshoot): 受限 · 已到闸线, seated work continues.
+  const atLine = panel(0.95)
+  assert.equal(atLine.key, 'drain')
+  assert.equal(atLine.text, '7d 已到闸线')
+  assert.equal(atLine.reason, 'gate_7d_draining')
+  assert.equal(atLine.accept, true)
+  assert.equal(atLine.near_gate, undefined)
+
   const open = panel(0.5)
   assert.equal(open.key, 'ok')
+  assert.equal(open.near_gate, undefined)
   assert.equal(q.canAccept('vm10', { requestRisk: largeColdRisk }).ok, true)
 
   const gated = panel(1)

@@ -138,17 +138,35 @@ function SchedCell({ vm }: { vm: Vm }) {
   return (
     <>
       <SchedulableSwitch {...vmSchedulableProps(vm)} />
-      <span
-        className={cn(
-          'inline-flex w-[72px] shrink-0 items-center gap-1 font-semibold',
-          breaker ? 'text-[color:var(--status-caution)]' : style.cls
-        )}
-      >
-        <Icon
-          className={cn('size-3 shrink-0', STATE_ICON_FG[label])}
-          aria-hidden
-        />
-        {label}
+      {/* 原因放在状态下面一行：放在优先级后面时，这一列太窄，只剩「7..」。 */}
+      <span className='grid w-[72px] shrink-0 gap-px'>
+        <span
+          className={cn(
+            'inline-flex items-center gap-1 font-semibold',
+            breaker ? 'text-[color:var(--status-caution)]' : style.cls
+          )}
+        >
+          <Icon
+            className={cn('size-3 shrink-0', STATE_ICON_FG[label])}
+            aria-hidden
+          />
+          {label}
+        </span>
+        {reason ? (
+          <span
+            className={cn(
+              'truncate text-[10.5px] leading-tight font-normal',
+              label === '关'
+                ? TERT
+                : breaker
+                  ? 'text-[color:var(--status-caution)]'
+                  : style.cls
+            )}
+            title={reasonTitle}
+          >
+            {reason}
+          </span>
+        ) : null}
       </span>
       {vm.schedule_active ? (
         <span
@@ -180,21 +198,6 @@ function SchedCell({ vm }: { vm: Vm }) {
           ) : null}
         </span>
       )}
-      {reason ? (
-        <span
-          className={cn(
-            'min-w-0 flex-1 truncate',
-            label === '关'
-              ? TERT
-              : breaker
-                ? 'text-[color:var(--status-caution)]'
-                : style.cls
-          )}
-          title={reasonTitle}
-        >
-          {reason}
-        </span>
-      ) : null}
     </>
   )
 }
@@ -290,7 +293,7 @@ function QuotaCell({
   const etaTitle = full && left ? `${left}后恢复` : undefined
   return (
     <div
-      className='grid w-full grid-cols-[auto_minmax(0,1fr)] items-baseline gap-y-1 font-mono tabular-nums'
+      className='grid w-full grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-1.5 gap-y-1 font-mono tabular-nums'
       title={`${w.label} 用量 ${w.pct.toFixed(0)}%${
         t.elapsedPct != null
           ? ` · 时间已过 ${t.elapsedPct.toFixed(0)}% · ${fmtResetClock(w.reset)} 重置`

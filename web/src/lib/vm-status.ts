@@ -330,7 +330,7 @@ export function accountStatus(vm: Vm | undefined): StatusTone {
       off: '调度关',
       cool: '冷却中',
       quota: '额度限制',
-      drain: '临近闸线',
+      drain: '已到闸线',
       bad: '无效凭证',
       rest: '休息时段',
     }
@@ -353,6 +353,10 @@ export function accountStatus(vm: Vm | undefined): StatusTone {
               : a.key === 'none'
                 ? 'none'
                 : 'bad'
+    if (a.key === 'ok' && a.near_gate) {
+      const near = `${a.near_gate} 临近闸线`
+      return { cls: 'caution', key: 'ok', text: near, label: near }
+    }
     const text = a.text || fallback[a.key]
     return { cls, key: a.key, text, label: text }
   }
@@ -522,7 +526,7 @@ function restrictionTone(vm: Vm | undefined): StatusTone | null {
     const reason = String(
       vm.restriction_reason || vm.availability?.reason || ''
     )
-    // 只拦新会话（席位满 / 对话窗口满 / 临近闸线）：已入座会话照常在跑。
+    // 只拦新会话（席位满 / 对话窗口满 / 已到闸线）：已入座会话照常在跑。
     if (vm.restriction_scope === 'new_session') {
       return {
         key: /draining/.test(reason) ? 'drain' : 'seats',
@@ -583,7 +587,7 @@ function seatsFullTone(vm: Vm | undefined): StatusTone | null {
 
 /**
  * 状态优先级：吊销/废票 → 不可调度 → 受限（额度 / 门禁 → 熔断 → 冷却 →
- * 临近闸线 → 席位满，后端 `resolveSlotState` 已排好）→ 调度关 → 其余。
+ * 已到闸线 → 席位满，后端 `resolveSlotState` 已排好）→ 调度关 → 其余。
  * 受限、不可调度与调度关互斥（后端先判调度关）。
  */
 export function poolStatus(vm: Vm | undefined): StatusTone {
@@ -628,10 +632,16 @@ export function poolStatus(vm: Vm | undefined): StatusTone {
     if (a.key === 'cool' || vmCooldown(vm))
       return { key: 'cool', text: a.text || '冷却中', cls: 'caution' }
     if (a.key === 'drain')
-      return { key: 'drain', text: a.text || '临近闸线', cls: 'caution' }
+      return { key: 'drain', text: a.text || '已到闸线', cls: 'caution' }
     if (!a.usable) return { key: 'bad', text: a.text || '无效凭证', cls: 'bad' }
+    // 闸线下的缓冲带：仍在池（可用），只用黄色提示快到闸线了。
+    const nearGate =
+      a.key === 'ok' && a.near_gate
+        ? { key: 'pool', text: `${a.near_gate} 临近闸线`, cls: 'caution' }
+        : null
     return (
-      seatsFullTone(vm) || { key: 'pool', text: a.text || '可用', cls: 'ok' }
+      seatsFullTone(vm) ||
+      nearGate || { key: 'pool', text: a.text || '可用', cls: 'ok' }
     )
   }
   if (!vm?.has_token) return { key: 'none', text: '无凭证', cls: 'none' }

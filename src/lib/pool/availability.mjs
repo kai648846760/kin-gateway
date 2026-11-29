@@ -209,7 +209,7 @@ function policyOf(input = {}) {
   }
 }
 
-function finish(base, { key, text, accept, usable, reason = null, window = null, until = null } = {}) {
+function finish(base, { key, text, accept, usable, reason = null, window = null, until = null, nearGate = null } = {}) {
   return {
     ...base,
     key,
@@ -219,6 +219,8 @@ function finish(base, { key, text, accept, usable, reason = null, window = null,
     reason,
     window,
     until,
+    // 闸线下的缓冲带（临界带宽）：调度照常保护（一次一个请求、新会话优先给别的号），但还没到闸线，不算受限。
+    ...(nearGate ? { near_gate: nearGate } : {}),
   }
 }
 
@@ -476,19 +478,26 @@ export function evaluateAccount({
       })
     }
   }
-  // Near the gate: still admitted (one call at a time, no new seats while an open
-  // VM exists), but the console must not paint it as plain 可用.
-  const drainWindow = z5 === GATE_DRAINING ? '5h' : z7 === GATE_DRAINING ? '7d' : null
-  if (drainWindow) {
+  // Draining zone (quota-gate.mjs) = limit − band … limit + overshoot. The
+  // scheduler treats all of it the same (one call at a time, no new seats while
+  // an open VM exists). The console calls the slot 受限 only once the reading
+  // has reached the operator's line; below it the slot is 可用 with a
+  // 临近闸线 hint, otherwise a 98% line paints 受限 from 93%.
+  const atLine = (u, limit) => Number(u) + 1e-9 >= Number(limit)
+  const drain5 = z5 === GATE_DRAINING
+  const drain7 = z7 === GATE_DRAINING
+  const lineWindow = drain5 && atLine(u5, pol.limit_5h) ? '5h' : drain7 && atLine(u7, pol.limit_7d) ? '7d' : null
+  if (lineWindow) {
     return finish(base, {
       key: 'drain',
-      text: `${drainWindow} 临近闸线`,
+      text: `${lineWindow} 已到闸线`,
       accept: true,
       usable: true,
-      reason: `gate_${drainWindow}_draining`,
-      window: drainWindow,
+      reason: `gate_${lineWindow}_draining`,
+      window: lineWindow,
     })
   }
+  const nearWindow = drain5 ? '5h' : drain7 ? '7d' : null
 
   return finish(base, {
     key: 'ok',
@@ -496,6 +505,7 @@ export function evaluateAccount({
     accept: true,
     usable: true,
     reason: null,
+    nearGate: nearWindow,
   })
 }
 

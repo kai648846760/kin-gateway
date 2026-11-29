@@ -76,7 +76,8 @@ const RESTRICTED_SLOT = [
 
 /** 受限 · new sessions only. Seated work keeps running on the slot. */
 const RESTRICTED_NEW_SESSION = [
-  { match: /^gate_(5h|7d)_draining$/, text: '临近闸线', soft: true },
+  // 用量已到闸线（还没到 闸线 + 超出量）：已入座会话照常，新会话优先给别的号。
+  { match: /^gate_(5h|7d)_draining$/, text: '已到闸线', soft: true },
   { match: /^seats_full$/, text: '席位满', soft: false },
   { match: /^sessions_full$/, text: '对话窗口满', soft: false },
   // Machine memory (host-memory-pressure.mjs): tight still takes new conversations when no machine has room.

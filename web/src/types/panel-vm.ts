@@ -303,14 +303,17 @@ export type Vm = {
      * 后端 `availability.mjs` 实际产出 8 种：
      * `none` / `bad` / `off` / `quota` / `cool` / `drain` / `rest` / `ok`。
      * `rest`：`policy.active_hours` 工作时段外，休息中不接单。
-     * `drain`：5h/7d 进入闸线前 `critical_band` 到闸线 + `gate_overshoot` 之间，
-     * 仍接单（一次一个），但不再是单纯的「可用」。
+     * `drain`：5h/7d 用量已到闸线（闸线 ～ 闸线 + `gate_overshoot`），受限：
+     * 已入座会话照常（一次一个），新会话优先给别的号。闸线下 `critical_band`
+     * 那一段仍是 `ok`，另带 `near_gate`。
      * 注意 `off` 的 `usable` 为 false，判断顺序上必须先于 `!usable`。
      */
     key: 'ok' | 'none' | 'bad' | 'off' | 'quota' | 'cool' | 'drain' | 'rest'
     usable: boolean
     text?: string
     reason?: string
+    /** 闸线下的缓冲带（还没到闸线）：调度保护已生效，但不算受限。 */
+    near_gate?: '5h' | '7d' | null
   }
   proxy_configured?: boolean
   can_import_credential?: boolean
