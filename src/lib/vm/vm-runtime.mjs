@@ -50,6 +50,7 @@ import { probeLocalKvm } from './kvm-host.mjs'
 import { slotExecArgv } from './slot-exec.mjs'
 import { isDockerInspectNotFound } from './docker-container.mjs'
 import { kernelCpuCommand, usesKernelCpuLimit } from './kernel-cpu.mjs'
+import { EGRESS_NETWORK_PREFIX, slotLabel, slotContainerName } from './slot-names.mjs'
 
 export const RUNTIME = 'docker'
 const WORKER_BIN = process.env.KIN_WORKER_BIN || '/opt/kin-gateway/bin/kin-worker'
@@ -195,7 +196,7 @@ function sh(argv, opts = {}) {
 }
 
 export function containerName(vmId) {
-  return `kin-${String(vmId || '').replace(/^vm-/, '')}`
+  return slotContainerName(vmId)
 }
 
 /** Remove a stopped slot container so the next boot is created under a new id. */
@@ -258,7 +259,7 @@ function parseInspectStdout(name, stdout) {
 }
 
 const INSPECT_FORMAT =
-  '{{.State.Running}}|{{.State.Pid}}|{{.HostConfig.NetworkMode}}|{{.State.StartedAt}}|{{.Config.Image}}|{{.Config.Hostname}}|{{index .Config.Labels "kin.vm.runtime"}}|{{index .Config.Labels "kin.vm.role"}}|{{.State.Restarting}}|{{.HostConfig.RestartPolicy.Name}}|{{json .HostConfig.SecurityOpt}}|{{.HostConfig.Init}}'
+  `{{.State.Running}}|{{.State.Pid}}|{{.HostConfig.NetworkMode}}|{{.State.StartedAt}}|{{.Config.Image}}|{{.Config.Hostname}}|{{index .Config.Labels "${slotLabel('vm.runtime')}"}}|{{index .Config.Labels "${slotLabel('vm.role')}"}}|{{.State.Restarting}}|{{.HostConfig.RestartPolicy.Name}}|{{json .HostConfig.SecurityOpt}}|{{.HostConfig.Init}}`
 
 /**
  * @returns {{ status: 'found', container: object } | { status: 'missing' } | { status: 'error', error: string, code?: number }}
@@ -664,7 +665,7 @@ export function writeWorkerFiles(vm, projectRoot, { transparent, routing } = {})
   const wantNet = String(slotNetworkForVm(vm) || '')
   const liveNet = String(inspectContainer(containerName(vm.id))?.networkMode || '')
   const onEgress =
-    transparent === true || (transparent !== false && (wantNet.startsWith('kin-eg-') || liveNet.startsWith('kin-eg-')))
+    transparent === true || (transparent !== false && (wantNet.startsWith(EGRESS_NETWORK_PREFIX) || liveNet.startsWith(EGRESS_NETWORK_PREFIX)))
   const local = isLocalEgressProxy(vm.proxy)
   const proxyUrl = onEgress || local ? '' : workerProxyUrl(vm) || ''
   if (!onEgress && !local && vm.proxy_required !== false && !proxyUrl) throw new Error('slot SOCKS5 proxy is required')
@@ -1029,15 +1030,15 @@ export function buildKvmRunArgs({
     ...capAdd,
     ...device,
     '--label',
-    'kin.vm=1',
+    `${slotLabel('vm')}=1`,
     '--label',
-    `kin.vm.id=${vm.id}`,
+    `${slotLabel('vm.id')}=${vm.id}`,
     '--label',
-    `kin.vm.name=${slotName}`,
+    `${slotLabel('vm.name')}=${slotName}`,
     '--label',
-    `kin.vm.os=${vm.kernel}`,
+    `${slotLabel('vm.os')}=${vm.kernel}`,
     '--label',
-    'kin.vm.runtime=kvm',
+    `${slotLabel('vm.runtime')}=kvm`,
     '-v',
     `${hostOf(home)}:/slot/home`,
     '-v',
@@ -1294,16 +1295,16 @@ async function startVmRuntimeAdmitted(
       '--cap-drop',
       'ALL',
       '--label',
-      'kin.vm=1',
+      `${slotLabel('vm')}=1`,
       '--label',
-      `kin.vm.id=${vm.id}`,
+      `${slotLabel('vm.id')}=${vm.id}`,
       '--label',
-      `kin.vm.name=${slotName}`,
+      `${slotLabel('vm.name')}=${slotName}`,
       '--label',
-      `kin.vm.os=${kernel}`,
+      `${slotLabel('vm.os')}=${kernel}`,
       '--label',
-      'kin.vm.runtime=docker',
-      ...(codex ? ['--label', `kin.vm.role=${CODEX_SLOT_ROLE}`] : []),
+      `${slotLabel('vm.runtime')}=docker`,
+      ...(codex ? ['--label', `${slotLabel('vm.role')}=${CODEX_SLOT_ROLE}`] : []),
       '-v',
       `${hostOf(home)}:/home/kincli`,
       '-v',
@@ -1442,9 +1443,9 @@ export function listRuntimeVms() {
     'ps',
     '-a',
     '--filter',
-    'label=kin.vm=1',
+    `label=${slotLabel('vm')}=1`,
     '--format',
-    '{{.Names}}\t{{.Status}}\t{{.Label "kin.vm.id"}}\t{{.Label "kin.vm.os"}}',
+    `{{.Names}}\t{{.Status}}\t{{.Label "${slotLabel('vm.id')}"}}\t{{.Label "${slotLabel('vm.os')}"}}`,
   ])
   if (!r.ok || !r.stdout) return []
   return r.stdout

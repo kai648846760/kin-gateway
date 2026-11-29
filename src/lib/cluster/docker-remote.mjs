@@ -8,6 +8,7 @@
 import http from 'node:http'
 import net from 'node:net'
 import { ClusterError, connectUnixSocket, DOCKER_SOCKET_PATH } from './ssh-link.mjs'
+import { slotLabel } from '../vm/slot-names.mjs'
 
 export { DOCKER_SOCKET_PATH }
 const MAX_RESPONSE_BYTES = 8 << 20
@@ -384,8 +385,8 @@ function containerView(c) {
       .filter((v, i, all) => all.indexOf(v) === i),
     managed: c.Labels?.['kin-gateway.cluster'] === '1',
     // A slot and its exit share this id: kin-02 (slot) / kin-02-egress (egress).
-    vm_id: c.Labels?.['kin.vm.id'] || c.Labels?.['kin.egress.vm'] || null,
-    role: c.Labels?.['kin.vm.id'] ? 'slot' : c.Labels?.['kin.egress'] === '1' ? 'egress' : null,
+    vm_id: c.Labels?.[slotLabel('vm.id')] || c.Labels?.[slotLabel('egress.vm')] || null,
+    role: c.Labels?.[slotLabel('vm.id')] ? 'slot' : c.Labels?.[slotLabel('egress')] === '1' ? 'egress' : null,
   }
 }
 

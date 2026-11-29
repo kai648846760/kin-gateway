@@ -16,6 +16,11 @@
 #   sudo /opt/kin-gateway/install.sh status
 #   sudo /opt/kin-gateway/install.sh auto-update on|off  # 定时自动更新（默认开，每 6 小时）
 #
+# 同一台机器上已有别的服务（例如另一套网关占了 8787 / 6379）时，首次安装可以指定端口和目录：
+#   PORT=8790 KIN_REDIS_PORT=6380 KIN_PG_PORT=5433 bash install.sh install --dir /opt/kin-dev
+# 这些只在首次安装时写进 .env；之后改 .env 即可。新装的槽容器、网络、网桥一律以 loki 开头
+# （KIN_SLOT_PREFIX，可设别的 2–8 位小写字母/数字）；更新绝不改它，老安装保持 kin。
+#
 # 面板「系统 → 关于」里的「立即更新」也走这里：面板写一个请求文件，
 # 宿主上的 kin-gateway-upgrade.path 看到后执行 `install.sh update`。
 #
@@ -25,7 +30,12 @@ REPO="${KIN_GITHUB_REPO:-kai648846760/kin-gateway}"
 INSTALL_DIR="${KIN_DIR:-/opt/kin-gateway}"
 PROJECT="kin-gateway"
 SERVICE="kin-gateway"
-PORT="${PORT:-8787}"
+# Ports / prefix given on the command line apply to a fresh install only (ensure_env_fresh).
+PORT_ARG="${PORT:-}"
+PG_PORT_ARG="${KIN_PG_PORT:-}"
+REDIS_PORT_ARG="${KIN_REDIS_PORT:-}"
+SLOT_PREFIX_ARG="${KIN_SLOT_PREFIX:-}"
+NEW_SLOT_PREFIX="loki"
 COMPOSE_FILES=(-f docker-compose.yml -f docker-compose.build.yml -f docker-compose.local.yml)
 UPGRADE_DIR_REL="data/upgrade"
 LOCK_FILE="/run/kin-gateway-install.lock"
@@ -53,6 +63,29 @@ env_set() { # name value — only fills an empty or missing key
   else
     printf '%s=%s\n' "$1" "$2" >>"$f"
   fi
+}
+
+env_put() { # name value — overwrite (fresh install only)
+  local f="$INSTALL_DIR/.env"
+  if grep -qE "^$1=" "$f" 2>/dev/null; then
+    sed -i "s|^$1=.*|$1=$2|" "$f"
+  else
+    printf '%s=%s\n' "$1" "$2" >>"$f"
+  fi
+}
+
+# The gateway listens on PORT from .env (docker-compose passes it through).
+gateway_port() {
+  local p
+  p="$(env_get PORT)"
+  printf '%s' "${p:-${PORT_ARG:-8787}}"
+}
+
+# docker exec needs the container name, which .env may override.
+gateway_container() {
+  local c
+  c="$(env_get KIN_CONTAINER_NAME)"
+  printf '%s' "${c:-$SERVICE}"
 }
 
 rand_hex() { openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
@@ -134,6 +167,12 @@ ensure_env_fresh() {
   env_set POSTGRES_PASSWORD "$(rand_hex | cut -c1-32)"
   env_set REDIS_PASSWORD "$(rand_hex | cut -c1-32)"
   env_set KIN_ADMIN_USER admin
+  [ -z "$PORT_ARG" ] || env_put PORT "$PORT_ARG"
+  [ -z "$PG_PORT_ARG" ] || env_put KIN_PG_PORT "$PG_PORT_ARG"
+  [ -z "$REDIS_PORT_ARG" ] || env_put KIN_REDIS_PORT "$REDIS_PORT_ARG"
+  # Slot / network / bridge names. Only here: an existing install that gained a new
+  # prefix would lose sight of every slot and egress it already runs.
+  env_put KIN_SLOT_PREFIX "${SLOT_PREFIX_ARG:-$NEW_SLOT_PREFIX}"
   if [ -z "$(env_get KIN_ADMIN_PASSWORD)" ] || [ "$(env_get KIN_ADMIN_PASSWORD)" = 123456 ]; then
     sed -i '/^KIN_ADMIN_PASSWORD=/d' "$f"
     printf 'KIN_ADMIN_PASSWORD=%s\n' "$(rand_hex | cut -c1-16)" >>"$f"
@@ -177,7 +216,7 @@ build_slot_images() {
 wait_health() {
   local i
   for i in $(seq 1 60); do
-    if curl -fsS -m 3 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then return 0; fi
+    if curl -fsS -m 3 "http://127.0.0.1:$(gateway_port)/health" >/dev/null 2>&1; then return 0; fi
     sleep 3
   done
   return 1
@@ -185,7 +224,7 @@ wait_health() {
 
 # Running slots keep their old kin-worker until refreshed.
 refresh_slots() {
-  docker exec "$SERVICE" node /opt/kin-gateway/scripts/fleet-services.mjs >/dev/null 2>&1 \
+  docker exec "$(gateway_container)" node /opt/kin-gateway/scripts/fleet-services.mjs >/dev/null 2>&1 \
     && ok "槽内 worker 已刷新" || warn "槽内 worker 刷新失败；可在面板逐个重启槽"
 }
 
@@ -307,7 +346,7 @@ cmd_install() {
   write_status idle "installed $tag"
   local ip
   ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
-  ok "安装完成：http://${ip:-<服务器IP>}:${PORT}/cc"
+  ok "安装完成：http://${ip:-<服务器IP>}:$(gateway_port)/cc"
   echo "  管理员：$(env_get KIN_ADMIN_USER) / $(env_get KIN_ADMIN_PASSWORD)（登录后可改）"
   echo "  主控密钥：见 $INSTALL_DIR/.env 的 KIN_API_KEY"
   echo "  自动更新：已开启（每 6 小时检查一次；关闭：$INSTALL_DIR/install.sh auto-update off）"

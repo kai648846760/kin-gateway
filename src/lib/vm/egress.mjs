@@ -36,6 +36,7 @@ import {
   sharedRoutes,
   unroutedMembers,
 } from './shared-egress.mjs'
+import { BRIDGE_PREFIX, CHAIN_PREFIX, CP_EGRESS_PREFIX, EGRESS_NETWORK_PREFIX, slotLabel } from './slot-names.mjs'
 
 export const EGRESS_BIN = process.env.KIN_EGRESS_BIN || '/opt/kin-gateway/bin/kin-egress'
 export const LOCAL_EGRESS_ID = 'px-local'
@@ -131,24 +132,29 @@ function egressArtifactId(proxyId) {
 
 export function networkName(proxyId) {
   const id = proxyKey(egressArtifactId(proxyId))
-  return id ? `kin-eg-${id}` : ''
+  return id ? `${EGRESS_NETWORK_PREFIX}${id}` : ''
 }
 
-/** Linux iface max 15 chars. */
-export function bridgeName(proxyId) {
-  const hex = proxyKey(egressArtifactId(proxyId))
+/**
+ * Bridge and chain share one tag after their prefix, so the residue scanner can
+ * pair them. Linux iface names cap at 15 chars: the tag gets what the prefix
+ * leaves (12 for `keg`, 11 for `loeg`).
+ */
+const ARTIFACT_TAG_LEN = 15 - BRIDGE_PREFIX.length
+
+function artifactTag(proxyId) {
+  return proxyKey(egressArtifactId(proxyId))
     .replace(/^px-/, '')
     .replace(/[^a-zA-Z0-9]/g, '')
-    .slice(0, 12)
-  return (`keg${hex}` || 'kegbridge').slice(0, 15)
+    .slice(0, ARTIFACT_TAG_LEN)
+}
+
+export function bridgeName(proxyId) {
+  return `${BRIDGE_PREFIX}${artifactTag(proxyId)}`
 }
 
 export function chainName(proxyId) {
-  const hex = proxyKey(egressArtifactId(proxyId))
-    .replace(/^px-/, '')
-    .replace(/[^a-zA-Z0-9]/g, '')
-    .slice(0, 12)
-  return (`KEG${hex}` || 'KEG').slice(0, 28)
+  return `${CHAIN_PREFIX}${artifactTag(proxyId)}`
 }
 
 /** 8000 slots, two ports each, starting at 20000. */
@@ -1085,7 +1091,7 @@ export function egressRuntime(env = process.env, sockExists = () => fs.existsSyn
 
 /** Control-plane helper container; `kin-egress-<key>` is taken by pre-1.3.88 node helpers. */
 export function egressContainerName(proxyId) {
-  return `kin-cp-egress-${proxyKey(proxyId)}`
+  return `${CP_EGRESS_PREFIX}${proxyKey(proxyId)}`
 }
 
 /**
@@ -1147,17 +1153,17 @@ export function egressContainerSpec({
     '--ulimit',
     `nofile=${EGRESS_NOFILE}:${EGRESS_NOFILE}`,
     '--label',
-    'kin.egress=1',
+    `${slotLabel('egress')}=1`,
     '--label',
-    'kin.egress.local=1',
+    `${slotLabel('egress.local')}=1`,
     '--label',
-    `kin.egress.proxy=${proxyId}`,
+    `${slotLabel('egress.proxy')}=${proxyId}`,
     '--label',
-    `kin.egress.cfg=${digest}`,
+    `${slotLabel('egress.cfg')}=${digest}`,
     '--label',
-    `kin.egress.bin=${binFingerprint}`,
+    `${slotLabel('egress.bin')}=${binFingerprint}`,
     '--label',
-    'kin.egress.reload=hup',
+    `${slotLabel('egress.reload')}=hup`,
     ...(platform ? ['--platform', platform] : []),
     '-v',
     `${hostDir}:${EGRESS_CONTAINER_CFG_DIR}:ro`,
@@ -1224,7 +1230,7 @@ export function egressBinFingerprint(bin) {
 
 /** null when the container does not exist. */
 const EGRESS_INSPECT_FORMAT =
-  '{{.State.Running}}|{{.State.Restarting}}|{{.State.Pid}}|{{index .Config.Labels "kin.egress.cfg"}}|{{index .Config.Labels "kin.egress.bin"}}|{{index .Config.Labels "kin.egress.reload"}}'
+  `{{.State.Running}}|{{.State.Restarting}}|{{.State.Pid}}|{{index .Config.Labels "${slotLabel('egress.cfg')}"}}|{{index .Config.Labels "${slotLabel('egress.bin')}"}}|{{index .Config.Labels "${slotLabel('egress.reload')}"}}`
 
 /** One parse for both runners, so the sync and async probes cannot disagree. */
 function parseEgressInspect(name, r) {

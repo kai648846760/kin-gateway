@@ -17,8 +17,8 @@
  *   iptables   KEG* chains and the FORWARD/INPUT rows that jump to them
  *   bridge     keg* devices left when a network removal did not finish
  *
- * Ownership is decided by label first (`kin.egress=1` plus `kin.egress.proxy` or
- * `kin.egress.vm`), name pattern second. Labels cover all three helper naming
+ * Ownership is decided by label first (`<prefix>.egress=1` plus `<prefix>.egress.proxy` or
+ * `<prefix>.egress.vm`, prefix from slot-names.mjs), name pattern second. Labels cover all three helper naming
  * generations at once, so a form nobody enumerated is still caught.
  *
  * Scanning is separate from acting, and `orphan` is separate from "delete me":
@@ -29,15 +29,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { LOCAL_EGRESS_ID, portFromListenSpec, proxyKey } from './egress.mjs'
+import { BRIDGE_PREFIX, BRIDGE_RE, CHAIN_PREFIX, CHAIN_RE, EGRESS_CONTAINER_RE, EGRESS_NETWORK_PREFIX, NETWORK_RE, slotLabel } from './slot-names.mjs'
 
 export const RESIDUE_KINDS = ['network', 'rundir', 'container', 'iptables', 'bridge']
 
-/** Networks this project owns. `kin-eg-<key>` is control-plane/local, `kin-<id>-net` is a node slot. */
-const NETWORK_RE = /^(?:kin-eg-.+|kin-.+-net)$/
+/** Networks this project owns (slot-names.mjs NETWORK_RE): `<prefix>-eg-<key>` is control-plane/local, `<prefix>-<id>-net` is a node slot. */
 /** Three helper generations: control plane, node slot, and pre-1.3.88 node helpers. */
-const CONTAINER_RE = /^(?:kin-cp-egress-.+|kin-.+-egress|kin-egress-.+)$/
-const CHAIN_RE = /^KEG[A-Za-z0-9]+$/
-const BRIDGE_RE = /^keg[A-Za-z0-9]+$/
+const CONTAINER_RE = EGRESS_CONTAINER_RE
 
 const INSPECT_BATCH = 200
 /** Separator that cannot appear in a docker name, subnet, bridge or label value. */
@@ -50,15 +48,15 @@ const NETWORK_FORMAT = [
   '{{range .IPAM.Config}}{{.Subnet}}={{.Gateway}} {{end}}',
   '{{index .Options "com.docker.network.bridge.name"}}',
   '{{len .Containers}}',
-  '{{index .Labels "kin.egress.vm"}}',
-  '{{index .Labels "kin.egress.proxy"}}',
+  `{{index .Labels "${slotLabel('egress.vm')}"}}`,
+  `{{index .Labels "${slotLabel('egress.proxy')}"}}`,
 ].join(FIELD)
 
 const CONTAINER_FORMAT = [
   '{{.Names}}',
-  '{{.Label "kin.egress"}}',
-  '{{.Label "kin.egress.proxy"}}',
-  '{{.Label "kin.egress.vm"}}',
+  `{{.Label "${slotLabel('egress')}"}}`,
+  `{{.Label "${slotLabel('egress.proxy')}"}}`,
+  `{{.Label "${slotLabel('egress.vm')}"}}`,
   '{{.State}}',
 ].join(FIELD)
 
@@ -99,13 +97,13 @@ function liveSets({ proxyIds = [], vmIds = [] } = {}) {
  * residue, even with no container attached at the moment.
  */
 export function isProtectedNetwork(name) {
-  return String(name || '') === `kin-eg-${proxyKey(LOCAL_EGRESS_ID)}`
+  return String(name || '') === `${EGRESS_NETWORK_PREFIX}${proxyKey(LOCAL_EGRESS_ID)}`
 }
 
-/** `kin-eg-<key>` → key; `kin-<id>-net` → null (that one is keyed by VM, not proxy). */
+/** `<prefix>-eg-<key>` → key; `<prefix>-<id>-net` → null (that one is keyed by VM, not proxy). */
 function proxyKeyOfNetwork(name) {
   const n = String(name || '')
-  return n.startsWith('kin-eg-') ? n.slice('kin-eg-'.length) : null
+  return n.startsWith(EGRESS_NETWORK_PREFIX) ? n.slice(EGRESS_NETWORK_PREFIX.length) : null
 }
 
 export function scanNetworks({ runDocker, live = {} } = {}) {
@@ -282,16 +280,16 @@ export function scanIptablesChains({ runIptables, networks = [] } = {}) {
       const chain = parts.find((p) => CHAIN_RE.test(p))
       const bridge = parts.find((p) => BRIDGE_RE.test(p))
       if (!chain && !bridge) continue
-      const tag = chain ? chain.slice(3) : bridge.slice(3)
+      const tag = chain ? chain.slice(CHAIN_PREFIX.length) : bridge.slice(BRIDGE_PREFIX.length)
       const key = `${table}${FIELD}${tag}`
       let rec = byTag.get(key)
       if (!rec) {
         rec = {
           kind: 'iptables',
-          name: `KEG${tag}`,
+          name: `${CHAIN_PREFIX}${tag}`,
           table,
           chain: '',
-          bridge: `keg${tag}`,
+          bridge: `${BRIDGE_PREFIX}${tag}`,
           rules: [],
           orphan: false,
           reason: '',
@@ -311,7 +309,7 @@ export function scanIptablesChains({ runIptables, networks = [] } = {}) {
   return { ok, items }
 }
 
-/** A `keg*` device outliving its network, left when a removal did not finish. */
+/** A bridge device (`keg*` / `<xx>eg*`) outliving its network, left when a removal did not finish. */
 export function scanBridges({ runIp, networks = [] } = {}) {
   const r = runIp(['-o', 'link', 'show'])
   if (!r?.ok) return { ok: false, items: [] }

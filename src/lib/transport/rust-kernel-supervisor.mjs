@@ -39,6 +39,7 @@ import { boundProxyUrl, isLocalEgressProxy } from '../vm/egress.mjs'
 import { repairClaudeConfigFromBackup } from '../vm/claude-config-repair.mjs'
 import { usesKernelCpuLimit } from '../vm/kernel-cpu.mjs'
 import { workerPaths } from './go-worker-client.mjs'
+import { slotContainerName as namedSlotContainer } from '../vm/slot-names.mjs'
 
 /**
  * The native host is authenticated separately from account scheduling readiness.
@@ -135,7 +136,7 @@ export function slotContainerName(exec = {}) {
   const configured = String(exec?.vm?.runtime?.container || '').trim()
   if (configured) return configured
   const vmId = exec?.vmId || exec?.vm?.id || ''
-  return vmId ? `kin-${String(vmId).replace(/^vm-/, '')}` : ''
+  return namedSlotContainer(vmId)
 }
 
 export function syncKernelSlotCount(configPath, expected = OPEN_WORKER_SLOT_COUNT, requested) {

@@ -15,6 +15,7 @@ import {
 } from '../cluster/docker-remote.mjs'
 import { DOCKER_SOCK } from './host-path.mjs'
 import { normalizeVmConfig } from './machine-spec.mjs'
+import { SLOT_PREFIX } from './slot-names.mjs'
 
 const CACHE_MS = 60_000
 const cache = new Map()
@@ -64,7 +65,7 @@ async function selfImage(docker, { names } = {}) {
 }
 
 async function probeKvmViaDeviceContainer(docker, image) {
-  const name = `kin-kvm-probe-${process.pid}-${crypto.randomBytes(4).toString('hex')}`
+  const name = `${SLOT_PREFIX}-kvm-probe-${process.pid}-${crypto.randomBytes(4).toString('hex')}`
   let id = null
   try {
     id = await createContainerRaw(docker, name, {

@@ -43,6 +43,7 @@ import {
   parseCidr,
   subnetPoolConfig,
 } from './subnet-pool.mjs'
+import { EGRESS_NETWORK_PREFIX, NETWORK_RE, slotLabel } from './slot-names.mjs'
 
 /** Separator that cannot appear in a docker name, subnet, bridge or label value. */
 const FIELD = '\u0001'
@@ -62,8 +63,8 @@ const TOPOLOGY_FORMAT = [
   '{{range .IPAM.Config}}{{.Subnet}}={{.Gateway}} {{end}}',
   '{{index .Options "com.docker.network.bridge.name"}}',
   '{{index .Options "com.docker.network.bridge.enable_ip_masquerade"}}',
-  '{{index .Labels "kin.egress.vm"}}',
-  '{{index .Labels "kin.egress.proxy"}}',
+  `{{index .Labels "${slotLabel('egress.vm')}"}}`,
+  `{{index .Labels "${slotLabel('egress.proxy')}"}}`,
   '{{range $k,$v := .Containers}}{{$v.Name}}={{$v.IPv4Address}},{{end}}',
 ].join(FIELD)
 
@@ -104,7 +105,7 @@ export function captureTopology({ projectRoot = '', runDocker, host = 'control-p
   if (typeof runDocker === 'function') {
     const ls = runDocker(['network', 'ls', '--format', '{{.Name}}'])
     if (ls?.ok) {
-      const names = lines(ls.stdout).filter((n) => /^(?:kin-eg-.+|kin-.+-net)$/.test(n))
+      const names = lines(ls.stdout).filter((n) => NETWORK_RE.test(n))
       ok.networks = true
       for (let i = 0; i < names.length; i += INSPECT_BATCH) {
         const r = runDocker(['network', 'inspect', '-f', TOPOLOGY_FORMAT, ...names.slice(i, i + INSPECT_BATCH)])
@@ -161,7 +162,7 @@ export function captureTopology({ projectRoot = '', runDocker, host = 'control-p
 
   // One row per thing that has to come back, which is what the rebuild iterates.
   const bindings = networks.map((n) => {
-    const key = n.name.startsWith('kin-eg-') ? n.name.slice('kin-eg-'.length) : ''
+    const key = n.name.startsWith(EGRESS_NETWORK_PREFIX) ? n.name.slice(EGRESS_NETWORK_PREFIX.length) : ''
     const cfg = egress.find((e) => e.key === key)
     return {
       network: n.name,
@@ -210,7 +211,7 @@ function rebuildTargets(topology) {
     previousSubnet: n.subnet,
     bridge: n.bridge,
     masquerade: n.masquerade,
-    proxy_id: n.proxy || (n.name.startsWith('kin-eg-') ? n.name.slice('kin-eg-'.length) : ''),
+    proxy_id: n.proxy || (n.name.startsWith(EGRESS_NETWORK_PREFIX) ? n.name.slice(EGRESS_NETWORK_PREFIX.length) : ''),
     vm_id: n.vm || '',
     containers: (n.containers || []).map((c) => c.name),
   }))
@@ -553,7 +554,7 @@ function createNetworkArgs(entry) {
     `com.docker.network.bridge.enable_ip_masquerade=${entry.masquerade ? 'true' : 'false'}`,
     '--opt',
     'com.docker.network.bridge.enable_icc=false',
-    ...(entry.vm_id ? ['--label', `kin.egress.vm=${entry.vm_id}`] : []),
+    ...(entry.vm_id ? ['--label', `${slotLabel('egress.vm')}=${entry.vm_id}`] : []),
     entry.network,
   ]
 }

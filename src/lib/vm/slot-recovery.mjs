@@ -46,6 +46,7 @@ import {
   migrateScheduleRecord,
 } from '../pool/schedule-state.mjs'
 import { isCredentialRefreshFailed } from '../pool/availability.mjs'
+import { EGRESS_NETWORK_PREFIX } from './slot-names.mjs'
 
 const HEALTH_TIMEOUT_MS = 1500
 const BRIDGE_HEAL_MIN_MS = 60_000
@@ -211,7 +212,7 @@ async function egressCheck(vm, projectRoot, probes, { sshUnavailable = false } =
   if (local) {
     const st = probes.localEgress(proxy)
     if (st?.ok) return check('egress', label, 'ok', null, '本机直连出口网络存在')
-    return check('egress', label, 'error', 'egress_network_missing', '本机出口网络 kin-eg-px-local 不存在')
+    return check('egress', label, 'error', 'egress_network_missing', `本机出口网络 ${EGRESS_NETWORK_PREFIX}px-local 不存在`)
   }
   if (isCodexVm(vm)) return check('egress', label, 'ok', null, `Codex 内核直接走代理 ${proxy.id}`)
   const st = probes.socksEgress(projectRoot, proxy.id)

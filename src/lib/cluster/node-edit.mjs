@@ -2,6 +2,7 @@
 import { inspectContainerOrNull, sshDocker } from './docker-remote.mjs'
 import { shellQuote } from './remote-fs.mjs'
 import { ClusterError, execCollect } from './ssh-link.mjs'
+import { slotLabel } from '../vm/slot-names.mjs'
 
 const EDIT_FIELDS = new Set([
   'label',
@@ -139,7 +140,7 @@ export async function verifyNodeRuntimes(client, host, vms, previousHost) {
     if (
       !info ||
       (runtime.container_id && info.Id !== runtime.container_id) ||
-      info.Config?.Labels?.['kin.vm.id'] !== vm.id ||
+      info.Config?.Labels?.[slotLabel('vm.id')] !== vm.id ||
       info.Config?.Labels?.['kin-gateway.cluster'] !== '1'
     )
       throw runtimeMismatch()

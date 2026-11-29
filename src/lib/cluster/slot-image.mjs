@@ -17,6 +17,7 @@ import { OS_CATALOG, imageForKernel, kvmImageForKernel } from '../vm/os-catalog.
 import { EGRESS_BIN } from '../vm/egress.mjs'
 import { ClusterError } from './ssh-link.mjs'
 import { tarStream } from './tar.mjs'
+import { slotLabel } from '../vm/slot-names.mjs'
 
 // Service binaries are supplied by the persistent per-slot slot-bin mount.
 export const REMOTE_WORKER_BIN = '/opt/kin-live/kin-worker'
@@ -99,7 +100,7 @@ export function slotDockerfile(baseImage, { runtime } = {}) {
       `FROM ${baseImage}`,
       'COPY opt/kin/ /opt/kin-guest/opt/kin/',
       'COPY usr/local/bin/ /opt/kin-guest/usr/local/bin/',
-      'LABEL kin.slot.full=1',
+      `LABEL ${slotLabel('slot.full')}=1`,
       '',
     ].join('\n')
   }
@@ -107,7 +108,7 @@ export function slotDockerfile(baseImage, { runtime } = {}) {
     `FROM ${baseImage}`,
     'COPY opt/kin/ /opt/kin/',
     'COPY usr/local/bin/ /usr/local/bin/',
-    'LABEL kin.slot.full=1',
+    `LABEL ${slotLabel('slot.full')}=1`,
     '',
   ].join('\n')
 }

@@ -25,6 +25,7 @@ import { releaseRemoteEgress, slotEgressNames } from './remote-slot.mjs'
 import { runRemote, shellQuote as q } from './remote-fs.mjs'
 import { slotImageSpec } from './slot-image.mjs'
 import { ClusterError } from './ssh-link.mjs'
+import { slotLabel } from '../vm/slot-names.mjs'
 
 const helper = fs.readFileSync(new URL('./slot-transfer.py', import.meta.url), 'utf8')
 const RESERVE = 1024 ** 3
@@ -82,8 +83,8 @@ export async function preflightMigration({ projectRoot, vm, targetNodeId, memory
   if (!sourceInfo) throw migrationError('migration_source_missing', '原节点槽容器不存在')
   if (
     !sourceInfo.State?.Running ||
-    sourceInfo.Config?.Labels?.['kin.vm.id'] !== vm.id ||
-    sourceInfo.Config?.Labels?.['kin.vm.runtime'] !== 'kvm'
+    sourceInfo.Config?.Labels?.[slotLabel('vm.id')] !== vm.id ||
+    sourceInfo.Config?.Labels?.[slotLabel('vm.runtime')] !== 'kvm'
   )
     throw migrationError('migration_source_not_ready', '原节点必须是此槽的运行中 KVM 容器')
   const expected = slotImageSpec(projectRoot, vm.kernel || 'ubuntu-24.04', { runtime: 'kvm' })
@@ -235,7 +236,7 @@ export async function rollbackMigrationRuntime(plan) {
   if (!plan.sameNode) {
     const network = slotEgressNames(plan.vmId).network
     const info = await inspectNetworkOrNull(plan.target.docker, network)
-    if (info && info.Labels?.['kin.egress.vm'] !== plan.vmId)
+    if (info && info.Labels?.[slotLabel('egress.vm')] !== plan.vmId)
       throw migrationError('migration_cleanup_owner', '目标出口资源归属不符，保持暂停')
     if (info) {
       const released = await releaseRemoteEgress(plan.target, network)

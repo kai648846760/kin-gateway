@@ -15,9 +15,10 @@
  */
 
 import { createSubnetAllocator, formatIp, parseCidr, probeIndex } from './subnet-pool.mjs'
+import { BRIDGE_PREFIX, SHARED_NETWORK_PREFIX } from './slot-names.mjs'
 
 /** One shared network per node; the node id keeps two nodes' names distinct. */
-export const SHARED_NETWORK_PREFIX = 'kin-eg-shared'
+export { SHARED_NETWORK_PREFIX }
 
 /**
  * A /20 holds 4094 usable addresses. Per-VM networks are /28 because a VM needs
@@ -48,7 +49,7 @@ export function sharedBridgeName(nodeId = '') {
     .trim()
     .replace(/[^a-zA-Z0-9]/g, '')
     .slice(0, 8)
-  return id ? `kegsh${id}` : 'kegsh'
+  return id ? `${BRIDGE_PREFIX}sh${id}` : `${BRIDGE_PREFIX}sh`
 }
 
 export function sharedChainName(nodeId = '') {

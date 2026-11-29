@@ -4,6 +4,7 @@
  * SSHes into the guest instead of execing PID1's namespace.
  */
 import { isKvmRuntime } from './runtime-kind.mjs'
+import { slotContainerName } from './slot-names.mjs'
 
 export const KVM_GUEST_EXEC = '/usr/local/bin/kin-guest-exec'
 
@@ -11,7 +12,7 @@ export function slotExecContainer(vm) {
   const configured = String(vm?.runtime?.container || '').trim()
   if (configured) return configured
   const id = String(vm?.id || vm?.vmId || '').trim()
-  return id ? `kin-${id.replace(/^vm-/, '')}` : ''
+  return slotContainerName(id)
 }
 
 function envPairs(env) {

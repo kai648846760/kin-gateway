@@ -16,6 +16,7 @@ import { diskFigures } from './node-host.mjs'
 import { execCollect } from './ssh-link.mjs'
 import { readRoutingConfigFile } from '../core/config.mjs'
 import { probeLocalKvm } from '../vm/kvm-host.mjs'
+import { slotLabel } from '../vm/slot-names.mjs'
 
 /** `$SSH_CLIENT` = "<client ip> <client port> <server port>". */
 export function parseSshClient(raw) {
@@ -74,7 +75,7 @@ async function localDockerStatus(docker) {
   try {
     const info = await dockerInfo(docker)
     const slots = await dockerJson(docker, {
-      path: `/containers/json?filters=${encodeURIComponent(JSON.stringify({ label: ['kin.vm=1'] }))}`,
+      path: `/containers/json?filters=${encodeURIComponent(JSON.stringify({ label: [`${slotLabel('vm')}=1`] }))}`,
     })
     return {
       ok: true,

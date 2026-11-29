@@ -30,6 +30,7 @@ import {
 } from './docker-remote.mjs'
 import { openSftp, readRemoteFileNoFollow, runRemote, shellQuote, writeRemoteFile } from './remote-fs.mjs'
 import { ClusterError } from './ssh-link.mjs'
+import { slotLabel } from '../vm/slot-names.mjs'
 
 export const GATE_CONTAINER = 'kin-slot-gate'
 export const GATE_DEFAULT_PORT = 7790
@@ -203,7 +204,7 @@ export function gateContainer({ host, imageRef, body, binaryDigest }) {
       User: user,
       Entrypoint: [`${GATE_MOUNT}/kin-slot-gate`],
       Cmd: ['-config', `${GATE_MOUNT}/gate.json`],
-      Labels: { 'kin.gate': '1', 'kin.gate.cfg': digest, 'kin-gateway.cluster': '1' },
+      Labels: { [slotLabel('gate')]: '1', [slotLabel('gate.cfg')]: digest, 'kin-gateway.cluster': '1' },
       HostConfig: {
         NetworkMode: 'host',
         Binds: [`${host.root}/gate:${GATE_MOUNT}:ro`, `${host.root}/gate/tls:${GATE_MOUNT}/tls`, `${vms}:${vms}:ro`],
@@ -249,12 +250,12 @@ export async function ensureNodeGate({ client, host, docker }, link, gateBin) {
   const existing = await inspectContainerOrNull(docker, GATE_CONTAINER)
   let changed = false
   const running = existing?.State?.Running && !existing.State.Restarting
-  if (running && existing.Config?.Labels?.['kin.gate.cfg'] !== digest && isOverlap()) {
+  if (running && existing.Config?.Labels?.[slotLabel('gate.cfg')] !== digest && isOverlap()) {
     // Blue/green overlap: recreating the gate would cut the draining controller's direct streams.
     // The caller retries once the overlap ends.
     return { changed: false, deferred: true, image: imageRef, certSha256: await readGateCert(client, host) }
   }
-  if (!(running && existing.Config?.Labels?.['kin.gate.cfg'] === digest)) {
+  if (!(running && existing.Config?.Labels?.[slotLabel('gate.cfg')] === digest)) {
     const dir = `${host.root}/gate`
     await runRemote(
       client,

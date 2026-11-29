@@ -36,6 +36,7 @@ import { slotHost } from './slot-host.mjs'
 import { containerName } from './vm-runtime.mjs'
 import { isCodexVm } from './vm-kind.mjs'
 import { getVm, patchVmRecord } from './vm-registry.mjs'
+import { slotLabel } from './slot-names.mjs'
 
 export const DESKTOP_IMAGE = String(process.env.KIN_DESKTOP_IMAGE || `${OS_REGISTRY}/kin-desktop:debian-12`)
 export const DESKTOP_SOCKET = '/tmp/kin-desktop/vnc.sock'
@@ -98,7 +99,7 @@ export function desktopContainerBody(vm, { slotId, image = DESKTOP_IMAGE } = {})
       `KIN_DESKTOP_GEOMETRY=${DESKTOP_GEOMETRY}`,
       `KIN_DESKTOP_SOCKET=${DESKTOP_SOCKET}`,
     ],
-    Labels: { 'kin.companion': 'desktop', 'kin.companion.vm': String(vm.id) },
+    Labels: { [slotLabel('companion')]: 'desktop', [slotLabel('companion.vm')]: String(vm.id) },
     HostConfig: {
       NetworkMode: `container:${slotId}`,
       ReadonlyRootfs: true,

@@ -124,6 +124,7 @@ import {
   pushClusterComputer,
 } from './slot-computer-files.mjs'
 import { defaultSeedPolicy, isTelemetryEnabled } from '../protocol/seed-policy.mjs'
+import { BRIDGE_PREFIX, CHAIN_PREFIX, EGRESS_NETWORK_PREFIX, NODE_EGRESS_PREFIX, slotLabel } from '../vm/slot-names.mjs'
 
 /** Bump when the slot's mount layout changes; a running container with an older label is recreated. */
 const SLOT_LAYOUT = '3'
@@ -237,7 +238,7 @@ export function legacyServiceContainerBody(
   }
   body.Image = info?.Config?.Image
   body.Labels = { ...(info?.Config?.Labels || {}) }
-  if (layout) body.Labels['kin.vm.layout'] = SLOT_LAYOUT
+  if (layout) body.Labels[slotLabel('vm.layout')] = SLOT_LAYOUT
   if (command) body.Cmd = command
   const host = info?.HostConfig || {}
   body.HostConfig = {}
@@ -546,8 +547,8 @@ export function slotEgressNames(vmId) {
     slot,
     network: `${slot}-net`,
     egress: `${slot}-egress`,
-    bridge: `keg${tag}`,
-    chain: `KEG${tag}`,
+    bridge: `${BRIDGE_PREFIX}${tag}`,
+    chain: `${CHAIN_PREFIX}${tag}`,
     // Bare hash of the VM id, and only a starting point: see
     // resolveRemoteEgressPorts, which keeps an already-started pair and
     // otherwise probes past the pairs other slots on the node hold.
@@ -645,12 +646,12 @@ export function remoteEgressContainer({ vmId, proxyId, dir, imageRef, body, host
       User: user,
       Cmd: [`${LIVE_BIN}/kin-egress`, '-config', '/etc/kin-egress/egress.json'],
       Labels: {
-        'kin.egress': '1',
-        'kin.egress.vm': vmId,
-        'kin.egress.proxy': proxyId,
-        'kin.egress.cfg': digest,
+        [slotLabel('egress')]: '1',
+        [slotLabel('egress.vm')]: vmId,
+        [slotLabel('egress.proxy')]: proxyId,
+        [slotLabel('egress.cfg')]: digest,
         // Helpers created from this spec run a binary that reloads on SIGHUP.
-        'kin.egress.reload': 'hup',
+        [slotLabel('egress.reload')]: 'hup',
         'kin-gateway.cluster': '1',
       },
       HostConfig: {
@@ -667,7 +668,7 @@ export function remoteEgressContainer({ vmId, proxyId, dir, imageRef, body, host
 
 /** A reused helper may take a new config by SIGHUP only if it was created with a reload-capable binary. */
 export function canReloadRemoteEgress(existing) {
-  return existing?.Config?.Labels?.['kin.egress.reload'] === 'hup'
+  return existing?.Config?.Labels?.[slotLabel('egress.reload')] === 'hup'
 }
 
 /** Keep the running helper only when it is healthy and matches the spec. A crash loop reports Running too. */
@@ -675,7 +676,7 @@ export function canReuseRemoteEgress(existing, digest) {
   return !!(
     existing?.State?.Running &&
     !existing.State.Restarting &&
-    existing.Config?.Labels?.['kin.egress.cfg'] === digest
+    existing.Config?.Labels?.[slotLabel('egress.cfg')] === digest
   )
 }
 
@@ -948,7 +949,7 @@ export async function ensureRemoteEgress(session, vm, { imageRef, binaryDigest =
     name: names.network,
     bridge: names.bridge,
     masquerade: false,
-    labels: { 'kin.egress.vm': vm.id },
+    labels: { [slotLabel('egress.vm')]: vm.id },
     runIp: () => runRemote(session.client, 'ip route'),
   })
   // Built through the same builder the local side uses, so a field cannot be
@@ -1024,7 +1025,7 @@ export async function setRemoteProxyEgressEnabled(vm, projectRoot, enabled) {
   try {
     const session = await nodeSession(vmNodeId(vm))
     const current = vm.runtime?.egress_container || slotEgressNames(vm.id).egress
-    const legacy = `kin-egress-${proxyKey(vm.proxy?.id)}`
+    const legacy = `${NODE_EGRESS_PREFIX}${proxyKey(vm.proxy?.id)}`
     if (enabled) {
       const blocked = proxyBlockedReason(vm.proxy)
       if (blocked) return { ok: false, code: blocked, error: blocked }
@@ -1060,7 +1061,7 @@ export function sharedRemoteNames(nodeId, host) {
     network: sharedNetworkName(nodeId),
     bridge: sharedBridgeName(nodeId),
     chain: sharedChainName(nodeId),
-    egress: `kin-egress-${id}`,
+    egress: `${NODE_EGRESS_PREFIX}${id}`,
     dir: `${host.root}/egress/${id}`,
     ports: portsForProxy(id),
   }
@@ -1084,7 +1085,7 @@ export function exitOf(name, info, host) {
     const n = sharedRemoteNames(nodeId, host)
     return { egress: n.egress, chain: n.chain, bridge: n.bridge, ports: n.ports, dir: n.dir, shared: true }
   }
-  const vmId = info.Labels?.['kin.egress.vm']
+  const vmId = info.Labels?.[slotLabel('egress.vm')]
   if (vmId) {
     const n = slotEgressNames(vmId)
     return {
@@ -1095,11 +1096,11 @@ export function exitOf(name, info, host) {
       dir: `${remoteSlotDir(host, vmId)}/egress`,
     }
   }
-  const proxyId = name.slice('kin-eg-'.length)
+  const proxyId = name.slice(EGRESS_NETWORK_PREFIX.length)
   if (isLocalEgressProxy({ id: proxyId })) return { egress: null }
   const key = proxyKey(proxyId)
   return {
-    egress: `kin-egress-${key}`,
+    egress: `${NODE_EGRESS_PREFIX}${key}`,
     chain: chainName(proxyId),
     bridge: bridgeName(proxyId),
     ports: portsForProxy(proxyId),
@@ -1116,7 +1117,7 @@ export async function releaseRemoteEgress(session, networkMode) {
   const name = String(networkMode || '')
   const info = name ? await inspectNetworkOrNull(session.docker, name) : null
   if (!info) return { released: false }
-  const owned = !!info.Labels?.['kin.egress.vm'] || name.startsWith('kin-eg-')
+  const owned = !!info.Labels?.[slotLabel('egress.vm')] || name.startsWith(EGRESS_NETWORK_PREFIX)
   if (!owned) return { released: false }
   if (Object.keys(info.Containers || {}).length) return { released: false, reason: 'in_use' }
   const exit = exitOf(name, info, session.host)
@@ -1213,12 +1214,12 @@ function kvmSlotContainerBody(vm, { image, network, ip = '', remoteDir, routing,
       ...(usesKernelCpuLimit(vm, routing) ? ['KIN_KVM_KERNEL_CPU_LIMIT=1'] : []),
     ],
     Labels: {
-      'kin.vm': '1',
-      'kin.vm.id': vm.id,
-      'kin.vm.name': slotName,
-      'kin.vm.os': vm.kernel,
-      'kin.vm.layout': SLOT_LAYOUT,
-      'kin.vm.runtime': 'kvm',
+      [slotLabel('vm')]: '1',
+      [slotLabel('vm.id')]: vm.id,
+      [slotLabel('vm.name')]: slotName,
+      [slotLabel('vm.os')]: vm.kernel,
+      [slotLabel('vm.layout')]: SLOT_LAYOUT,
+      [slotLabel('vm.runtime')]: 'kvm',
       'kin-gateway.cluster': '1',
     },
     HostConfig: {
@@ -1279,13 +1280,13 @@ export function slotContainerBody(
     // Node images bake the Claude kernel here; local slots bind-mount a different path.
     Cmd: codex ? ['sleep', 'infinity'] : usesKernelCpuLimit(vm, routing) ? kernelCpuCommand(argv) : argv,
     Labels: {
-      'kin.vm': '1',
-      'kin.vm.id': vm.id,
-      'kin.vm.name': slotName,
-      'kin.vm.os': vm.kernel,
-      'kin.vm.layout': SLOT_LAYOUT,
-      'kin.vm.runtime': 'docker',
-      ...(codex ? { 'kin.vm.role': CODEX_SLOT_ROLE } : {}),
+      [slotLabel('vm')]: '1',
+      [slotLabel('vm.id')]: vm.id,
+      [slotLabel('vm.name')]: slotName,
+      [slotLabel('vm.os')]: vm.kernel,
+      [slotLabel('vm.layout')]: SLOT_LAYOUT,
+      [slotLabel('vm.runtime')]: 'docker',
+      ...(codex ? { [slotLabel('vm.role')]: CODEX_SLOT_ROLE } : {}),
       'kin-gateway.cluster': '1',
     },
     HostConfig: {
@@ -1632,10 +1633,10 @@ async function prepare(vm, projectRoot, routing, { pinnedImageId = null } = {}) 
 }
 
 function runtimeLabelOf(info) {
-  return info?.Config?.Labels?.['kin.vm.runtime'] || 'docker'
+  return info?.Config?.Labels?.[slotLabel('vm.runtime')] || 'docker'
 }
 function roleLabelOf(info) {
-  return info?.Config?.Labels?.['kin.vm.role'] || ''
+  return info?.Config?.Labels?.[slotLabel('vm.role')] || ''
 }
 
 /**
@@ -1738,7 +1739,7 @@ async function startRemoteSlotAdmitted(vm, projectRoot, { recreate, routing, pin
       existing &&
       existing.Config?.Image === image &&
       existing.HostConfig?.NetworkMode === eg.network &&
-      existing.Config?.Labels?.['kin.vm.layout'] === SLOT_LAYOUT &&
+      existing.Config?.Labels?.[slotLabel('vm.layout')] === SLOT_LAYOUT &&
       runtimeLabelOf(existing) === runtimeKind(vm) &&
       codexRoleMatches(existing, vm) &&
       clusterDockerCommandReady(vm, existing, routing) &&
@@ -1844,7 +1845,7 @@ async function reloadRemoteSlotAdmitted(vm, projectRoot, { routing }) {
       !existing ||
       existing.Config?.Image !== image ||
       existing.HostConfig?.NetworkMode !== eg.network ||
-      existing.Config?.Labels?.['kin.vm.layout'] !== SLOT_LAYOUT ||
+      existing.Config?.Labels?.[slotLabel('vm.layout')] !== SLOT_LAYOUT ||
       runtimeLabelOf(existing) !== runtimeKind(vm) ||
       !codexRoleMatches(existing, vm) ||
       !clusterDockerCommandReady(vm, existing, routing) ||
