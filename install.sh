@@ -29,6 +29,14 @@
 #
 set -euo pipefail
 
+# systemd runs the panel's 「立即更新」 (kin-gateway-upgrade.service), the timer's auto
+# update and `systemd-run` without HOME; `git config --global` then dies with
+# "fatal: $HOME not set" before anything happens (docker's buildx wants it too).
+if [ -z "${HOME:-}" ]; then
+  HOME="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6 || true)"
+  export HOME="${HOME:-/root}"
+fi
+
 REPO="${KIN_GITHUB_REPO:-kai648846760/kin-gateway}"
 INSTALL_DIR="${KIN_DIR:-/opt/kin-gateway}"
 PROJECT="kin-gateway"

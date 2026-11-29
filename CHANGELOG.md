@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.29 — 2026-11-29 · 面板「立即更新」能真正执行了
+
+- **面板「立即更新」和定时自动更新一直没有执行成功**:这两条都由宿主机上的 systemd 服务调用 install.sh,systemd 启动的进程没有 `HOME` 环境变量,脚本第一步的 `git config --global` 直接报「fatal: $HOME not set」退出,什么都没做,面板上的状态也停在请求之前。现在脚本在没有 `HOME` 时自己补上(取当前用户的家目录,root 即 `/root`)。注意:「立即更新」执行的是安装目录里的脚本,所以要先用在线命令升级到这个版本,之后的「立即更新」才能用。
+
 ## 2.1.28 — 2026-11-29 · 升级默认直接用 GitHub 上的脚本
 
 - **升级命令改为在线脚本**:面板「设置 → 关于」给出的升级命令、`install.sh check` 的提示和文档,都改为直接从 GitHub 取最新的 install.sh 执行:`curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo bash -s -- update [--version vX]`(安装目录不是 `/opt/kin-gateway` 时自动带上 `--dir`)。以前给的是安装目录里的 `install.sh`,那是已装版本自带的脚本,升级逻辑本身修过的问题要等升级之后才生效。面板的「立即更新」和定时自动更新仍由宿主机上的更新服务执行,流程不变。
