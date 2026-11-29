@@ -6,7 +6,7 @@
  */
 import { isDbOpen, getDb } from '../db/database.mjs'
 import { VmPoolsRepo } from '../db/repos/vm-pools-repo.mjs'
-import { isCodexVm } from '../vm/vm-kind.mjs'
+import { isAgyVm, isCodexVm } from '../vm/vm-kind.mjs'
 import {
   PLATFORM_SCOPE,
   endpointMatchesOwnerScope,
@@ -24,6 +24,7 @@ const POOL_DENIAL = {
 }
 
 export function vmGroupType(vm) {
+  if (isAgyVm(vm)) return 'google'
   return isCodexVm(vm) ? 'openai' : 'anthropic'
 }
 
@@ -60,6 +61,7 @@ export function normalizeGroupType(value, { fallback = 'all' } = {}) {
   if (v === 'all') return 'all'
   if (v === 'anthropic' || v === 'claude') return 'anthropic'
   if (v === 'openai' || v === 'gpt' || v === 'codex') return 'openai'
+  if (v === 'google' || v === 'gemini' || v === 'agy') return 'google'
   return null
 }
 

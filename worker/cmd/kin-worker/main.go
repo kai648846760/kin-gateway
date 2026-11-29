@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/kai648846760/kin-gateway/worker/internal/agenttui"
 	"github.com/kai648846760/kin-gateway/worker/internal/claudetui"
 	"github.com/kai648846760/kin-gateway/worker/internal/config"
 	"github.com/kai648846760/kin-gateway/worker/internal/driver"
@@ -31,6 +32,21 @@ func main() {
 		// `claude -p`'s stream-json on stdin/stdout. Not an operator command.
 		if err := claudetui.Run(os.Args[2:]); err != nil {
 			log.Printf("kin-worker %s: %v", claudetui.Command, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	case agenttui.Command:
+		// Started by the worker for a Codex or agy slot: runs the agent's
+		// interactive mode in a terminal of its own and speaks `claude -p`'s
+		// stream-json on stdin/stdout. Not an operator command.
+		if err := agenttui.Run(os.Args[2:]); err != nil {
+			log.Printf("kin-worker %s: %v", agenttui.Command, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	case agenttui.GateCommand:
+		// agy's PreToolUse hook in an agy slot's session: denies every tool call.
+		if err := agenttui.RunGate(); err != nil {
 			os.Exit(1)
 		}
 		os.Exit(0)

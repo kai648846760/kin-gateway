@@ -19,6 +19,10 @@ import {
   responseInterruptAcceptedFrame,
 } from '../../src/lib/protocol/responses-ws.mjs'
 
+// Codex here is the host-side Codex kernel driver (KIN_CODEX_DRIVER=kernel); the default
+// Codex CLI driver is covered in agent-slots.test.mjs.
+process.env.KIN_CODEX_DRIVER = 'kernel'
+
 function json(res, status, body) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
   res.end(JSON.stringify(body))

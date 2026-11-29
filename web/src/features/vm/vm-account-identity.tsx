@@ -1,14 +1,15 @@
 import type { Vm } from '@/types/panel-vm'
 import ClaudeColor from '@lobehub/icons/es/Claude/components/Color'
 import OpenAI from '@lobehub/icons/es/OpenAI/components/Mono'
+import AntigravityColor from '@lobehub/icons/es/Antigravity/components/Color'
 import { credentialRegistrationOf } from '@/lib/cred-type'
 import { tierVisual } from '@/lib/tier-visual'
 import { cn } from '@/lib/utils'
 import {
   clipLabel,
   formatSlotEmail,
-  isCodexVm,
   slotRawEmail,
+  vmKindOf,
 } from '@/lib/vm-kind'
 import { claudeTier } from '@/lib/vm-status'
 import { ActiveVmBadge } from '@/features/vm/active-vm-badge'
@@ -16,9 +17,11 @@ import { cliModeShort } from '@/features/wrap/cli-mode'
 import { CliModeTag } from '@/features/wrap/cli-mode-tag'
 
 export function PlatformMark({ vm }: { vm: Vm }) {
-  const gpt = isCodexVm(vm)
-  const Icon = gpt ? OpenAI : ClaudeColor
-  const label = gpt ? 'openai' : 'anthropic'
+  const kind = vmKindOf(vm)
+  const Icon =
+    kind === 'codex' ? OpenAI : kind === 'agy' ? AntigravityColor : ClaudeColor
+  const label =
+    kind === 'codex' ? 'openai' : kind === 'agy' ? 'google antigravity' : 'anthropic'
   return (
     <span
       className='inline-flex size-3.5 shrink-0 items-center justify-center'

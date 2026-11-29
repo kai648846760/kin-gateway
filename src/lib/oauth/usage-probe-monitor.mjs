@@ -46,6 +46,9 @@ export function normalizeUsageProbeConfig(raw = {}) {
 
 export function isUsageProbeTarget(vm) {
   if (!vm?.id) return false
+  // An agent slot signed in through its own CLI (agy, or Codex's ~/.codex/auth.json)
+  // has nothing for the Claude / codex-credentials probes to read.
+  if (vm.platform === 'google' || vm.family === 'agy' || vm.oauth_source === 'codex-cli') return false
   if (!hasRefreshPresence(vm.claude) && !vm.has_refresh && !vm.has_token) return false
   const grantError = String(vm.claude?.refresh_error || vm.refresh_error || '')
   if (/invalid_grant|refresh token not found|oauth_revoked|token_revoked|invalidated oauth token/i.test(grantError)) {

@@ -24,7 +24,7 @@ import { keyAllowsVm, keyScopeFromRequest, vmPoolDenial } from '../admin/key-sco
 import { keyModelError } from '../admin/key-models.mjs'
 import { getVm, listVms } from '../vm/vm-registry.mjs'
 import { validateImageDimensions } from './images.mjs'
-import { isCodexVm } from '../vm/vm-kind.mjs'
+import { isClaudeVm } from '../vm/vm-kind.mjs'
 import { summarizeCodexSlot } from '../vm/codex-slot.mjs'
 import { pickCodexSlots } from '../pool/codex-slot-pool.mjs'
 import { detectInboundPlatform } from './platform-detect.mjs'
@@ -449,7 +449,7 @@ export async function handleUserUsage(req, res, deps) {
       inbound: {},
       usersRepo: deps.apiKeyStore?.users || null,
     })
-    if (peeked.ok && !isCodexVm(peeked.vm)) {
+    if (peeked.ok && isClaudeVm(peeked.vm)) {
       if (!canOfficialUsage(credentialModeOfVm(peeked.vm))) {
         const err = usageUnsupportedError()
         return json(res, err.status, err.body)

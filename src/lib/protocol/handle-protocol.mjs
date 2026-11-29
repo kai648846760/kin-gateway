@@ -41,6 +41,8 @@ import { sanitizeInboundBody, defaultSeedPolicy, callerAutoCompactWindow } from 
 import { fingerprintRequest } from './client-fingerprint.mjs'
 import { validateOfficialModel } from './models.mjs'
 import { handleCodexImages, handleCodexProtocol, handleCodexSearch } from './handle-codex.mjs'
+import { handleAgentProtocol } from './handle-agent.mjs'
+import { codexDriver } from '../vm/vm-kind.mjs'
 import { isMultipartFormData, normalizeImageEditBody } from './image-edit-multipart.mjs'
 import { readRawBody } from '../http/respond.mjs'
 import { disjointOpenaiUsage } from './openai-usage.mjs'
@@ -1113,6 +1115,37 @@ export function createHandleProtocol(deps) {
         if (!apiPicked.ok) return unavailable()
         if (apiOpenAI && validateApiOpenAIRequest(protocol, apiInbound)) return unavailable()
       }
+    }
+    // gpt-* on Codex slots (the Codex CLI, default driver) and gemini-* / agy/<model>
+    // on agy slots: the vendor's own CLI in the slot, through kin-worker agent-tui.
+    if (
+      inferenceBackend !== 'api' &&
+      (platform.platform === 'google' || (platform.platform === 'openai' && codexDriver() !== 'kernel'))
+    ) {
+      const agent = platform.platform === 'google' ? 'agy' : 'codex'
+      return runWithCodexKey(req, res, logBag, () =>
+        handleAgentProtocol({
+          agent,
+          req,
+          res,
+          protocol,
+          ctx,
+          inbound,
+          logBag,
+          stats,
+          json,
+          writeSSEHeaders,
+          routing: getRouting() || {},
+          projectRoot: cfg.paths.project,
+          cfg,
+          stickyRouter,
+          keyScope,
+          ownerScope: ownerScopeFromRequest(req, apiKeyStore?.users),
+          pinVmId,
+          model: agent === 'agy' ? platform.model : ctx.body?.model,
+          requestStartedAt: logCtx.t0,
+        }),
+      )
     }
     if (platform.platform === 'openai' && inferenceBackend !== 'api') {
       const routing = getRouting() || {}

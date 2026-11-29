@@ -1,0 +1,147 @@
+package driver
+
+import (
+	"encoding/json"
+
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"github.com/kai648846760/kin-gateway/worker/internal/agenttui"
+	"github.com/kai648846760/kin-gateway/worker/internal/config"
+)
+
+// normalizeAgent is the envelope's agent: "" for Claude Code, else one of
+// agenttui's agents.
+func normalizeAgent(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case agenttui.AgentCodex, "openai":
+		return agenttui.AgentCodex
+	case agenttui.AgentAgy, "antigravity", "gemini", "google":
+		return agenttui.AgentAgy
+	}
+	return ""
+}
+
+// agentExecutable finds the agent's CLI: KIN_CODEX_BIN / KIN_AGY_BIN, else
+// the name on PATH, else /opt/kin-agents/bin where the slot images install both.
+func agentExecutable(agent string) (string, error) {
+	env, name := "KIN_CODEX_BIN", "codex"
+	if agent == agenttui.AgentAgy {
+		env, name = "KIN_AGY_BIN", "agy"
+	}
+	bin := strings.TrimSpace(os.Getenv(env))
+	if bin == "" {
+		bin = name
+	}
+	if !filepath.IsAbs(bin) {
+		found, err := exec.LookPath(bin)
+		if err != nil {
+			// the slot images put both CLIs here (a slot mounts its own /usr/local/bin)
+			found = filepath.Join("/opt/kin-agents/bin", name)
+			if _, statErr := os.Stat(found); statErr != nil {
+				return "", fmt.Errorf("%s CLI is not installed in this slot (%s): rebuild the slot image", name, err)
+			}
+		}
+		bin = found
+	}
+	if info, err := os.Stat(bin); err != nil || info.IsDir() {
+		return "", fmt.Errorf("%s CLI unavailable at %s", name, bin)
+	}
+	return bin, nil
+}
+
+// agentHome is the slot user's home (the parent of the Claude config folder):
+// Codex keeps its sign-in in <home>/.codex, agy in <home>/.gemini, the same
+// places `codex login` / `agy acp --login` in the slot's terminal use.
+func agentHome(cfg config.Config) string {
+	configDir := cfg.ClaudeConfigDir
+	if configDir == "" {
+		configDir = filepath.Dir(cfg.CredentialPath)
+	}
+	return filepath.Dir(configDir)
+}
+
+// agentEnvironment is the agent's environment: process basics and the slot's
+// egress, nothing that picks another provider or credential.
+func agentEnvironment(cfg config.Config, home string) []string {
+	values := []string{}
+	for _, entry := range os.Environ() {
+		key := entry
+		if index := strings.IndexByte(entry, '='); index >= 0 {
+			key = entry[:index]
+		}
+		upper := strings.ToUpper(key)
+		if !safeInheritedEnvKey(upper) || strings.HasPrefix(upper, "OPENAI_") || strings.HasPrefix(upper, "GEMINI_") || strings.HasPrefix(upper, "CODEX_") {
+			continue
+		}
+		values = append(values, entry)
+	}
+	values = append(values, "HOME="+home)
+	if strings.TrimSpace(cfg.ProxyURL) != "" && !strings.EqualFold(strings.TrimSpace(cfg.EgressMode), "transparent") {
+		values = append(values, "HTTP_PROXY="+cfg.ProxyURL, "HTTPS_PROXY="+cfg.ProxyURL, "ALL_PROXY="+cfg.ProxyURL,
+			"http_proxy="+cfg.ProxyURL, "https_proxy="+cfg.ProxyURL, "all_proxy="+cfg.ProxyURL)
+	}
+	return values
+}
+
+// startAgentSession runs a conversation on Codex or agy through kin-worker
+// agent-tui, which speaks the same stream-json as Claude Code's -p: the
+// session, its turns and the replay of a caller's history are the driver's,
+// as for Claude Code. There is no transcript to resume after a restart: a
+// new process is told the history (cliInput).
+func startAgentSession(cfg config.Config, key string, options sessionOptions) (*cliSession, error) {
+	bin, err := agentExecutable(options.agent)
+	if err != nil {
+		return nil, err
+	}
+	helper, err := workerExecutable()
+	if err != nil {
+		return nil, fmt.Errorf("locate kin-worker for %s: %w", options.agent, err)
+	}
+	home := agentHome(cfg)
+	agentDir := filepath.Join(home, ".codex")
+	if options.agent == agenttui.AgentAgy {
+		agentDir = home
+	}
+	nativeID := newNativeSessionID()
+	spec := agenttui.Spec{
+		Agent: options.agent, Bin: bin, Model: options.model, Effort: options.effort, System: options.system,
+		Home: agentDir, Workdir: filepath.Join(home, ".kin-agent", options.agent+"-"+nativeID[:8]),
+	}
+	if options.agent == agenttui.AgentAgy {
+		spec.Gate = []string{helper, agenttui.GateCommand}
+	}
+	encoded, err := json.Marshal(spec)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(helper, agenttui.Command, string(encoded))
+	cmd.Dir = home
+	cmd.Env = agentEnvironment(cfg, home)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("open %s stdout: %w", options.agent, err)
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, fmt.Errorf("open %s stderr: %w", options.agent, err)
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("open %s stdin: %w", options.agent, err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start %s: %w", options.agent, err)
+	}
+	session := &cliSession{key: key, nativeID: nativeID, model: options.model, system: options.system, maxTokens: options.maxTokens,
+		effort: options.effort, interactive: true, agent: options.agent, cmd: cmd, stdin: stdin,
+		events: make(chan cliRecord, 128), done: make(chan struct{}), stopSignal: make(chan struct{})}
+	go readStdout(session, stdout)
+	go readStderr(session, stderr)
+	return session, nil
+}

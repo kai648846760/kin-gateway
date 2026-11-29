@@ -104,7 +104,10 @@ test('admin import still reaches any slot', async (t) => {
     '/api/panel/vms/import',
   )
   assert.equal(out.status, 200, JSON.stringify(out.body))
-  assert.equal(readCodexAccounts(root, 'vm-other')[0].access_token, 'admin-at')
+  // the Codex CLI driver keeps the grant in the slot's own ~/.codex/auth.json, not codex-credentials.json
+  assert.equal(readCodexAccounts(root, 'vm-other').length, 0)
+  const auth = JSON.parse(fs.readFileSync(path.join(root, 'vms', 'vm-other', 'cli-home', '.codex', 'auth.json'), 'utf8'))
+  assert.equal(auth.tokens.access_token, 'admin-at')
 })
 
 test('tenant proxy import cannot bind a slot it does not own', async (t) => {

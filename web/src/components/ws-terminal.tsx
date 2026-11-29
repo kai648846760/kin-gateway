@@ -81,6 +81,8 @@ export const WsTerminal = forwardRef<
     fontSize?: number
     onLogin?: (result: LoginCommit) => void
     onAuthUrl?: (url: string) => void
+    /** Login mode: every piece of text the session prints (an agent's sign-in link and code). */
+    onOutput?: (text: string) => void
   }
 >(function WsTerminal(
   {
@@ -96,6 +98,7 @@ export const WsTerminal = forwardRef<
     fontSize,
     onLogin,
     onAuthUrl,
+    onOutput,
   },
   ref
 ) {
@@ -173,6 +176,8 @@ export const WsTerminal = forwardRef<
   onLoginRef.current = onLogin
   const onAuthUrlRef = useRef(onAuthUrl)
   onAuthUrlRef.current = onAuthUrl
+  const onOutputRef = useRef(onOutput)
+  onOutputRef.current = onOutput
   const onCliBinRef = useRef(onCliBin)
   onCliBinRef.current = onCliBin
   const onConnectionRef = useRef(onConnectionChange)
@@ -330,10 +335,9 @@ export const WsTerminal = forwardRef<
             const bytes = new Uint8Array(e.data as ArrayBuffer)
             term.write(bytes)
             if (decoder) {
-              const found = captureLoginAuthUrl(
-                urlTail,
-                decoder.decode(bytes, { stream: true })
-              )
+              const text = decoder.decode(bytes, { stream: true })
+              onOutputRef.current?.(text)
+              const found = captureLoginAuthUrl(urlTail, text)
               urlTail = found.pending
               publishUrl(found.url)
             }

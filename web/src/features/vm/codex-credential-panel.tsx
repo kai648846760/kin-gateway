@@ -12,6 +12,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { dashboardQueryOptions } from '@/features/overview/queries'
 import type { CommitResult } from '@/features/vm/credential-panel'
 import { vmQueryOptions } from '@/features/vm/queries'
+import { AgentLogin } from '@/features/vm/agent-login'
 
 type CodexImportMode = 'oauth' | 'access_token' | 'refresh_token' | 'json'
 
@@ -218,6 +219,15 @@ export function CodexCredentialPanel({
 
   return (
     <div className='space-y-3'>
+      {vm.codex_driver !== 'kernel' ? (
+        <div className='space-y-2 rounded-lg border p-3'>
+          <p className='text-sm font-medium'>方式一：终端登录（推荐）</p>
+          <AgentLogin vm={vm} agent='codex' onLogin={() => void invalidate()} />
+          <p className='pt-1 text-sm font-medium'>
+            方式二：OAuth 授权链接 / 导入 auth.json
+          </p>
+        </div>
+      ) : null}
       <Hint>
         对齐 Codex Desktop：OAuth 授权或账号文件（auth.json）。不要用 Claude
         sessionKey、Setup Token 或 Console Key。一槽一号。

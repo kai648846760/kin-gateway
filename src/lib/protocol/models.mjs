@@ -105,7 +105,29 @@ function listImagePublicModels() {
  * Local catalog for GET /v1/models and boot. Does not touch workers.
  * groupType is the key's group_type: openai lists GPT only, anthropic lists Claude only, all lists both.
  */
-export function gatewayModelCatalog({ groupType = 'all', mappingKeys = [], available = null } = {}) {
+/** Listed for a signed-in agy slot before its own `agy models` list is known. */
+export const DEFAULT_AGY_MODELS = Object.freeze(['gemini-3.1-pro-low'])
+
+/** Public id of an agy model: Gemini as is; agy's Claude / GPT-OSS models as agy/<id> (those names route elsewhere). */
+export function agyPublicModelId(id) {
+  const s = String(id || '').trim()
+  if (!s) return ''
+  return /^gemini-/i.test(s) ? s : `agy/${s}`
+}
+
+function listAgyPublicModels(ids = []) {
+  const seen = new Set()
+  const out = []
+  for (const raw of ids.length ? ids : DEFAULT_AGY_MODELS) {
+    const id = agyPublicModelId(raw)
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push({ id, object: 'model', type: 'model', display_name: id, owned_by: 'google', created: 0 })
+  }
+  return out
+}
+
+export function gatewayModelCatalog({ groupType = 'all', mappingKeys = [], available = null, agyModels = [] } = {}) {
   seedModelCatalog()
   try {
     loadModelPolicy()
@@ -116,9 +138,12 @@ export function gatewayModelCatalog({ groupType = 'all', mappingKeys = [], avail
   const claudeOn = groupType !== 'openai' && available?.claude !== false
   const gpt = gptOn ? [...listGptPublicModels(mappingKeys), ...listImagePublicModels()] : []
   const claude = claudeOn ? listOfficialModels() : []
+  // agy slots are listed only once one is signed in (no default-on, unlike the older families).
+  const googleOn = groupType !== 'anthropic' && groupType !== 'openai' && available?.google === true
+  const google = googleOn ? listAgyPublicModels(agyModels) : []
   return {
     object: 'list',
-    data: [...gpt, ...claude],
+    data: [...gpt, ...claude, ...google],
     source: cache.source || 'model-policy',
   }
 }

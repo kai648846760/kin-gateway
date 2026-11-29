@@ -6,7 +6,7 @@
  */
 import { isLocalEgressProxy } from '../vm/egress.mjs'
 import { proxyBlockedReason } from '../vm/proxy-policy.mjs'
-import { isCodexVm } from '../vm/vm-kind.mjs'
+import { isClaudeVm, isCodexVm } from '../vm/vm-kind.mjs'
 import {
   PROACTIVE_REFRESH_SKEW_MS,
   classifyCredentialRefresh,
@@ -190,7 +190,7 @@ export function createCredentialRefreshMonitor(opts = {}) {
           (vm) =>
             vm.node_id &&
             vm.status === 'running' &&
-            !isCodexVm(vm) &&
+            isClaudeVm(vm) &&
             (hasCredentialPresence(vm.claude) || hasCredentialPresence(vm)),
         )
         await mapPool(running, config.concurrency, async (vm) => {

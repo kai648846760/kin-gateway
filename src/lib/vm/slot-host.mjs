@@ -91,7 +91,7 @@ import {
   localEgressProxyUrl,
   stopEgressProcess,
 } from './egress.mjs'
-import { isCodexVm } from './vm-kind.mjs'
+import { usesHostCodexKernel } from './vm-kind.mjs'
 import { nodeEgressProxyUrl } from '../cluster/node-egress-socks.mjs'
 import { isKvmRuntime } from './runtime-kind.mjs'
 import { stopCodexKernel } from '../transport/codex-kernel-supervisor.mjs'
@@ -122,7 +122,7 @@ const LOCAL_HOST = Object.freeze({
   stop: (vm) => stopVmRuntime(vm),
   destroy: (vm, opts) => destroyVmRuntime(vm, opts),
   setProxyEgressEnabled: async (vm, projectRoot, enabled) => {
-    if (isCodexVm(vm)) {
+    if (usesHostCodexKernel(vm)) {
       if (enabled) return { ok: true }
       const child = stopCodexKernel(vm.id)
       if (!child || child.exitCode !== null || child.signalCode !== null) return { ok: true }
@@ -148,7 +148,7 @@ const LOCAL_HOST = Object.freeze({
     }
     return stopEgressProcess(projectRoot, vm.proxy?.id)
   },
-  localExitProxyUrl: (vm) => (isCodexVm(vm) ? localEgressProxyUrl() : ''),
+  localExitProxyUrl: (vm) => (usesHostCodexKernel(vm) ? localEgressProxyUrl() : ''),
   // The container bind-mounts vms/<id>/ directly: every local write is already published.
   syncRun: noop,
   seedFiles: async (_vm, slotDir) => ({

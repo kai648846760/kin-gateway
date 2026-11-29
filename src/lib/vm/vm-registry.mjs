@@ -32,7 +32,8 @@ import { vmQuotaOverrideOf } from '../pool/vm-quota-override.mjs'
 import { activeHoursOf, parseActiveHoursInput } from '../pool/active-hours.mjs'
 import { rollWindowHistory } from '../pool/window-history.mjs'
 import { normalizeOwnerId, vmOriginOf, vmOwnerId, VM_ORIGIN } from '../admin/resource-owner.mjs'
-import { isCodexVm, normalizeVmKind } from './vm-kind.mjs'
+import { codexDriver, isCodexVm, normalizeVmKind } from './vm-kind.mjs'
+import { readAgyAuth, readCodexCliAuth } from './agent-slot.mjs'
 import { canClaudeResetCredits } from '../oauth/credential-mode.mjs'
 import { validTimezone } from '../core/timezone.mjs'
 import {
@@ -76,7 +77,8 @@ export function getVm(projectRoot, id) {
 
 export function summarizeVm(vm, projectRoot = null, routing = null) {
   const kind = normalizeVmKind(vm)
-  const codex = kind.kind === 'codex' ? summarizeCodexSlot(projectRoot, vm) : null
+  const codex = kind.kind === 'codex' ? withCodexCliAuth(summarizeCodexSlot(projectRoot, vm), projectRoot, vm) : null
+  const agy = kind.kind === 'agy' ? readAgyAuth(projectRoot, vm.id) : null
   const quota = codex?.usage?.quota || {}
   const globalOpenAI = normalizeOpenAIQuotaPolicy(routing?.codex?.quota)
   const openAIPolicy = kind.kind === 'codex' ? effectiveOpenAIPolicy(vm, globalOpenAI) : null
@@ -100,17 +102,38 @@ export function summarizeVm(vm, projectRoot = null, routing = null) {
     platform: kind.platform,
     family: kind.family,
     codex_kernel: kind.kind === 'codex',
-    email: kind.kind === 'codex' ? codex?.email || vm.email || null : vm.claude?.email || vm.email || null,
+    codex_driver: kind.kind === 'codex' ? codexDriver() : null,
+    email:
+      kind.kind === 'codex'
+        ? codex?.email || vm.email || null
+        : kind.kind === 'agy'
+          ? agy?.email || vm.email || null
+          : vm.claude?.email || vm.email || null,
     account_uuid: kind.kind === 'codex' ? null : vm.claude?.account_uuid || null,
     org_uuid: kind.kind === 'codex' ? codex?.chatgpt_account_id || null : vm.claude?.org_uuid || null,
-    has_token: kind.kind === 'codex' ? !!codex?.has_token : hasAccessPresence(vm.claude),
+    has_token:
+      kind.kind === 'codex' ? !!codex?.has_token : kind.kind === 'agy' ? !!agy?.has_token : hasAccessPresence(vm.claude),
     can_claude_reset: canClaudeResetCredits(vm, {
       hasToken: kind.kind === 'codex' ? !!codex?.has_token : hasAccessPresence(vm.claude),
     }),
-    expires_at: kind.kind === 'codex' ? codex?.expires_at || null : vm.claude?.expires_at || null,
+    expires_at:
+      kind.kind === 'codex'
+        ? codex?.expires_at || null
+        : kind.kind === 'agy'
+          ? agy?.expires_at || null
+          : vm.claude?.expires_at || null,
     refreshed_at:
       kind.kind === 'codex' ? vm.codex?.usage?.snapshot?.updated_at || null : vm.claude?.refreshed_at || null,
-    oauth_source: kind.kind === 'codex' ? 'codex-credentials' : vm.claude?.source || null,
+    oauth_source:
+      kind.kind === 'codex'
+        ? codex?.cli_auth
+          ? 'codex-cli'
+          : 'codex-credentials'
+        : kind.kind === 'agy'
+          ? agy
+            ? 'agy-cli'
+            : null
+          : vm.claude?.source || null,
     oauth_registration:
       kind.kind !== 'codex' &&
       (vm.claude?.oauth_registration === 'console' ||
@@ -120,9 +143,10 @@ export function summarizeVm(vm, projectRoot = null, routing = null) {
     credential_mode: kind.kind === 'codex' ? 'oauth' : vm.claude?.mode || 'oauth',
     auth_scheme: kind.kind === 'codex' ? null : vm.claude?.auth_scheme || null,
     account_tier_source: kind.kind === 'codex' ? null : vm.claude?.account_tier_source || null,
-    has_refresh: kind.kind === 'codex' ? !!codex?.has_refresh : hasRefreshPresence(vm.claude),
+    has_refresh:
+      kind.kind === 'codex' ? !!codex?.has_refresh : kind.kind === 'agy' ? !!agy?.has_refresh : hasRefreshPresence(vm.claude),
     refresh_error: kind.kind === 'codex' ? null : vm.claude?.refresh_error || null,
-    account_tier: kind.kind === 'codex' ? 'codex' : vm.claude?.account_tier || null,
+    account_tier: kind.kind === 'codex' ? 'codex' : kind.kind === 'agy' ? 'agy' : vm.claude?.account_tier || null,
     rate_limit_tier: kind.kind === 'codex' ? null : vm.claude?.rate_limit_tier || null,
     seat_tier: kind.kind === 'codex' ? null : vm.claude?.seat_tier || null,
     organization_type: kind.kind === 'codex' ? null : vm.claude?.organization_type || null,
@@ -207,6 +231,11 @@ export function summarizeVm(vm, projectRoot = null, routing = null) {
     chatgpt_subscription_active_until: kind.kind === 'codex' ? codex?.chatgpt_subscription_active_until || null : null,
     chatgpt_plan_type: kind.kind === 'codex' ? codex?.chatgpt_plan_type || null : null,
     claude_reset_credits: kind.kind === 'codex' ? null : vm.claude_reset_credits || null,
+    // agy slot: the ids its own `agy models` listed after sign-in
+    agy_models:
+      kind.kind === 'agy' && Array.isArray(vm.agy?.models)
+        ? vm.agy.models.map((m) => (typeof m === 'string' ? m : m?.id)).filter(Boolean)
+        : null,
   }
 }
 
@@ -523,6 +552,7 @@ export function vmHasClaudeCredential(vm) {
  */
 export function vmHasSchedulableCredential(vm, projectRoot = null) {
   if (!vm) return false
+  if (normalizeVmKind(vm).kind === 'agy') return !!readAgyAuth(projectRoot, vm.id)?.has_token
   if (!isCodexVm(vm)) {
     if (!vmHasClaudeCredential(vm)) return false
     // An expired access token with a recorded refresh failure is not a live
@@ -531,8 +561,31 @@ export function vmHasSchedulableCredential(vm, projectRoot = null) {
     if (expMs && expMs > Date.now()) return true
     return !isCredentialRefreshFailed({ vm, now: Date.now() })
   }
-  const codex = summarizeCodexSlot(projectRoot, vm)
+  const codex = withCodexCliAuth(summarizeCodexSlot(projectRoot, vm), projectRoot, vm)
   return !!(codex?.has_token || codex?.has_refresh)
+}
+
+/**
+ * A Codex slot signed in through its own CLI (`codex login` in the slot's
+ * terminal) has no codex-credentials.json account: its ~/.codex/auth.json is
+ * the credential, and stays the CLI's (it refreshes and rewrites it).
+ */
+function withCodexCliAuth(summary, projectRoot, vm) {
+  if (!summary || summary.has_token || !projectRoot || !vm?.id) return summary
+  const cli = readCodexCliAuth(projectRoot, vm.id)
+  if (!cli) return summary
+  return {
+    ...summary,
+    cli_auth: true,
+    has_token: cli.has_token,
+    has_refresh: cli.has_refresh,
+    email: summary.email || cli.email,
+    expires_at: cli.expires_at || summary.expires_at,
+    chatgpt_account_id: summary.chatgpt_account_id || cli.chatgpt_account_id,
+    chatgpt_plan_type: summary.chatgpt_plan_type || cli.chatgpt_plan_type,
+    chatgpt_subscription_active_until:
+      summary.chatgpt_subscription_active_until || cli.chatgpt_subscription_active_until,
+  }
 }
 
 /**

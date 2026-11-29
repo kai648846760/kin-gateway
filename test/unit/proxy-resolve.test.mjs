@@ -8,6 +8,10 @@ import { resolveImportProxy } from '../../src/lib/vm/proxy-resolve.mjs'
 import { hostProxyUrlForVm } from '../../src/lib/vm/slot-host.mjs'
 import { startNodeEgressSocks, stopNodeEgressSocks } from '../../src/lib/cluster/node-egress-socks.mjs'
 
+// Codex here is the host-side Codex kernel driver (KIN_CODEX_DRIVER=kernel); the default
+// Codex CLI driver is covered in agent-slots.test.mjs.
+process.env.KIN_CODEX_DRIVER = 'kernel'
+
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'kin-resolve-'))
 }

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+Codex 与 Antigravity（agy）槽位：槽里跑厂商自己的 CLI 交互界面（开发机验证中）。
+
+- **Codex 槽改为槽内官方 Codex CLI（交互界面）驱动**：以前 GPT 槽依赖一个仓库里并不存在的宿主机 Codex 内核，请求一律失败（codex_kernel_unavailable）。现在 Codex 槽和 Claude 槽一样在槽内运行 kin-worker，由它在终端里驱动官方 `codex`：把消息粘贴进输入框，从 Codex 自己写的会话记录（rollout）里读回答、用量和 5 小时 / 7 天额度。gpt-* 请求（chat / Responses / Messages，流式和非流式）都走这里；同一会话的后续请求由同一个 Codex 进程接着回答。Codex 自带的执行命令、改文件、联网、提问用户等工具全部关闭（只读沙箱、无审批），只用文字回答。首次提示「有更新的模型」时自动选择「继续用当前模型」。`KIN_CODEX_DRIVER=kernel` 可切回旧的宿主机内核。
+- **新增 agy 槽（Google Antigravity CLI，Gemini 模型）**：新建槽位时可选「agy」。gemini-* 模型走 agy 槽；agy 能用的其他模型（如它自带的 Claude）用 `agy/<模型名>` 指定。agy 自带的工具由 PreToolUse 钩子全部拒绝，技能不加载，只用文字回答。agy 槽登录后，`/v1/models` 列出它的模型。
+- **终端登录**：Codex / agy 槽的「账号」页新增「打开登录终端」：在槽内运行 `codex login --device-auth` 或 `agy acp --login`（走本槽出口），面板自动提取登录链接（Codex 还有一次性代码），agy 的授权码可直接在面板里提交。登录信息只保存在槽位 home，由 CLI 自己续期，面板只读取「是否已登录 / 账号」；登录成功后槽位自动变为可调度。Codex 槽原来的「OAuth 授权链接 / 导入 auth.json」保留，现在写进 Codex CLI 自己的 auth.json。
+- 槽位镜像内置 Codex CLI 0.172.0 与 agy 1.5.20（`/opt/kin-agents/bin`）。Codex / agy 槽目前只支持本机容器形态，只收文字（图片、调用方工具和工具结果返回 400）。
+- 计费按请求日志里的模型价格：gpt-* 按 OpenAI 价，gemini-* 按 Gemini 价；套餐门控照常生效。
+
 ## 2.1.29 — 2026-11-29 · 面板「立即更新」能真正执行了
 
 - **面板「立即更新」和定时自动更新一直没有执行成功**:这两条都由宿主机上的 systemd 服务调用 install.sh,systemd 启动的进程没有 `HOME` 环境变量,脚本第一步的 `git config --global` 直接报「fatal: $HOME not set」退出,什么都没做,面板上的状态也停在请求之前。现在脚本在没有 `HOME` 时自己补上(取当前用户的家目录,root 即 `/root`)。注意:「立即更新」执行的是安装目录里的脚本,所以要先用在线命令升级到这个版本,之后的「立即更新」才能用。

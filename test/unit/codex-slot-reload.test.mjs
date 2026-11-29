@@ -14,6 +14,10 @@ import {
 } from '../../src/lib/transport/codex-kernel-supervisor.mjs'
 import { reloadSlotReady } from '../../src/lib/vm/slot-runtime.mjs'
 
+// These cover the host-side Codex kernel driver (KIN_CODEX_DRIVER=kernel); the
+// default Codex CLI driver is covered in agent-slots.test.mjs.
+process.env.KIN_CODEX_DRIVER = 'kernel'
+
 async function fixture(t) {
   // Keep the Unix-socket path below macOS's length limit.
   const root = fs.mkdtempSync('/tmp/ck-reload-')

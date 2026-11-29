@@ -6,7 +6,7 @@
  * and persona presets are intentionally unsupported: the native CLI owns the
  * complete system prompt and transport identity.
  */
-import { isCodexVm } from './vm-kind.mjs'
+import { isCodexVm, slotAgent } from './vm-kind.mjs'
 
 export const INFERENCE_ENGINES = Object.freeze(['open'])
 export const SLOT_PERSONA_PRESETS = Object.freeze(['native'])
@@ -88,6 +88,8 @@ export function normalizeCliMode(value, { inherit = false } = {}) {
 }
 
 export function resolveCliMode(vm, routing = {}) {
+  // Codex / agy slots always run their CLI's interactive mode (kin-worker agent-tui)
+  if (slotAgent(vm)) return 'interactive'
   if (isCodexVm(vm)) return null
   return normalizeCliMode(vm?.cli_mode, { inherit: true }) || normalizeCliMode(routing?.inference?.cli_mode)
 }

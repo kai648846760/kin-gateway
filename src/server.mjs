@@ -85,6 +85,7 @@ import {
   syncCodexQuotaSchedule,
   persistVmOwner,
 } from './lib/vm/vm-registry.mjs'
+import { isAgyVm, isClaudeVm, usesHostCodexKernel } from './lib/vm/vm-kind.mjs'
 import { extraIsLiveOpen, parseResetMs } from './lib/pool/quota-window.mjs'
 import { makeError, ErrorType, ErrorCode } from './lib/core/errors.mjs'
 import * as panel from './lib/admin/panel-api.mjs'
@@ -555,7 +556,7 @@ proxyPool = new ProxyPool({
   },
   usesHostEgress: (vmId, proxyId) => {
     const vm = getVm(cfg.paths.project, vmId)
-    return vm?.proxy?.id === proxyId && !vm.node_id && !isCodexVm(vm) && ['running', 'paused'].includes(vm.status)
+    return vm?.proxy?.id === proxyId && !vm.node_id && !usesHostCodexKernel(vm) && ['running', 'paused'].includes(vm.status)
   },
   onDisableVm: (vmId, reason, proxyId) => reconcileProxyScheduleHold(cfg.paths.project, vmId, proxyId, reason),
   onEnableVm: (vmId, _reason, proxyId) => reconcileProxyScheduleHold(cfg.paths.project, vmId, proxyId),
@@ -613,7 +614,7 @@ const USAGE_ACTIVE_WINDOW_MS = 5 * 3600_000
 
 /** Serving traffic within one 5h window, or still holding pinned conversations (#163). */
 function usageProbeActive(vm, account) {
-  if (isCodexVm(vm)) return false
+  if (!isClaudeVm(vm)) return false
   const id = account?.account_id || vm?.claude?.account_uuid || vm?.account_uuid || vm?.id
   const lastUsed = Number(poolScheduler?.lastUsed?.get?.(id) || runtimeRepo?.get?.(id)?.last_used_at || 0)
   if (lastUsed && Date.now() - lastUsed < USAGE_ACTIVE_WINDOW_MS) return true
@@ -1111,10 +1112,12 @@ function fetchWorkerModels(opts = {}) {
   const mappingKeys = Object.keys(routingConfig?.codex?.model_mappings || {})
   const signedIn = listVms(cfg.paths.project).filter((vm) => vm?.has_token)
   const available = {
-    claude: signedIn.some((vm) => !isCodexVm(vm)),
+    claude: signedIn.some((vm) => isClaudeVm(vm)),
     gpt: signedIn.some((vm) => isCodexVm(vm)),
+    google: signedIn.some((vm) => isAgyVm(vm)),
   }
-  return gatewayModelCatalog({ ...opts, mappingKeys, available })
+  const agyModels = [...new Set(signedIn.filter((vm) => isAgyVm(vm)).flatMap((vm) => vm.agy_models || []))]
+  return gatewayModelCatalog({ ...opts, mappingKeys, available, agyModels })
 }
 
 const importCommit = createImportCommit({
@@ -1419,7 +1422,7 @@ const slotShell = createSlotShell({
 })
 const slotDesktop = createSlotDesktop({ projectRoot: cfg.paths.project })
 for (const vm of listVms(cfg.paths.project)) {
-  if (isCodexVm(vm)) continue
+  if (!isClaudeVm(vm)) continue
   try {
     stripWorkerCredentialEmail(path.join(cfg.paths.project, 'vms', vm.id, 'cli-home'))
   } catch (error) {

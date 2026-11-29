@@ -24,7 +24,7 @@ export function PlatformChip({
   className?: string
 }) {
   const resolved = kind ?? vmKindOf(vm)
-  const gpt = resolved === 'codex'
+  const gpt = resolved === 'codex' || resolved === 'agy'
   return (
     <span
       className={cn(

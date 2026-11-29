@@ -1,6 +1,6 @@
 import type { Vm } from '@/types/panel-vm'
 
-export type VmKind = 'claude' | 'codex'
+export type VmKind = 'claude' | 'codex' | 'agy'
 
 function labelOf(vm: Vm | undefined, key: 'platform' | 'family' | 'kind') {
   return String(vm?.[key] || '')
@@ -21,6 +21,14 @@ export function vmKindOf(vm: Vm | undefined): VmKind {
   ) {
     return 'codex'
   }
+  if (
+    platform === 'google' ||
+    family === 'agy' ||
+    kind === 'agy' ||
+    family === 'antigravity'
+  ) {
+    return 'agy'
+  }
   if (platform === 'anthropic' || family === 'claude' || kind === 'claude') {
     return 'claude'
   }
@@ -34,12 +42,23 @@ export function isCodexVm(vm: Vm | undefined): boolean {
   return vmKindOf(vm) === 'codex'
 }
 
-export function platformLabel(vm: Vm | undefined): 'Claude' | 'GPT' {
-  return isCodexVm(vm) ? 'GPT' : 'Claude'
+/** Google Antigravity CLI (agy) slot: Gemini models through the slot's own agy. */
+export function isAgyVm(vm: Vm | undefined): boolean {
+  return vmKindOf(vm) === 'agy'
 }
 
-export function platformLabelOf(kind: VmKind): 'Claude' | 'GPT' {
-  return kind === 'codex' ? 'GPT' : 'Claude'
+/** Codex / agy slot: the vendor's own CLI signs in inside the slot (terminal login). */
+export function isAgentCliVm(vm: Vm | undefined): boolean {
+  const kind = vmKindOf(vm)
+  return kind === 'agy' || (kind === 'codex' && vm?.codex_driver !== 'kernel')
+}
+
+export function platformLabel(vm: Vm | undefined): 'Claude' | 'GPT' | 'agy' {
+  return platformLabelOf(vmKindOf(vm))
+}
+
+export function platformLabelOf(kind: VmKind): 'Claude' | 'GPT' | 'agy' {
+  return kind === 'codex' ? 'GPT' : kind === 'agy' ? 'agy' : 'Claude'
 }
 
 export function indexVms(vms: Vm[] | undefined | null): Map<string, Vm> {

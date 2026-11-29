@@ -35,7 +35,7 @@ import { hardBlockOf } from './rate-limit-service.mjs'
 import { unitCircuit } from './unit-circuit.mjs'
 import { isSlotProxyDesynced, readWorkerProxyEndpoint, readWorkerEgressMode } from '../vm/vm-runtime.mjs'
 import { slotAllowsModel } from './slot-model-gate.mjs'
-import { isCodexVm } from '../vm/vm-kind.mjs'
+import { isClaudeVm, normalizeVmKind } from '../vm/vm-kind.mjs'
 import { detectInboundPlatform } from '../protocol/platform-detect.mjs'
 import { effectiveScheduleLevel, setResetPriorityEnabled } from './credential-weight.mjs'
 import { PLATFORM_SCOPE, normalizeOwnerId, vmMatchesOwnerScope, vmOwnerId } from '../admin/resource-owner.mjs'
@@ -591,9 +591,10 @@ function directWorkerAnswered(value) {
 function platformMismatch(model, vm) {
   const detected = detectInboundPlatform(model)
   if (!detected.ok) return false
-  const codex = isCodexVm(vm)
-  if (detected.platform === 'openai') return !codex
-  if (detected.platform === 'anthropic') return codex
+  const kind = normalizeVmKind(vm).kind
+  if (detected.platform === 'openai') return kind !== 'codex'
+  if (detected.platform === 'anthropic') return kind !== 'claude'
+  if (detected.platform === 'google') return kind !== 'agy'
   return false
 }
 
@@ -2561,7 +2562,7 @@ export class PoolScheduler extends EventEmitter {
     }
     const vms = listVms(this.projectRoot)
       .map((summary) => getVm(this.projectRoot, summary.id))
-      .filter((vm) => vm && vm.schedulable !== false && vm.status === 'running' && !isCodexVm(vm))
+      .filter((vm) => vm && vm.schedulable !== false && vm.status === 'running' && isClaudeVm(vm))
     const snapshots = await this.runtimeRepo.schedulingSnapshot(vms.map((vm) => accountIdOf(vm, this.projectRoot)))
     // In parallel: one sequential round over a cold relay outlasts worker_health_ttl_ms.
     await Promise.allSettled(

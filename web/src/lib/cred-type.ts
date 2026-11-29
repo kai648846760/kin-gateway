@@ -1,5 +1,5 @@
 import type { AuthScheme, OauthFlavor, Vm } from '@/types/panel-vm'
-import { isCodexVm } from '@/lib/vm-kind'
+import { isCodexVm, vmKindOf } from '@/lib/vm-kind'
 
 export type CredType =
   'oauth' | 'setup-token' | 'official-setup-token' | 'apikey' | 'none'
@@ -106,7 +106,10 @@ export function canRefreshCredential(vm: Vm | undefined): boolean {
 export type ImportKind = 'oauth' | 'setup-token' | 'apikey'
 
 /** GPT 槽只走 Codex OAuth / 账号文件；Claude 才有 Setup Token / Console。 */
-export function importSurfaceFor(vm: Vm | undefined): 'claude' | 'codex' {
+export function importSurfaceFor(
+  vm: Vm | undefined
+): 'claude' | 'codex' | 'agy' {
+  if (vmKindOf(vm) === 'agy') return 'agy'
   return isCodexVm(vm) ? 'codex' : 'claude'
 }
 

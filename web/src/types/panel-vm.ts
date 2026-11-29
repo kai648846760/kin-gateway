@@ -435,6 +435,10 @@ export type Vm = {
   /** claude | codex */
   family?: string | null
   codex_kernel?: boolean
+  /** 'tui' (Codex CLI in the slot, default) or 'kernel' (host Codex kernel). */
+  codex_driver?: 'tui' | 'kernel' | null
+  /** agy slot: model ids its own `agy models` listed after sign-in. */
+  agy_models?: string[] | null
   inference_engine?: 'go' | 'rust' | null
   resolved_inference_engine?: 'go' | 'rust' | null
   persona_preset?: string | null

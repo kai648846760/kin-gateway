@@ -2,7 +2,7 @@ import type { UsageAccountRow } from '@/types/panel-usage'
 import type { Vm } from '@/types/panel-vm'
 import { credTypeLabel, credTypeOf } from '@/lib/cred-type'
 import { usedPctOf } from '@/lib/format'
-import { isCodexVm, platformLabel } from '@/lib/vm-kind'
+import { platformLabel, vmKindOf } from '@/lib/vm-kind'
 import {
   claudeTier,
   fleetGroup,
@@ -118,11 +118,12 @@ export function sortVms(
  * 等级与凭证类型仍参与全文搜索（可以直接搜 "Max" / "OAuth"）。
  * `kind` 切 Claude / GPT 凭证面，默认全部。
  */
-export type VmKindFilter = 'all' | 'claude' | 'gpt'
+export type VmKindFilter = 'all' | 'claude' | 'gpt' | 'agy'
 
 export function matchesKind(vm: Vm, kind: VmKindFilter): boolean {
   if (kind === 'all') return true
-  return isCodexVm(vm) ? kind === 'gpt' : kind === 'claude'
+  const vmKind = vmKindOf(vm)
+  return vmKind === 'codex' ? kind === 'gpt' : vmKind === 'agy' ? kind === 'agy' : kind === 'claude'
 }
 
 export function KindFilterChips({
@@ -136,13 +137,17 @@ export function KindFilterChips({
 }) {
   let claude = 0
   let openai = 0
+  let agy = 0
   for (const vm of vms) {
-    if (isCodexVm(vm)) openai += 1
+    const vmKind = vmKindOf(vm)
+    if (vmKind === 'codex') openai += 1
+    else if (vmKind === 'agy') agy += 1
     else claude += 1
   }
   const chips = [
     ['claude', 'claude', claude, '筛选 Claude'],
     ['gpt', 'codex', openai, '筛选 OpenAI'],
+    ...(agy ? ([['agy', 'agy', agy, '筛选 agy']] as const) : []),
   ] as const
   return (
     <>

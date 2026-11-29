@@ -1,0 +1,396 @@
+//go:build darwin || linux
+
+package agenttui
+
+import (
+	"bufio"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/kai648846760/kin-gateway/worker/internal/tuidrive"
+)
+
+// codex drives OpenAI's Codex CLI (tried with codex-cli 0.172.0). Its TUI
+// waits for a message with "? for shortcuts" in its footer and shows "esc to
+// interrupt" while a turn runs. Each session writes a rollout,
+// CODEX_HOME/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl, created at the
+// first turn: event_msg task_started … task_complete bound a turn, the
+// assistant's words are response_item messages, token_count carries the
+// usage and the account's rate-limit windows.
+type codex struct {
+	home string
+	file string
+	// atStart are the rollouts there before the session's first turn.
+	atStart map[string]bool
+}
+
+// codexOff are Codex's own tools, turned off: an API turn runs nothing in the
+// slot.
+var codexOff = []string{
+	"shell_tool", "unified_exec", "view_image", "goals", "apps", "plugins", "multi_agent",
+	"image_generation", "sleep_tool", "tool_suggest", "skill_search", "shell_snapshot",
+}
+
+func (c *codex) name() string { return "Codex" }
+
+func (c *codex) glob() string {
+	return filepath.Join(c.home, "sessions", "*", "*", "*", "rollout-*.jsonl")
+}
+
+func (c *codex) prepare(spec Spec) error {
+	c.atStart = setOf(c.glob())
+	return nil
+}
+
+// tomlString is s as a TOML basic string (a JSON string is one).
+func tomlString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+func instructions(system string) string {
+	if strings.TrimSpace(system) == "" {
+		return baseInstructions
+	}
+	return baseInstructions + "\n\n" + system
+}
+
+// codexEffort is the caller's effort in Codex's words.
+func codexEffort(e string) string {
+	switch strings.ToLower(strings.TrimSpace(e)) {
+	case "minimal", "none":
+		return "minimal"
+	case "low":
+		return "low"
+	case "medium":
+		return "medium"
+	case "high":
+		return "high"
+	case "xhigh", "max":
+		return "xhigh"
+	}
+	return ""
+}
+
+func (c *codex) args(spec Spec) []string {
+	args := []string{
+		"-c", `sandbox_mode="read-only"`,
+		"-c", `approval_policy="never"`,
+		"-c", `web_search="disabled"`,
+		"-c", "project_doc_max_bytes=0",
+		"-c", "check_for_update_on_startup=false",
+		// the sign-in `codex login` in the slot's terminal wrote: a file, never a keyring
+		"-c", `cli_auth_credentials_store="file"`,
+		"-c", `history.persistence="none"`,
+		"-c", "projects." + tomlString(spec.Workdir) + `.trust_level="trusted"`,
+		"-c", "developer_instructions=" + tomlString(instructions(spec.System)),
+		// notices that would sit over the prompt
+		"-c", "notice.hide_rate_limit_model_nudge=true",
+		"-c", "notice.hide_full_access_warning=true",
+		"-c", "notice.hide_world_writable_warning=true",
+		"-c", "notice.hide_gpt5_1_migration_prompt=true",
+		// no tool that would wait on a question nobody answers, and none of the
+		// coding-session context an API turn has no use for
+		"-c", "tools.experimental_request_user_input={enabled=false}",
+		"-c", "tools.tool_search=false",
+		"-c", "include_permissions_instructions=false",
+		"-c", "include_apps_instructions=false",
+		"-c", "include_skills_usage_instructions=false",
+		"-c", "include_collaboration_mode_instructions=false",
+		"-c", "include_environment_context=false",
+	}
+	for _, f := range codexOff {
+		args = append(args, "--disable", f)
+	}
+	if e := codexEffort(spec.Effort); e != "" {
+		args = append(args, "-c", "model_reasoning_effort="+tomlString(e))
+	}
+	if spec.Model != "" {
+		args = append(args, "-m", spec.Model)
+	}
+	return args
+}
+
+func (c *codex) env(spec Spec) []string {
+	return []string{"CODEX_HOME=" + spec.Home, "TERM=xterm-256color"}
+}
+
+func (c *codex) replies() []tuidrive.Reply { return nil }
+
+func (c *codex) ready(screen string) bool { return strings.Contains(screen, "? for shortcuts") }
+
+func (c *codex) busy(screen string) bool { return strings.Contains(screen, "esc to interrupt") }
+
+var codexSignIn = regexp.MustCompile(`(?i)sign in with chatgpt|provide your own api key|welcome to codex,? openai's command-line|log ?in to (use )?codex`)
+
+func (c *codex) startup(screen string) (string, error) {
+	low := strings.ToLower(screen)
+	switch {
+	case codexSignIn.MatchString(screen):
+		return "", &statusError{401, "Codex 未登录：在槽位终端执行 `codex login --device-auth` 登录"}
+	case strings.Contains(low, "do you trust the contents of this directory"),
+		strings.Contains(low, "trust this folder"):
+		return "\r", nil
+	case strings.Contains(screen, "Use existing model") && strings.Contains(screen, "Try new model"):
+		// "Meet <model>": a newer model is offered over the one asked for. Keep
+		// the caller's (option 2); Codex records the answer in config.toml.
+		return "2", nil
+	case strings.Contains(low, "press enter to continue"):
+		return "\r", nil
+	}
+	return "", nil
+}
+
+func (c *codex) mark(text string) turnMark {
+	if c.file == "" {
+		seen := setOf(c.glob())
+		for k := range c.atStart {
+			seen[k] = true
+		}
+		return turnMark{seen: seen, snip: snip(text)}
+	}
+	m := turnMark{file: c.file, snip: snip(text)}
+	if fi, err := os.Stat(c.file); err == nil {
+		m.offset = fi.Size()
+	}
+	return m
+}
+
+func (c *codex) fileFor(m turnMark) string {
+	if m.file != "" {
+		return m.file
+	}
+	if c.file == "" {
+		c.file = newestHolding(c.glob(), m.seen, func(path string) bool { return rolloutHasUserText(path, m.snip) })
+	}
+	return c.file
+}
+
+// rolloutHasUserText: the rollout has a user message that begins with
+// snip. Codex's title thread has its own rollout whose user message is its
+// prompt with the conversation quoted after it.
+func rolloutHasUserText(path, snip string) bool {
+	if snip == "" {
+		return true
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	br := bufio.NewReaderSize(f, 1<<20)
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 && strings.Contains(string(line), `"role":"user"`) {
+			var l rolloutLine
+			var p rolloutPayload
+			if json.Unmarshal(line, &l) == nil && l.Type == "response_item" && json.Unmarshal(l.Payload, &p) == nil {
+				for _, c := range p.Content {
+					if strings.HasPrefix(strings.TrimSpace(c.Text), snip) {
+						return true
+					}
+				}
+			}
+		}
+		if err != nil {
+			return false
+		}
+	}
+}
+
+func (c *codex) started(m turnMark) bool {
+	f := c.fileFor(m)
+	if f == "" {
+		return false
+	}
+	fi, err := os.Stat(f)
+	return err == nil && fi.Size() > m.offset
+}
+
+type rolloutLine struct {
+	Type    string          `json:"type"`
+	Payload json.RawMessage `json:"payload"`
+}
+
+type rolloutPayload struct {
+	Type    string `json:"type"`
+	Role    string `json:"role"`
+	Model   string `json:"model"`
+	Message string `json:"message"`
+	Last    string `json:"last_agent_message"`
+	Content []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"content"`
+	Info *struct {
+		Last *struct {
+			Input     int64 `json:"input_tokens"`
+			Cached    int64 `json:"cached_input_tokens"`
+			Output    int64 `json:"output_tokens"`
+			Reasoning int64 `json:"reasoning_output_tokens"`
+		} `json:"last_token_usage"`
+	} `json:"info"`
+	RateLimits map[string]json.RawMessage `json:"rate_limits"`
+}
+
+func (c *codex) outcome(m turnMark, text string, readyFor time.Duration) (*turnResult, error) {
+	f := c.fileFor(m)
+	if f == "" {
+		return nil, nil
+	}
+	fh, err := os.Open(f)
+	if err != nil {
+		return nil, nil
+	}
+	defer fh.Close()
+	if _, err := fh.Seek(m.offset, io.SeekStart); err != nil {
+		return nil, nil
+	}
+	return readCodexTurn(fh, readyFor), nil
+}
+
+// readCodexTurn reads a turn's rollout lines: nil until task_complete (or an
+// error the screen has settled on).
+func readCodexTurn(r io.Reader, readyFor time.Duration) *turnResult {
+	res := &turnResult{}
+	var texts []string
+	last, done, errText := "", false, ""
+	br := bufio.NewReaderSize(r, 1<<20)
+	for {
+		line, err := br.ReadBytes('\n')
+		if err != nil {
+			// a line not yet ended is not yet written
+			break
+		}
+		var l rolloutLine
+		if json.Unmarshal(line, &l) != nil {
+			continue
+		}
+		var p rolloutPayload
+		if json.Unmarshal(l.Payload, &p) != nil {
+			continue
+		}
+		switch l.Type {
+		case "turn_context":
+			if p.Model != "" {
+				res.model = p.Model
+			}
+		case "response_item":
+			if p.Type == "message" && p.Role == "assistant" {
+				var parts []string
+				for _, c := range p.Content {
+					if c.Type == "output_text" && c.Text != "" {
+						parts = append(parts, c.Text)
+					}
+				}
+				if len(parts) > 0 {
+					texts = append(texts, strings.Join(parts, ""))
+				}
+			}
+		case "event_msg":
+			switch p.Type {
+			case "token_count":
+				if p.Info != nil && p.Info.Last != nil {
+					cached := p.Info.Last.Cached
+					res.input += p.Info.Last.Input - cached
+					res.cacheRead += cached
+					res.output += p.Info.Last.Output
+				}
+				if h := codexRateHeaders(p.RateLimits); len(h) > 0 {
+					res.headers = h
+				}
+			case "error", "stream_error":
+				if p.Message != "" {
+					errText = p.Message
+				}
+			case "turn_aborted":
+				if errText == "" {
+					errText = "Codex aborted the turn"
+				}
+			case "task_complete":
+				done, last = true, p.Last
+			}
+		}
+	}
+	if res.input < 0 {
+		res.input = 0
+	}
+	switch {
+	case done && (last != "" || len(texts) > 0):
+		res.text = last
+		if res.text == "" {
+			res.text = strings.Join(texts, "\n\n")
+		}
+		return res
+	case errText != "" && (done || readyFor > 1500*time.Millisecond):
+		res.errStatus, res.errText = codexErrStatus(errText), "Codex: "+errText
+		return res
+	case done:
+		res.errStatus, res.errText = 502, "Codex ended the turn without an answer"
+		return res
+	}
+	return nil
+}
+
+var (
+	codexLimitRe = regexp.MustCompile(`(?i)usage limit|rate limit|too many requests|429|quota`)
+	codexAuthRe  = regexp.MustCompile(`(?i)unauthori[sz]ed|401|log ?in|sign ?in|token (has )?expired|refresh token`)
+)
+
+func codexErrStatus(msg string) int {
+	switch {
+	case codexLimitRe.MatchString(msg):
+		return 429
+	case codexAuthRe.MatchString(msg):
+		return 401
+	}
+	return 502
+}
+
+// codexRateHeaders turns a token_count's rate_limits into the x-codex-*
+// headers the control plane reads off a Responses reply.
+func codexRateHeaders(raw map[string]json.RawMessage) map[string]string {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, role := range []string{"primary", "secondary"} {
+		var w struct {
+			Used     *float64 `json:"used_percent"`
+			Minutes  *int64   `json:"window_minutes"`
+			ResetsAt *int64   `json:"resets_at"`
+			ResetsIn *int64   `json:"resets_in_seconds"`
+		}
+		if json.Unmarshal(raw[role], &w) != nil {
+			continue
+		}
+		if w.Used != nil {
+			out["x-codex-"+role+"-used-percent"] = strconv.FormatFloat(*w.Used, 'f', -1, 64)
+		}
+		if w.Minutes != nil {
+			out["x-codex-"+role+"-window-minutes"] = strconv.FormatInt(*w.Minutes, 10)
+		}
+		if w.ResetsAt != nil && *w.ResetsAt > 0 {
+			out["x-codex-"+role+"-reset-at"] = strconv.FormatInt(*w.ResetsAt, 10)
+			if in := *w.ResetsAt - time.Now().Unix(); in >= 0 {
+				out["x-codex-"+role+"-reset-after-seconds"] = strconv.FormatInt(in, 10)
+			}
+		} else if w.ResetsIn != nil {
+			out["x-codex-"+role+"-reset-after-seconds"] = strconv.FormatInt(*w.ResetsIn, 10)
+		}
+	}
+	var reached string
+	if json.Unmarshal(raw["rate_limit_reached_type"], &reached) == nil && reached != "" {
+		out["x-codex-rate-limit-reached-type"] = reached
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}

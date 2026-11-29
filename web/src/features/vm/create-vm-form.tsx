@@ -77,7 +77,7 @@ import {
 /** 「之后」的 5 档，对齐 index.html `createVmFromPage()` 的派生逻辑。 */
 export type CreateVmAfter = 'idle' | 'start' | 'proxy' | 'active' | 'full'
 
-type Platform = 'anthropic' | 'openai'
+type Platform = 'anthropic' | 'openai' | 'google'
 
 type CreateVmDataplane = 'open'
 
@@ -250,7 +250,12 @@ export function useCreateVmDraft({
           // 并发、权重不在创建时定：后端按设置里的全局默认（Claude / OpenAI 各自）填。
           ...deriveAfter(after),
           platform,
-          family: platform === 'openai' ? 'codex' : 'claude',
+          family:
+            platform === 'openai'
+              ? 'codex'
+              : platform === 'google'
+                ? 'agy'
+                : 'claude',
           ...(platform === 'anthropic' ? { dataplane } : {}),
           ...(nodeId ? { node_id: nodeId } : {}),
           ...(wantsExit && exit.proxyId ? { proxy_id: exit.proxyId } : {}),
@@ -388,7 +393,15 @@ export function draftSpecRows(d: CreateVmDraft): SpecRow[] {
     {
       label: '平台',
       value: (
-        <PlatformChip kind={d.platform === 'openai' ? 'codex' : 'claude'} />
+        <PlatformChip
+          kind={
+            d.platform === 'openai'
+              ? 'codex'
+              : d.platform === 'google'
+                ? 'agy'
+                : 'claude'
+          }
+        />
       ),
     },
     ...(d.platform === 'anthropic'
@@ -548,7 +561,14 @@ export function CreateVmForm({
             {
               value: 'openai',
               title: <PlatformChip kind='codex' />,
-              detail: 'Codex OAuth 或 auth.json。只能放在本机。',
+              detail:
+                '槽内运行官方 Codex CLI（交互界面）。终端登录（codex login）或导入 auth.json。只能放在本机。',
+            },
+            {
+              value: 'google',
+              title: <PlatformChip kind='agy' />,
+              detail:
+                '槽内运行 Google Antigravity CLI（agy），Gemini 模型。终端里用 Google 账号登录。只能放在本机。',
             },
           ]}
         />

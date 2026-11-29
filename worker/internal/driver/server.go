@@ -63,6 +63,8 @@ type cliSession struct {
 	// its own (kin-worker claude-tui), counted as the CLI's own entrypoint
 	// rather than -p's. Its effort is a start flag there, never moved in place.
 	interactive bool
+	// agent is "" for Claude Code, else the agent kin-worker agent-tui runs.
+	agent       string
 	maxTokens   int
 	markerPath  string
 	resumed     bool
@@ -521,6 +523,10 @@ type messageEnvelope struct {
 	// CLIMode is how Claude Code runs: "interactive" in its terminal UI (the
 	// slot's inference driver), anything else `claude -p`.
 	CLIMode string `json:"cli_mode"`
+	// Agent is the CLI the slot runs: "" / "claude" Claude Code, "codex"
+	// OpenAI's Codex CLI, "agy" Google's Antigravity CLI. The last two run in
+	// their interactive mode (kin-worker agent-tui), text only.
+	Agent string `json:"agent"`
 }
 
 func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
@@ -553,9 +559,19 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	tools, names, err := bridgedTools(payload)
-	if err != nil {
-		writeDriverError(w, err)
+	agent := normalizeAgent(envelope.Agent)
+	var (
+		tools []mcpbridge.Tool
+		names map[string]string
+	)
+	if agent == "" {
+		if tools, names, err = bridgedTools(payload); err != nil {
+			writeDriverError(w, err)
+			return
+		}
+	} else if results, _ := toolResults(payload); len(results) > 0 {
+		// the agent was never given the caller's tools (agenttui)
+		writeDriverError(w, &capabilityError{message: agent + " slots answer in text only and take no tool results"})
 		return
 	}
 	effort, thinkOff := thinkingOptions(payload)
@@ -564,7 +580,12 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	if cacheTTL == "" {
 		cacheTTL = policy.cacheTTL
 	}
-	options := sessionOptions{model: stringValue(payload["model"]), system: systemPrompt(payload["system"]), maxTokens: maxTokens, tools: tools, names: names, choice: toolChoice(payload), effort: effort, thinkOff: thinkOff, cacheTTL: cacheTTL, display: thinkingDisplayFor(policy.thinkingDisplay, payload), interactive: envelope.CLIMode == cliModeInteractive}
+	options := sessionOptions{model: stringValue(payload["model"]), system: systemPrompt(payload["system"]), maxTokens: maxTokens, tools: tools, names: names, choice: toolChoice(payload), effort: effort, thinkOff: thinkOff, cacheTTL: cacheTTL, display: thinkingDisplayFor(policy.thinkingDisplay, payload), interactive: envelope.CLIMode == cliModeInteractive || agent != "", agent: agent}
+	if agent != "" {
+		// the agent's own instructions and thinking display; the caller's
+		// system prompt goes to it as instructions (agenttui.Spec.System)
+		options.display, options.thinkOff, options.choice = "", false, ""
+	}
 
 	// A request answering the tool calls this conversation's turn is parked
 	// on goes on in the same Claude Code turn.
@@ -728,6 +749,8 @@ type sessionOptions struct {
 	fresh bool
 	// interactive runs Claude Code's interactive mode (cliSession.interactive).
 	interactive bool
+	// agent is "" for Claude Code, else the agent kin-worker agent-tui runs.
+	agent string
 }
 
 // cliModeInteractive is the envelope's cli_mode for Claude Code's interactive mode.
@@ -754,7 +777,7 @@ func (s *cliSession) matches(o sessionOptions) bool {
 		// thinking off is a start flag; an effort level moves in place, but
 		// Claude Code's own default can't be asked back once one is set
 		s.thinkOff == o.thinkOff && (s.effort != "") == (o.effort != "") &&
-		s.display == o.display && s.interactive == o.interactive &&
+		s.display == o.display && s.interactive == o.interactive && s.agent == o.agent &&
 		// the interactive mode takes no apply_flag_settings: a new level is a
 		// new process on the same transcript (--resume keeps the conversation)
 		(!s.interactive || s.effort == o.effort)
@@ -826,6 +849,9 @@ func (s *cliSession) busy() bool {
 }
 
 func startSession(cfg config.Config, key string, options sessionOptions) (*cliSession, error) {
+	if options.agent != "" {
+		return startAgentSession(cfg, key, options)
+	}
 	model, system, maxTokens := options.model, options.system, options.maxTokens
 	executable := strings.TrimSpace(cfg.ClaudeExecutable)
 	if executable == "" {

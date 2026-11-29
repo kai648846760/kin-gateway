@@ -14,7 +14,8 @@ import {
   writeCodexKernelConfig,
 } from '../transport/codex-kernel-supervisor.mjs'
 import { runtimeKind, isKvmRuntime } from './runtime-kind.mjs'
-import { getVm, listVms, isCodexVm, persistVmRuntime } from './vm-registry.mjs'
+import { getVm, listVms, persistVmRuntime } from './vm-registry.mjs'
+import { isClaudeVm, slotAgent, usesHostCodexKernel } from './vm-kind.mjs'
 import { resolveInferenceEngine } from './slot-engine.mjs'
 import {
   containerName,
@@ -53,7 +54,7 @@ export async function startSlotReady(vm, projectRoot, opts = {}) {
 }
 
 async function startSlotReadyAdmitted(vm, projectRoot, opts) {
-  const codex = isCodexVm(vm)
+  const codex = usesHostCodexKernel(vm)
   if (codex && !slotHost(vm).supports('codex')) return unsupportedOnHost('codex')
   const boot = await (opts.ops?.startSlot || startSlot)(vm, projectRoot, opts)
   if (!boot?.ok) return boot
@@ -68,7 +69,7 @@ async function startSlotReadyAdmitted(vm, projectRoot, opts) {
 }
 
 export async function stopSlot(vm) {
-  if (isCodexVm(vm)) stopCodexKernel(vm.id)
+  if (usesHostCodexKernel(vm)) stopCodexKernel(vm.id)
   if (vm?.desktop?.enabled === true) await quietDesktop(vm, stopSlotDesktop)
   return slotHost(vm).stop(vm)
 }
@@ -104,7 +105,7 @@ async function reloadSlotReadyAdmitted(vm, projectRoot, opts) {
   if (!boot?.ok) return boot
   persistVmRuntime(projectRoot, vm.id, boot.runtime)
   followSlotDesktop(getVm(projectRoot, vm.id) || vm)
-  if (isCodexVm(vm)) {
+  if (usesHostCodexKernel(vm)) {
     // The GPT container holds identity/egress; the actual inference process is
     // in the control plane. Reusing its health would keep the old proxy/client.
     const stop = opts.ops?.stopCodexKernelAndWait || stopCodexKernelAndWait
@@ -118,7 +119,7 @@ async function reloadSlotReadyAdmitted(vm, projectRoot, opts) {
     }
   }
   const attached = await attachInferenceRuntime(boot, vm, projectRoot, opts)
-  if (isCodexVm(vm) && attached.rust?.ok === false) {
+  if (usesHostCodexKernel(vm) && attached.rust?.ok === false) {
     return { ...attached, ok: false, code: attached.rust.code, error: attached.rust.error }
   }
   return attached
@@ -147,7 +148,7 @@ export async function ensureSlotInferenceRuntime(vm, projectRoot, opts = {}) {
 async function ensureSlotInferenceRuntimeAdmitted(vm, projectRoot, opts) {
   const { routing } = opts
   const eager = routing?.inference?.eager_start !== false
-  if (isCodexVm(vm)) {
+  if (usesHostCodexKernel(vm)) {
     if (!eager) return { ok: true, skipped: true, reason: 'eager_start_off', engine: 'codex' }
     const write = opts.ops?.writeCodexKernelConfig || writeCodexKernelConfig
     const start = opts.ops?.ensureCodexKernel || ensureCodexKernel
@@ -173,6 +174,10 @@ async function ensureSlotInferenceRuntimeAdmitted(vm, projectRoot, opts) {
     }
     return { ok: true, engine: 'codex', kernel }
   }
+  // An agent slot's worker runs without a Claude credential: its CLI signs in
+  // inside the slot (the panel terminal), and the worker must be up to serve it.
+  const agent = slotAgent(vm)
+  if (agent) opts = { ...opts, allowMissingCredential: true }
   if (!eager && opts.allowMissingCredential !== true) return { ok: true, skipped: true, reason: 'eager_start_off' }
   const engine = resolveInferenceEngine(vm, routing)
   if (engine !== 'open') return { ok: true, skipped: true, reason: 'engine_not_open', engine }
@@ -233,8 +238,8 @@ export function slotExec(projectRoot, vm) {
 export async function switchSlotInferenceEngine(vm, projectRoot, engine, { timeoutMs = 8000, ops = {} } = {}) {
   if (!vm?.id || !projectRoot) return { ok: false, code: 'vm_required', error: 'vm required' }
   if (!slotHost(vm).supports('engine_switch')) return unsupportedOnHost('engine_switch')
-  if (isCodexVm(vm)) {
-    return { ok: false, code: 'gpt_engine_forbidden', error: 'GPT slots do not use the Messages worker' }
+  if (!isClaudeVm(vm)) {
+    return { ok: false, code: 'gpt_engine_forbidden', error: 'GPT / agy slots do not switch the Claude inference engine' }
   }
   if (engine !== 'open') {
     return { ok: false, code: 'invalid_inference_engine', error: 'inference engine must be open' }
@@ -308,7 +313,7 @@ export async function switchInheritedInferenceEngines({
     .filter(
       (vm) =>
         vm &&
-        !isCodexVm(vm) &&
+        isClaudeVm(vm) &&
         slotHost(vm).supports('engine_switch') &&
         !Object.prototype.hasOwnProperty.call(vm, 'inference_engine'),
     )

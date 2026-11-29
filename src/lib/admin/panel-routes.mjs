@@ -47,7 +47,8 @@ import { RefusalDeviceBlocksRepo } from '../db/repos/refusal-device-blocks-repo.
 import { requestDashboardBackfill } from '../db/pg/dashboard-aggregator.mjs'
 import { RefusalSessionBlocksRepo } from '../db/repos/refusal-session-blocks-repo.mjs'
 import { SettingsRepo } from '../db/repos/settings-repo.mjs'
-import { parseCodexImportPayload, upsertCodexAccount, readCodexAccounts } from '../vm/codex-slot.mjs'
+import { parseCodexImportPayload, upsertCodexAccount, readCodexAccounts, writeCodexAccounts } from '../vm/codex-slot.mjs'
+import { writeCodexCliAuth } from '../vm/agent-slot.mjs'
 import { generateAuthUrl, exchangeAuthCode, normalizeOauthFlavor } from '../oauth/oauth-auth-url.mjs'
 import { sessionKeyToOAuth, panelImportErrorPayload } from '../oauth/cookie-auth.mjs'
 import { enrichOauthIdentity } from '../oauth/oauth-identity.mjs'
@@ -191,7 +192,7 @@ import {
 import { fillVmTimezoneFromExit, syncVmTimezoneFromProxy } from '../vm/proxy-timezone.mjs'
 import { proxyScheme } from '../vm/proxy-pool.mjs'
 import { validTimezone } from '../core/timezone.mjs'
-import { stampVmKind, isCodexVm } from '../vm/vm-kind.mjs'
+import { codexDriver, stampVmKind, isClaudeVm, isCodexVm, slotAgent, usesHostCodexKernel } from '../vm/vm-kind.mjs'
 import { parseAllowedModelsPatch } from '../pool/slot-model-gate.mjs'
 import { parseScheduleLevelInput, manualScheduleLevelOf } from '../pool/credential-weight.mjs'
 import { parseActiveHoursInput } from '../pool/active-hours.mjs'
@@ -470,7 +471,30 @@ async function commitImportedCodexVm({
 }) {
   const wasCodex = isCodexVm(existing)
   const previousPolicy = existing.policy && typeof existing.policy === 'object' ? existing.policy : {}
-  const saved = upsertCodexAccount(cfg.paths.project, existing.id, account, { replaceCredentials: true })
+  // On the Codex CLI driver the grant goes into the slot's ~/.codex/auth.json, which the CLI
+  // refreshes itself. It must not also sit in codex-credentials.json: the control plane would
+  // refresh the same refresh token and leave the CLI's copy dead.
+  const cliDriver = codexDriver() !== 'kernel'
+  let saved
+  if (cliDriver) {
+    stampVmKind(existing, { platform: 'openai', family: 'codex' })
+    const auth = writeCodexCliAuth(cfg.paths.project, existing, {
+      access_token: account.access_token,
+      refresh_token: account.refresh_token,
+      id_token: account.id_token,
+      account_id: account.chatgpt_account_id,
+      api_key: account.api_key,
+    })
+    writeCodexAccounts(cfg.paths.project, existing.id, [])
+    saved = {
+      ...account,
+      email: auth?.email || account.email || null,
+      chatgpt_account_id: auth?.chatgpt_account_id || account.chatgpt_account_id || null,
+      expires_at: auth?.expires_at || account.expires_at || null,
+    }
+  } else {
+    saved = upsertCodexAccount(cfg.paths.project, existing.id, account, { replaceCredentials: true })
+  }
   existing.platform = 'openai'
   existing.family = 'codex'
   existing.codex_kernel = true
@@ -518,6 +542,7 @@ async function commitImportedCodexVm({
   }
   let catalog = null
   try {
+    if (cliDriver) throw new Error('the Codex CLI keeps its own catalog')
     catalog = await syncCodexCatalog({
       projectRoot: cfg.paths.project,
       vmId: existing.id,
@@ -730,7 +755,7 @@ export function createPanelHandler(ctx) {
     // ago). Refresh it now, before the first /usage probe makes the CLI try its
     // own refresh, and say plainly when the refresh token is no longer valid.
     let credentialWarning = null
-    if (!startError && !isCodexVm(vm) && vm?.claude?.has_refresh && needsRefresh(vm?.claude?.expires_at)) {
+    if (!startError && isClaudeVm(vm) && vm?.claude?.has_refresh && needsRefresh(vm?.claude?.expires_at)) {
       const refreshed = await refreshWorkerCredentialForVm({
         vmId: id,
         vmPath: path.join(cfg.paths.project, 'vms', `${id}.json`),
@@ -1179,11 +1204,11 @@ export function createPanelHandler(ctx) {
     try {
       const saved = persistSlotEnginePolicy(cfg.paths.project, id, patch)
       if (!saved) return { ok: false, id, code: 'vm_not_found', error: 'vm not found' }
-      if (!isCodexVm(saved) && workerConfigChanged) {
+      if (!usesHostCodexKernel(saved) && workerConfigChanged) {
         const write = ctx.kernelPolicyOps?.writeKernelConfig || writeKernelConfig
         write(cfg.paths.project, saved, { routing: ctx.routingConfig, timezone: saved.timezone })
       }
-      if (!isCodexVm(saved) && workerConfigChanged && current.status === 'running' && !switched) {
+      if (!usesHostCodexKernel(saved) && workerConfigChanged && current.status === 'running' && !switched) {
         const restarted = await (ctx.kernelPolicyOps?.restartRustKernel || restartRustKernel)(slotExec(cfg.paths.project, saved)).catch(
           (error) => ({ ok: false, error: String(error?.message || error).slice(0, 200) }),
         )
@@ -5055,6 +5080,17 @@ export function createPanelHandler(ctx) {
         if (nodeId) vm.node_id = nodeId
         stampVmKind(vm, body)
         if (!codexCreate) vm.dataplane = 'open'
+        // Codex / agy CLIs ship in the local container images only.
+        if (slotAgent(vm) && (nodeId || runtime === RUNTIME_KVM)) {
+          releasePlacement()
+          return json(res, 400, {
+            ok: false,
+            error: {
+              code: 'agent_slot_local_docker_only',
+              message: 'Codex / agy 槽目前只支持本机容器形态（不支持集群节点和 KVM）',
+            },
+          })
+        }
         const openaiPolicy = normalizeOpenAIQuotaPolicy(ctx.routingConfig?.codex?.quota)
         const explicitConcurrency =
           Object.prototype.hasOwnProperty.call(body, 'max_concurrency') ||
@@ -6281,7 +6317,7 @@ export function createPanelHandler(ctx) {
         // listVms rows are summaries (no raw `claude` block): pick by summary, then load the record.
         const requested =
           String(payload.vm_id || '').trim() ||
-          listVms(cfg.paths.project).find((item) => !isCodexVm(item) && item.has_token && item.status === 'running')
+          listVms(cfg.paths.project).find((item) => isClaudeVm(item) && item.has_token && item.status === 'running')
             ?.id ||
           ''
         const vm = requested ? getVm(cfg.paths.project, requested) : null

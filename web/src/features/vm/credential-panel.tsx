@@ -36,6 +36,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { dashboardQueryOptions } from '@/features/overview/queries'
 import { ClaudeLogin } from '@/features/vm/claude-login'
 import { CodexCredentialPanel } from '@/features/vm/codex-credential-panel'
+import { AgentLogin } from '@/features/vm/agent-login'
 import { ConvertOauthToSetupButton } from '@/features/vm/convert-oauth-button'
 import { vmQueryOptions } from '@/features/vm/queries'
 
@@ -133,6 +134,9 @@ export function CredentialPanel({
 }) {
   if (importSurfaceFor(vm) === 'codex') {
     return <CodexCredentialPanel vm={vm} onCommitted={onCommitted} />
+  }
+  if (importSurfaceFor(vm) === 'agy') {
+    return <AgyCredentialPanel vm={vm} />
   }
   return (
     <ClaudeCredentialPanel
@@ -514,5 +518,17 @@ function ClaudeCredentialPanel({
         </div>
       )}
     </div>
+  )
+}
+
+/** agy 槽：只有槽内 agy 自己的 Google 登录（凭证留在槽位，不导入面板）。 */
+function AgyCredentialPanel({ vm }: { vm: Vm }) {
+  const qc = useQueryClient()
+  return (
+    <AgentLogin
+      vm={vm}
+      agent='agy'
+      onLogin={() => void qc.invalidateQueries()}
+    />
   )
 }

@@ -348,6 +348,19 @@ func (s *cliSession) turn(ctx context.Context, input any, deliver func(), effort
 				if message, ok := value["message"].(map[string]any); ok {
 					state.lastAssistant = message
 				}
+			case "agent_rate_limits":
+				// an agent's (Codex's) rate-limit windows as the headers its
+				// own API reply carries (agenttui)
+				if raw, ok := value["headers"].(map[string]any); ok && len(raw) > 0 {
+					headers := make(map[string]string, len(raw))
+					for k, v := range raw {
+						headers[k] = stringValue(v)
+					}
+					s.setRateHeaders(headers)
+					if err := state.send(map[string]any{"type": "response_headers", "headers": headers}); err != nil {
+						return nil, err
+					}
+				}
 			case "rate_limit_event":
 				// Claude Code reports the account's live 5h / 7d usage after a
 				// request; hand it to the control plane as the Anthropic

@@ -13,6 +13,10 @@ import {
   writeCodexAccounts,
 } from '../../src/lib/vm/codex-slot.mjs'
 
+// These cover the host-side Codex kernel driver (KIN_CODEX_DRIVER=kernel); the
+// default Codex CLI driver is covered in agent-slots.test.mjs.
+process.env.KIN_CODEX_DRIVER = 'kernel'
+
 test('parseCodexCredentialInput accepts Codex CLI auth.json', () => {
   const parsed = parseCodexCredentialInput({
     tokens: {

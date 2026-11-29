@@ -11,7 +11,7 @@ import { THINKING_DISPLAY_MODES } from '../protocol/thinking.mjs'
 import { normalizeRedaction } from '../redaction/policy.mjs'
 import { redactionStatus } from '../redaction/runtime.mjs'
 import { readSlotProcessStatus } from '../vm/slot-process-status.mjs'
-import { openaiUsageAccountId } from '../vm/codex-slot.mjs'
+import { openaiUsageAccountId, readCodexAccounts } from '../vm/codex-slot.mjs'
 import os from 'node:os'
 import { usagePoolEnabled, usageRead } from '../db/sqlite-pool.mjs'
 import path from 'node:path'
@@ -25,6 +25,7 @@ import {
   migrateVmSchedule,
   persistAccountTier,
 } from '../vm/vm-registry.mjs'
+import { slotAgent } from '../vm/vm-kind.mjs'
 import {
   clearRecoverableVmCooldown,
   markVmRefreshError,
@@ -1126,6 +1127,22 @@ export async function buildProbeOne({
         code: ErrorCode.VM_NOT_FOUND,
         message: `VM '${id}' not found`,
         status: 404,
+      }),
+    )
+  }
+  // Codex / agy slots signed in through their own CLI: nothing here can read the account
+  // without touching the CLI's sign-in. Codex's windows arrive with every answer instead.
+  const agent = slotAgent(vm)
+  if (agent === 'agy' || (agent === 'codex' && !readCodexAccounts(cfg.paths.project, id).length)) {
+    return fail(
+      makeError({
+        type: ErrorType.INVALID_REQUEST,
+        code: 'agent_probe_unsupported',
+        message:
+          agent === 'agy'
+            ? 'agy 槽没有额度探测：用量看请求日志'
+            : 'Codex CLI 登录的槽不单独探测额度：每次请求后从 Codex 的回答里读取 5 小时 / 7 天用量',
+        status: 409,
       }),
     )
   }

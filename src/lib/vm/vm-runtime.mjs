@@ -14,7 +14,7 @@ import { slotHost } from './slot-host.mjs'
 import { maxRequestBytes, readRoutingConfigFile, streamIdleTimeoutMs } from '../core/config.mjs'
 import { US_TIMEZONES, validTimezone } from '../core/timezone.mjs'
 import { runtimeKind, isKvmRuntime, RUNTIME_KVM } from './runtime-kind.mjs'
-import { isCodexVm } from './vm-kind.mjs'
+import { isCodexVm, usesHostCodexKernel } from './vm-kind.mjs'
 import { workerPaths as transportWorkerPaths } from '../transport/go-worker-client.mjs'
 import { ensureSlotClaudeOwnership, chownSlotRuntimeFile, replaceSlotOwnedFile } from '../oauth/oauth-credentials.mjs'
 import { ensureGuestMachineIdFile } from '../identity/workstation-fingerprint.mjs'
@@ -331,13 +331,16 @@ export const CODEX_SLOT_ROLE = 'codex'
  * few minutes under `--restart unless-stopped`.
  */
 export function slotContainerCommand(vm) {
-  if (isCodexVm(vm)) return ['sleep', 'infinity']
+  // GPT slots on the Codex CLI (the default driver) run kin-worker like Claude slots.
+  if (usesHostCodexKernel(vm)) return ['sleep', 'infinity']
   return ['/usr/local/bin/kin-worker', 'serve', '--config', '/run/kin/worker.json']
 }
 
 /** A GPT slot container created before CODEX_SLOT_ROLE still runs kin-kernel as PID 1. */
 function codexContainerStale(existing, vm) {
-  return !!existing && isCodexVm(vm) && existing.role !== CODEX_SLOT_ROLE
+  if (!existing || !isCodexVm(vm)) return false
+  // The container's PID 1 must match the driver: idle for the host kernel, kin-worker for the CLI.
+  return usesHostCodexKernel(vm) ? existing.role !== CODEX_SLOT_ROLE : existing.role === CODEX_SLOT_ROLE
 }
 
 export function containerHasKernelMount(name) {
@@ -620,7 +623,7 @@ async function reloadSlotWorkerAdmitted(vm, projectRoot, { routing }) {
  */
 export function slotKernelAlive(existing, paths, vm) {
   if (isKvmRuntime(vm) || existing?.runtime === 'kvm') return true
-  if (isCodexVm(vm) && existing?.role === CODEX_SLOT_ROLE) return true
+  if (usesHostCodexKernel(vm) && existing?.role === CODEX_SLOT_ROLE) return true
   return fs.existsSync(paths.socket)
 }
 
@@ -1156,7 +1159,7 @@ async function startVmRuntimeAdmitted(
     })
     return { ok: true, action: 'already-running', runtime: vm.runtime }
   }
-  const codex = isCodexVm(vm)
+  const codex = usesHostCodexKernel(vm)
   const wrapKernel = false
   const kernelBin = null
   const mountKernel = false

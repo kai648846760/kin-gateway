@@ -179,7 +179,8 @@ function maxTokensOf(body) {
 export function isOpenaiPlatformModel(inbound, body) {
   const model = body?.model ?? inbound?.model
   const platform = detectInboundPlatform(model)
-  return platform.ok === true && platform.platform === 'openai'
+  // gpt-* and the agy (Gemini) slots: only Claude requests are distilled
+  return platform.ok === true && platform.platform !== 'anthropic'
 }
 
 export function extractStructure(inbound, body) {

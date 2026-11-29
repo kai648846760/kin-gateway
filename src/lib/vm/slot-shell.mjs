@@ -13,10 +13,11 @@ import crypto from 'node:crypto'
 import { WebSocketServer } from 'ws'
 import { execCapture, execDetached, inspectExec, openExecTty, resizeExec } from '../cluster/docker-remote.mjs'
 import { slotHost } from './slot-host.mjs'
-import { isCodexVm } from './vm-kind.mjs'
+import { slotAgent, usesHostCodexKernel } from './vm-kind.mjs'
 import { isKvmRuntime } from './runtime-kind.mjs'
 import { slotExecCmd, slotExecContainer } from './slot-exec.mjs'
-import { getVm } from './vm-registry.mjs'
+import { clearUnschedulable, getVm } from './vm-registry.mjs'
+import { AGY_MODELS_CMD, agentAuth, agentLoginLaunch, agentShellEnv, parseAgyModels, persistAgyModels } from './agent-slot.mjs'
 import {
   assertAuthLoginReady,
   nativeLoginLaunch,
@@ -312,12 +313,14 @@ export function createSlotShell({
   async function issueTicket(vmId, { login = false } = {}) {
     const vm = getVm(projectRoot, vmId)
     if (!vm) return refuse(404, 'vm_not_found', 'vm not found')
-    if (isCodexVm(vm)) return refuse(409, 'no_container', 'GPT 槽没有容器，无法打开终端')
+    if (usesHostCodexKernel(vm)) return refuse(409, 'no_container', 'GPT 槽没有容器，无法打开终端')
     if (slotHost(vm).native) return refuse(409, 'native_node_unsupported', '此节点不支持 VM 终端')
     if (login && (!hasBoundExit(vm.proxy) || proxyBlockedReason(vm.proxy))) {
       return refuse(409, 'proxy_required', '请先为槽位绑定可用出口，再生成授权链接')
     }
-    if (login && activeLogins.has(vm.id)) return refuse(409, 'login_in_progress', '该槽已有原生 CC 登录会话')
+    if (login && activeLogins.has(vm.id)) {
+      return refuse(409, 'login_in_progress', slotAgent(vm) ? '该槽已有登录会话' : '该槽已有原生 CC 登录会话')
+    }
     if (sessions >= MAX_SESSIONS) return refuse(429, 'shell_limit', `终端会话已达上限 ${MAX_SESSIONS}`)
     const now = Date.now()
     for (const [t, v] of tickets) if (v.exp <= now) tickets.delete(t)
@@ -353,7 +356,7 @@ export function createSlotShell({
       return true
     }
     const vm = getVm(projectRoot, vmId)
-    if (!vm || isCodexVm(vm)) {
+    if (!vm || usesHostCodexKernel(vm)) {
       rejectUpgrade(socket, 404, 'Not Found')
       return true
     }
@@ -395,6 +398,8 @@ export function createSlotShell({
     let lastSyncError = ''
     const sessionCli = terminalClaudeBin(vm)
     const configDir = `/tmp/kin-auth-${token}`
+    // '' for Claude Code; 'codex' / 'agy' for an agent slot, whose CLI signs in by itself
+    const agent = slotAgent(vm) || ''
     let released = false
     const release = () => {
       if (released) return
@@ -483,7 +488,9 @@ export function createSlotShell({
       if (size.login && (!hasBoundExit(vm.proxy) || proxyBlockedReason(vm.proxy))) {
         throw new Error('槽位未绑定可用出口')
       }
-      if (size.login) await checkClaude(projectRoot, vm)
+      if (agent) {
+        // the agent's CLI is in the slot image; its sign-in lives in the slot home
+      } else if (size.login) await checkClaude(projectRoot, vm)
       else {
         try {
           await checkClaude(projectRoot, vm)
@@ -497,12 +504,18 @@ export function createSlotShell({
         release()
         return
       }
-      const launch = size.login ? nativeLoginLaunch(sessionCli, configDir) : panelShellLaunch(sessionCli)
+      const launch = size.login
+        ? agent
+          ? agentLoginLaunch(agent)
+          : nativeLoginLaunch(sessionCli, configDir)
+        : panelShellLaunch(sessionCli)
       const env = [
         'TERM=xterm-256color',
         'HOME=/home/kincli',
         `${SESSION_ENV}=${token}`,
-        ...(size.login ? launch.env : ['CLAUDE_CONFIG_DIR=/home/kincli/.claude', `${RC_ENV}=${launch.rc}`]),
+        ...(size.login
+          ? launch.env
+          : ['CLAUDE_CONFIG_DIR=/home/kincli/.claude', `${RC_ENV}=${launch.rc}`, ...agentShellEnv(agent)]),
       ]
       const kvm = isKvmRuntime(vm)
       const { Cmd, User } = slotExecCmd(vm, launch.cmd, {
@@ -534,7 +547,7 @@ export function createSlotShell({
     }
     // ConsoleSize on exec start is API >= 1.42; resize covers older daemons.
     resize(size.cols, size.rows)
-    if (!size.login) {
+    if (!size.login && !agent) {
       syncTimer = setInterval(() => void sync(), CREDENTIAL_SYNC_INTERVAL_MS)
       syncTimer.unref()
     }
@@ -557,6 +570,8 @@ export function createSlotShell({
       })
       if (inspectStalled) {
         sendError(LOGIN_COMMIT_TIMEOUT_MESSAGE)
+      } else if (size.login && agent) {
+        await finishAgentLogin(info)
       } else if (size.login && Number.isInteger(info?.ExitCode) && info.ExitCode !== 0 && info.ExitCode !== 124) {
         // `claude auth login` exited non-zero: it already printed why (code not
         // accepted, expired, cancelled); nothing was written to import.
@@ -601,6 +616,39 @@ export function createSlotShell({
       await closeExec()
       send(JSON.stringify({ t: 'exit', code: info?.ExitCode ?? null }))
       ws.close(1000)
+    }
+    /**
+     * `codex login --device-auth` / `agy acp --login` ended. The CLI wrote its own
+     * sign-in into the slot home (bind-mounted here); it stays the CLI's. The slot
+     * becomes schedulable, and an agy slot's model list is read once.
+     */
+    async function finishAgentLogin(info) {
+      const name = agent === 'agy' ? 'agy' : 'Codex'
+      if (Number.isInteger(info?.ExitCode) && info.ExitCode !== 0) {
+        sendError(`${name} 登录没有成功（退出码 ${info.ExitCode}，原因见上方终端）。可以重新打开「终端登录」再试`)
+        return
+      }
+      const current = getVm(projectRoot, vm.id)
+      const auth = current ? agentAuth(projectRoot, current) : null
+      if (!auth?.has_token) {
+        sendError(`${name} 登录命令已结束，但槽位里没有找到登录凭证，请重新登录`)
+        return
+      }
+      try {
+        clearUnschedulable(projectRoot, vm.id, { by: 'credential_import' })
+      } catch (err) {
+        logger.warn?.(`[slot-shell] ${vm.id} clear unschedulable after ${name} login: ${err?.message || err}`)
+      }
+      if (agent === 'agy') {
+        try {
+          const listed = await loginDeadline(capture(AGY_MODELS_CMD, { maxOutputBytes: 64_000 }), 45_000)
+          const models = parseAgyModels(listed?.stdout)
+          if (models.length) persistAgyModels(projectRoot, vm.id, models)
+        } catch (err) {
+          logger.warn?.(`[slot-shell] ${vm.id} agy models: ${err?.message || err}`)
+        }
+      }
+      send(JSON.stringify({ t: 'login', ok: true, agent, email: auth.email || null }))
     }
     session.stream.on('data', (chunk) => send(chunk))
     session.stream.on('end', onEnd)

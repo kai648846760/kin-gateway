@@ -6,6 +6,10 @@ import path from 'node:path'
 import { createPanelHandler } from '../../src/lib/admin/panel-routes.mjs'
 import { ProxyPool } from '../../src/lib/vm/proxy-pool.mjs'
 
+// Codex here is the host-side Codex kernel driver (KIN_CODEX_DRIVER=kernel); the default
+// Codex CLI driver is covered in agent-slots.test.mjs.
+process.env.KIN_CODEX_DRIVER = 'kernel'
+
 function seed(root, vm) {
   const dir = path.join(root, 'vms')
   fs.mkdirSync(dir, { recursive: true })

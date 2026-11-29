@@ -20,7 +20,7 @@ import { cacheTtlFromRouting, normalizeCacheTtl } from '../protocol/cache-ttl.mj
 import { thinkingDisplayMode } from '../protocol/thinking.mjs'
 import { getModelPolicy } from '../protocol/model-policy.mjs'
 import { setVmSchedulable, listVms, getVm } from '../vm/vm-registry.mjs'
-import { isCodexVm } from '../vm/vm-kind.mjs'
+import { isClaudeVm, isCodexVm } from '../vm/vm-kind.mjs'
 import { isKvmRuntime, runtimeKind } from '../vm/runtime-kind.mjs'
 import { slotExecArgv } from '../vm/slot-exec.mjs'
 import {
@@ -815,7 +815,7 @@ export function writeKernelConfig(
   const dataplane = 'open'
   const host = slotHost(record)
   // Keep the Claude home initialized for login-compatible credential storage.
-  if (host.kind === 'local' && !isCodexVm(record)) {
+  if (host.kind === 'local' && isClaudeVm(record)) {
     try {
       const fixed = repairClaudeConfigFromBackup(homeDir)
       if (fixed.repaired)
