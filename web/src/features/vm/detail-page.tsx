@@ -518,7 +518,7 @@ function VmDetailBody({
                     act(isAgyVm(vm) ? '/agy-quota/refresh' : '/openai-quota/refresh', {})
                   }
                 >
-                  刷新额度
+                  主动查询
                 </Button>
               ) : (
                 <Button

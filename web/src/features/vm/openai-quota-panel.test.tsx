@@ -162,7 +162,7 @@ describe('OpenaiQuotaPanel and OpenaiQuotaActions', () => {
     expect(panelHtml).toContain('2 分钟前')
     expect(panelHtml).toContain('重置券')
     expect(panelHtml).toContain('0 张')
-    expect(panelHtml).toContain('刷新额度和积分')
+    expect(panelHtml).toContain('主动查询')
     expect(panelHtml).toContain('使用重置券')
     expect(panelHtml).not.toContain('查询重置券')
 
@@ -172,7 +172,7 @@ describe('OpenaiQuotaPanel and OpenaiQuotaActions', () => {
     expect(actionsHtml).toContain('62,408.90 积分')
     expect(actionsHtml).toContain('可用于续跑（2 分钟前）')
     expect(actionsHtml).toContain('重置券 0 张')
-    expect(actionsHtml).toContain('刷新额度和积分')
+    expect(actionsHtml).toContain('主动查询')
     expect(actionsHtml).toContain('使用重置券')
     expect(actionsHtml).not.toContain('券查询')
   })

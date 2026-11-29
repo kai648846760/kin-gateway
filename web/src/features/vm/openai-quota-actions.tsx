@@ -171,7 +171,7 @@ export function OpenaiQuotaActions({
             <RefreshCw
               className={cn('size-3', queryQuota.isPending && 'animate-spin')}
             />
-            {queryQuota.isPending ? '刷新中' : '刷新额度和积分'}
+            {queryQuota.isPending ? '查询中' : '主动查询'}
           </Button>
           <Button
             size='sm'

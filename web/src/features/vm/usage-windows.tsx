@@ -23,8 +23,11 @@ export const METRIC_ROW = 'h-5'
 const MUTED_NUM = 'text-[color:var(--text-tertiary)]'
 
 // 标签列放得下「FABLE」，倒计时列放得下「6d23h59m」，都不截断。
-const WINDOW_GRID =
-  'grid grid-cols-[2.75rem_minmax(2.5rem,1fr)_2.25rem_3.75rem] items-center gap-x-1.5'
+// 所有窗口行共用一张网格：标签列按最长的标签定宽（Claude 的 5H / 7D 很短，
+// Antigravity 的「Claude & GPT」这类模型组名长），条、百分比、倒计时上下对齐。
+const WINDOWS_GRID =
+  'grid grid-cols-[minmax(2.75rem,max-content)_minmax(2.5rem,1fr)_2.25rem_3.75rem] content-start items-center gap-x-1.5 gap-y-1'
+const WINDOW_ROW = 'col-span-full grid grid-cols-subgrid items-center'
 
 function WindowRow({
   w,
@@ -45,8 +48,11 @@ function WindowRow({
       : undefined
   const pct = w.pct
   return (
-    <div className={cn(WINDOW_GRID, METRIC_ROW)}>
-      <span className='text-xs font-medium whitespace-nowrap text-muted-foreground'>
+    <div className={cn(WINDOW_ROW, METRIC_ROW)}>
+      <span
+        className='max-w-[6.5rem] truncate text-xs font-medium whitespace-nowrap text-muted-foreground'
+        title={w.label}
+      >
         {w.label}
       </span>
       {w.note ? (
@@ -195,7 +201,7 @@ export function VmUsageWindows({
 }) {
   const hasToken = Boolean(vm.has_token)
   return (
-    <div className={cn('grid min-w-0 gap-1', className)}>
+    <div className={cn('min-w-0', WINDOWS_GRID, className)}>
       {vmWindows(vm).map((w) => (
         <WindowRow
           key={w.key}
@@ -205,7 +211,11 @@ export function VmUsageWindows({
           quiet={quiet}
         />
       ))}
-      {quotaActions ? <VmQuotaActions vm={vm} now={now} /> : null}
+      {quotaActions ? (
+        <div className='col-span-full'>
+          <VmQuotaActions vm={vm} now={now} />
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -367,7 +377,10 @@ export function VmUsageWindowsInline({ vm, now }: { vm: Vm; now: number }) {
             }
           >
             <div className='flex items-baseline justify-between gap-1 text-[11px]'>
-              <span className='font-medium text-muted-foreground'>
+              <span
+                className='min-w-0 truncate font-medium text-muted-foreground'
+                title={w.label}
+              >
                 {w.label}
               </span>
               {w.note ? null : (

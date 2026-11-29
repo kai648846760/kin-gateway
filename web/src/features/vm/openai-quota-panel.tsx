@@ -211,7 +211,7 @@ export function OpenaiQuotaPanel({
             disabled={busy}
             onClick={() => queryQuota.mutate()}
           >
-            {queryQuota.isPending ? '刷新中…' : '刷新额度和积分'}
+            {queryQuota.isPending ? '查询中…' : '主动查询'}
           </Button>
           <Button
             size='sm'

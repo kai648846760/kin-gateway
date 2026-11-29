@@ -85,7 +85,7 @@ export function AgentUsageCard({ vm }: { vm: Vm }) {
             <RefreshCw
               className={refresh.isPending ? 'size-3.5 animate-spin' : 'size-3.5'}
             />
-            刷新
+            主动查询
           </Button>
         ) : null}
       </CardHeader>
@@ -116,7 +116,7 @@ export function AgentUsageCard({ vm }: { vm: Vm }) {
             {vm.has_token
               ? kind === 'agy' && vm.agy_quota?.error
                 ? `读取失败：${vm.agy_quota.error}`
-                : '还没有读数：点「刷新」读一次（之后每几分钟自动读）。'
+                : '还没有读数：点「主动查询」读一次（之后每几分钟自动读）。'
               : '登录后显示。'}
           </p>
         ) : null}
@@ -174,7 +174,7 @@ export function AgyQuotaPanel({ vm }: { vm: Vm }) {
           {vm.has_token
             ? vm.agy_quota?.error
               ? `读取失败：${vm.agy_quota.error}`
-              : '还没有读数：点「刷新额度」读一次（之后每几分钟自动读）。'
+              : '还没有读数：点「主动查询」读一次（之后每几分钟自动读）。'
             : '登录后显示。'}
         </p>
       )}
@@ -188,7 +188,7 @@ export function AgyQuotaPanel({ vm }: { vm: Vm }) {
             onClick={() => refresh.mutate()}
           >
             <RefreshCw className='size-3.5' />
-            刷新额度
+            主动查询
           </Button>
         ) : null}
         {vm.agy_quota?.checked_at ? (
@@ -217,7 +217,7 @@ export function AgyQuotaAction({ vm }: { vm: Vm }) {
       <RefreshCw
         className={refresh.isPending ? 'size-3.5 animate-spin' : 'size-3.5'}
       />
-      刷新额度
+      {refresh.isPending ? '查询中' : '主动查询'}
     </Button>
   )
 }
