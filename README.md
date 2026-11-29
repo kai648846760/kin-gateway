@@ -35,15 +35,17 @@ curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/insta
 
 脚本会安装 Docker（缺少时）、下载最新版本到 `/opt/kin-gateway`、生成 `.env` 里的随机密钥和管理员密码、在本机构建镜像并启动，最后打印面板地址和管理员账号。
 
-更新与自动更新：
+更新与自动更新（同样直接用 GitHub 上最新的脚本）：
 
 ```sh
-sudo /opt/kin-gateway/install.sh check            # 有没有新版本
-sudo /opt/kin-gateway/install.sh update           # 更新到最新版本（健康检查失败自动回滚）
-sudo /opt/kin-gateway/install.sh update --version v2.1.0
-sudo /opt/kin-gateway/install.sh auto-update off  # 关闭定时自动更新（默认开，每 6 小时检查）
-sudo /opt/kin-gateway/install.sh status
+curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo bash -s -- update                    # 更新到最新版本（健康检查失败自动回滚）
+curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo bash -s -- update --version v2.1.0   # 指定版本
+curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo bash -s -- check                     # 有没有新版本
+curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo bash -s -- auto-update off           # 关闭定时自动更新（默认开，每 6 小时检查）
+curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo bash -s -- status
 ```
+
+安装目录不是 `/opt/kin-gateway` 时加 `--dir <目录>`。面板「设置 → 关于」显示的就是这条命令，可以直接复制。安装目录里的 `install.sh` 是同一个脚本，也可以直接执行（`sudo /opt/kin-gateway/install.sh update`）。
 
 面板「设置 → 关于」里的「立即更新」也是同一个流程：面板写更新请求，宿主机上的 `kin-gateway-upgrade.path` 执行 `install.sh update`。
 

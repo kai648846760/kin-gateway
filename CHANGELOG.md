@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.28 — 2026-11-29 · 升级默认直接用 GitHub 上的脚本
+
+- **升级命令改为在线脚本**:面板「设置 → 关于」给出的升级命令、`install.sh check` 的提示和文档,都改为直接从 GitHub 取最新的 install.sh 执行:`curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo bash -s -- update [--version vX]`(安装目录不是 `/opt/kin-gateway` 时自动带上 `--dir`)。以前给的是安装目录里的 `install.sh`,那是已装版本自带的脚本,升级逻辑本身修过的问题要等升级之后才生效。面板的「立即更新」和定时自动更新仍由宿主机上的更新服务执行,流程不变。
+- 从 GitHub 执行脚本时,如果是从 fork 安装的,沿用 `.env` 里记下的仓库(`KIN_GITHUB_REPO`),不会改去主仓库找版本。
+
 ## 2.1.27 — 2026-11-29 · 新装的定时备份不再失败
 
 - **新装(Postgres 18)每次定时备份都失败**:新装默认用 Postgres 18,网关镜像里的 `pg_dump` 是 Debian 自带的 15,pg_dump 遇到比自己新的服务器直接拒绝(server version mismatch),备份记录全是失败。现在按数据库服务器的版本挑选客户端:有同版本(或更新)的 `pg_dump` / `pg_restore` 就用它;没有就改用内置的逻辑备份(`kin.pg.ndjson.gz`),同样可以在面板里还原。Postgres 15 的老安装照旧用 pg_dump 15,备份格式不变。实测 Postgres 18 上手动备份、定时备份和还原都成功。

@@ -177,7 +177,11 @@ test('update request goes to the host agent as a file; no agent → tells the ho
   const noAgent = await startHostUpgrade({ projectRoot: root, confirm: true, fetchImpl: goodFetch, now: () => 5000 })
   assert.equal(noAgent.status, 409)
   assert.equal(noAgent.error.code, 'host_upgrade_required')
-  assert.match(noAgent.error.command, /install\.sh update --version v1\.3\.180$/)
+  // The host runs the newest install.sh straight from GitHub; --dir because the fixture is not /opt/kin-gateway.
+  assert.equal(
+    noAgent.error.command,
+    `curl -fsSL https://raw.githubusercontent.com/example/kin-gateway-test/main/install.sh | sudo bash -s -- update --version v1.3.180 --dir ${root}`,
+  )
   assert.equal(fs.existsSync(path.join(dir, 'request.json')), false)
 
   fs.mkdirSync(dir, { recursive: true })

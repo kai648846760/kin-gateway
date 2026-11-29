@@ -24,8 +24,8 @@ KIN_DB_SECRET=随机生成的数据库密钥
 ## 安装脚本（推荐）
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo bash -s -- install
-sudo /opt/kin-gateway/install.sh update
+curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo bash -s -- install   # 安装
+curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo bash -s -- update    # 更新
 ```
 
 脚本把最新版本检出到 `/opt/kin-gateway`、生成 `.env` 里的随机密钥、在本机构建镜像（不从镜像仓库拉取）并启动。

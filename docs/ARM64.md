@@ -38,8 +38,8 @@ python3 deploy/prepare-arm64.py
 安装脚本按 `uname -m` 选择镜像架构：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo bash -s -- install
-sudo /opt/kin-gateway/install.sh update
+curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo bash -s -- install   # 安装
+curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo bash -s -- update    # 更新
 ```
 
 ARM64 镜像内的 Go helper 与控制面来自同一源码版本；不会从 Release 或私有仓库

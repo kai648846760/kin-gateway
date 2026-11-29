@@ -9,12 +9,15 @@
 #   curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh \
 #     | sudo bash -s -- install
 #
-# 之后（脚本已在安装目录里）:
-#   sudo /opt/kin-gateway/install.sh update            # 更新到最新版本（失败自动回滚）
-#   sudo /opt/kin-gateway/install.sh update --version v2.1.0
-#   sudo /opt/kin-gateway/install.sh check             # 只检查有没有新版本
-#   sudo /opt/kin-gateway/install.sh status
-#   sudo /opt/kin-gateway/install.sh auto-update on|off  # 定时自动更新（默认开，每 6 小时）
+# 更新（同样直接用 GitHub 上最新的脚本，失败自动回滚）:
+#   curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh \
+#     | sudo bash -s -- update                         # 更新到最新版本
+#   … | sudo bash -s -- update --version v2.1.0        # 指定版本
+#   … | sudo bash -s -- check                          # 只检查有没有新版本
+#   … | sudo bash -s -- status
+#   … | sudo bash -s -- auto-update on|off             # 定时自动更新（默认开，每 6 小时）
+# 安装目录不是 /opt/kin-gateway 时加 --dir <目录>。安装目录里的 install.sh 是同一个脚本，
+# 离线排查时也可以直接执行（例如 sudo /opt/kin-gateway/install.sh status）。
 #
 # 同一台机器上已有别的服务（例如另一套网关占了 8787 / 6379）时，首次安装可以指定端口和目录：
 #   PORT=8790 KIN_REDIS_PORT=6380 KIN_PG_PORT=5433 bash install.sh install --dir /opt/kin-dev
@@ -51,7 +54,7 @@ need_root() { [ "$(id -u)" = 0 ] || die "请用 root 运行（sudo）"; }
 env_get() { # name [file]
   local f="${2:-$INSTALL_DIR/.env}"
   [ -f "$f" ] || return 0
-  { grep -E "^$1=" "$f" || true; } | tail -n1 | cut -d= -f2- | tr -d "'\"\r"
+  { grep -E "^$1=" "$f" 2>/dev/null || true; } | tail -n1 | cut -d= -f2- | tr -d "'\"\r"
 }
 
 env_set() { # name value — only fills an empty or missing key
@@ -421,7 +424,8 @@ cmd_check() {
   latest="$(latest_tag)"
   [ -n "$latest" ] || die "读不到最新版本"
   if version_gt "${latest#v}" "${current#v}"; then
-    echo "有新版本：${current} → ${latest}（执行 $INSTALL_DIR/install.sh update）"
+    echo "有新版本：${current} → ${latest}"
+    echo "  更新：curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sudo bash -s -- update$([ "$INSTALL_DIR" = /opt/kin-gateway ] || printf ' --dir %s' "$INSTALL_DIR")"
   else
     echo "已是最新版本 ${current}"
   fi
@@ -459,6 +463,12 @@ while [ $# -gt 0 ]; do
     *) die "未知参数 $1" ;;
   esac
 done
+# Run from GitHub (curl | bash) the shell has no KIN_GITHUB_REPO; an install from a
+# fork recorded its repo in .env, so updates keep following that fork.
+if [ -z "${KIN_GITHUB_REPO:-}" ] && [ "$ACTION" != install ]; then
+  saved_repo="$(env_get KIN_GITHUB_REPO)"
+  [ -z "$saved_repo" ] || REPO="$saved_repo"
+fi
 case "$ACTION" in
   install) cmd_install ;;
   update | upgrade) cmd_update ;;

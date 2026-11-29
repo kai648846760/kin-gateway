@@ -729,7 +729,7 @@ verify_docker_migrator_image() {
   fi
   err "当前控制面镜像版本过旧，缺少 PostgreSQL 依赖（pg / ioredis）或 /opt/kin-gateway/scripts/migrate-sqlite-to-pg.mjs！"
   err "控制面尚未停止（零停机中止）。请先升级控制面后再迁移："
-  info "  sudo ${INSTALL_DIR}/install.sh update && sudo bash ${INSTALL_DIR}/deploy/replace-db-to-pg.sh"
+  info "  curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPO:-kai648846760/kin-gateway}/main/install.sh | sudo bash -s -- update --dir ${INSTALL_DIR} && sudo bash ${INSTALL_DIR}/deploy/replace-db-to-pg.sh"
   return 1
 }
 

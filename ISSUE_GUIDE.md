@@ -13,7 +13,7 @@
 
 ## 0. 提交前自查
 
-- [ ] 已升级到 [最新 Release](https://github.com/kai648846760/kin-gateway/releases)，问题仍存在（升级：`sudo /opt/kin-gateway/install.sh update`）
+- [ ] 已升级到 [最新 Release](https://github.com/kai648846760/kin-gateway/releases)，问题仍存在（升级：`curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo bash -s -- update`）
 - [ ] 已在 [Issues](https://github.com/kai648846760/kin-gateway/issues?q=is%3Aissue) 搜索过错误码 / 关键字，没有重复
 - [ ] 已对照 [CHANGELOG.md](CHANGELOG.md)，不是已知行为变更
 - [ ] 一个 Issue 只写一个问题；多个问题分开提

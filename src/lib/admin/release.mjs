@@ -199,11 +199,26 @@ export function changelogSince(entries, currentVersion) {
   })
 }
 
-export function upgradeCommand(target) {
-  if (!releaseRepo()) return ''
+const DEFAULT_INSTALL_DIR = '/opt/kin-gateway'
+
+/**
+ * Host command that runs the release's install.sh straight from GitHub, so the
+ * update logic is always the newest (the copy in the install dir is whatever the
+ * installed version shipped). `--dir` only when the install is not in the default place.
+ */
+export function hostScriptCommand(action, { target = '', root } = {}) {
+  const repo = releaseRepo()
+  if (!repo) return ''
   const tag = normalizeTag(target)
-  const flag = tag ? ` --version ${tag}` : ''
-  return `sudo ${hostInstallDir()}/install.sh update${flag}`
+  const dir = hostInstallDir(root)
+  const args = [action]
+  if (tag) args.push('--version', tag)
+  if (dir && dir !== DEFAULT_INSTALL_DIR) args.push('--dir', /^[\w./-]+$/.test(dir) ? dir : `'${dir.replace(/'/g, `'\\''`)}'`)
+  return `curl -fsSL ${installScriptUrl(repo)} | sudo bash -s -- ${args.join(' ')}`
+}
+
+export function upgradeCommand(target, root) {
+  return hostScriptCommand('update', { target, root })
 }
 
 /** Install dir as seen on the host (the container mounts it at the same path by default). */
@@ -339,8 +354,8 @@ export async function buildUpdateStatus({ projectRoot: root, currentVersion, upg
     notes: remote.release?.notes || newer[0]?.title || '',
     changelog: newer,
     needs_wrap_cli_sync: needsWrap,
-    upgrade_command: upgradeCommand(updateAvailable ? latest : ''),
-    check_command: `sudo ${hostInstallDir(root)}/install.sh check`,
+    upgrade_command: upgradeCommand(updateAvailable ? latest : '', root),
+    check_command: hostScriptCommand('check', { root }),
     repo: releaseRepo(),
     source_error: remote.error,
     ...(upgrade ? { upgrade } : {}),
@@ -400,7 +415,7 @@ export async function startHostUpgrade({
   }
   const target = requested ? requested.tag : status.latest_tag
   if (!isReleaseTag(target)) return { status: 400, error: { message: '无效版本', code: 'invalid_version' } }
-  const command = upgradeCommand(target)
+  const command = upgradeCommand(target, root)
   if (!confirm) return { status: 200, data: { ...status, started: false, target, command } }
   if (!status.update_available && !version) {
     return { status: 200, data: { ...status, started: false, target, command, message: 'already_latest' } }

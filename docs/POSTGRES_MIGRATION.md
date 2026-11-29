@@ -22,7 +22,7 @@ kin-gateway 支持将主数据库从嵌入式 SQLite 迁移至 **PostgreSQL**，
 存量 SQLite 部署：先更新控制面，再用下面的独立替换脚本切到 PostgreSQL：
 
 ```bash
-sudo /opt/kin-gateway/install.sh update
+curl -fsSL https://raw.githubusercontent.com/kai648846760/kin-gateway/main/install.sh | sudo bash -s -- update
 sudo bash /opt/kin-gateway/deploy/replace-db-to-pg.sh
 ```
 
