@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -188,10 +189,63 @@ func (t *turnState) finish(stopReason string) (map[string]any, error) {
 	return out, nil
 }
 
-// turn writes input (nil when the turn goes on from answered tool calls) and
-// reads the CLI until the turn ends or the model is waiting on caller tools.
-// effort, when set and not the session's, is applied before the input.
-func (s *cliSession) turn(ctx context.Context, input any, effort string, stream bool, emit func(map[string]any) error) (map[string]any, error) {
+// queuedWait is how long a turn going on from tool results waits for Claude
+// Code to say it queued the user's words sent beside the results before it
+// hands the results over. One that never says still has the words on its
+// input, ahead of the results.
+var queuedWait = 2 * time.Second
+
+// errStaleTurn: Claude Code is putting out a turn no caller asked for — words
+// a caller sent beside tool results went in as a turn of their own after the
+// reply ended. Read by the next turn, that output would answer the wrong
+// request, and every reply after it one behind. The caller's request starts
+// over in a new process from its whole history instead.
+var errStaleTurn = errors.New("Claude Code is answering a message of an earlier request")
+
+// turnTalk is the part of a turn's stream that belongs to a turn's answer.
+func turnTalk(kind string) bool {
+	return kind == "stream_event" || kind == "assistant" || kind == "result"
+}
+
+// stale reads what the CLI already printed while no turn was reading. Output
+// of a turn is a turn no caller is reading (errStaleTurn); the account's
+// rate-limit report is kept, anything else let go.
+func (s *cliSession) stale() error {
+	for {
+		select {
+		case record, ok := <-s.events:
+			if !ok {
+				return s.processError()
+			}
+			kind := stringValue(record.value["type"])
+			if turnTalk(kind) {
+				return errStaleTurn
+			}
+			if kind == "rate_limit_event" {
+				if headers := rateLimitHeaders(record.value["rate_limit_info"]); len(headers) > 0 {
+					s.setRateHeaders(headers)
+				}
+			}
+		default:
+			return nil
+		}
+	}
+}
+
+// turn writes input and reads the CLI until the turn ends or the model is
+// waiting on caller tools. effort, when set and not the session's, is applied
+// before the input.
+//
+// deliver, when set, hands over the caller's tool results the parked turn
+// goes on with; input is then the user's words the caller sent beside them
+// (nil for none). As magpie does (continueWith), the words go first, as a
+// user message of their own, and the results once Claude Code says it queued
+// them: Claude Code then gives the model the words with the results ("The
+// user sent a new message while you were working") in this turn. Results
+// first, the model could end its reply before the words were in — slow to
+// paste in the interactive mode — and Claude Code then answered them as a
+// turn of their own after the caller had its reply.
+func (s *cliSession) turn(ctx context.Context, input any, deliver func(), effort string, stream bool, emit func(map[string]any) error) (map[string]any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	select {
@@ -199,19 +253,42 @@ func (s *cliSession) turn(ctx context.Context, input any, effort string, stream 
 		return nil, s.processError()
 	default:
 	}
-	if input != nil && effort != "" && effort != s.effort && !s.interactive {
+	if deliver == nil && input != nil {
+		if err := s.stale(); err != nil {
+			return nil, err
+		}
+	}
+	if deliver == nil && input != nil && effort != "" && effort != s.effort && !s.interactive {
 		if err := s.setEffort(effort); err != nil {
 			return nil, err
 		}
 	}
+	queuedID := ""
+	var queuedBy <-chan time.Time
 	if input != nil {
-		line, err := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": input}, "parent_tool_use_id": nil, "session_id": s.nativeID})
+		message := map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": input}, "parent_tool_use_id": nil, "session_id": s.nativeID}
+		if deliver != nil {
+			queuedID = newNativeSessionID()
+			message["uuid"] = queuedID
+		}
+		line, err := json.Marshal(message)
 		if err != nil {
 			return nil, err
 		}
 		if _, err = s.stdin.Write(append(line, '\n')); err != nil {
 			return nil, fmt.Errorf("write Claude CLI input: %w", err)
 		}
+	}
+	handOver := func() {
+		if deliver != nil {
+			deliver()
+			deliver = nil
+		}
+	}
+	if queuedID != "" {
+		queuedBy = time.After(queuedWait)
+	} else {
+		handOver()
 	}
 	var names map[string]string
 	if s.tools != nil {
@@ -230,6 +307,10 @@ func (s *cliSession) turn(ctx context.Context, input any, effort string, stream 
 		case <-ctx.Done():
 			s.stop()
 			return nil, ctx.Err()
+		case <-queuedBy:
+			log.Printf("Claude Code did not say it queued the words sent beside tool results within %s; the results go on", queuedWait)
+			queuedBy = nil
+			handOver()
 		case <-notify:
 			if settle == nil {
 				settle = time.After(150 * time.Millisecond)
@@ -250,6 +331,11 @@ func (s *cliSession) turn(ctx context.Context, input any, effort string, stream 
 			}
 			value := record.value
 			switch stringValue(value["type"]) {
+			case "command_lifecycle":
+				if queuedID != "" && stringValue(value["command_uuid"]) == queuedID {
+					queuedID, queuedBy = "", nil
+					handOver()
+				}
 			case "stream_event":
 				event, ok := value["event"].(map[string]any)
 				if !ok {

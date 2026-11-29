@@ -56,9 +56,9 @@ type cliSession struct {
 	key, nativeID, model, system string
 	// effort and thinkOff are the --effort/--thinking the process runs at;
 	// effort moves in place between turns (setEffort), thinkOff does not.
-	effort      string
-	thinkOff    bool
-	display     string
+	effort   string
+	thinkOff bool
+	display  string
 	// interactive: Claude Code runs in its interactive mode in a terminal of
 	// its own (kin-worker claude-tui), counted as the CLI's own entrypoint
 	// rather than -p's. Its effort is a start flag there, never moved in place.
@@ -584,11 +584,14 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var input any
+	// deliver hands the results over inside the turn: after the words the user
+	// added beside them are in Claude Code's queue (turn, magpie #1878).
+	var deliver func()
 	if answering {
-		session.tools.deliver(results)
+		deliver = func() { session.tools.deliver(results) }
 		if len(rest) > 0 {
-			// words the user added beside the results arrive as the next user
-			// message, as Claude Code itself queues them
+			// words the user added beside the results arrive as a user message
+			// of their own, as Claude Code itself queues them
 			input = rest
 		}
 	} else {
@@ -627,7 +630,7 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	if !answering {
 		turnEffortLevel = options.effort
 	}
-	result, runErr := session.turn(ctx, input, turnEffortLevel, envelope.Stream, func(event map[string]any) error {
+	emitEvent := func(event map[string]any) error {
 		if !envelope.Stream {
 			return nil
 		}
@@ -650,7 +653,25 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 		return nil
-	})
+	}
+	result, runErr := session.turn(ctx, input, deliver, turnEffortLevel, envelope.Stream, emitEvent)
+	if errors.Is(runErr, errStaleTurn) && deliver == nil {
+		// The process is answering words of an earlier request: start over
+		// from this request's whole history, in a new process.
+		log.Printf("conversation #%s: Claude Code was answering an earlier request's words; starting over from the caller's history", key[strings.LastIndex(key, "#")+1:])
+		s.dropSession(session)
+		fresh := options
+		fresh.fresh = true
+		if session, err = s.sessionFor(key, fresh, false); err != nil {
+			writeDriverError(w, err)
+			return
+		}
+		if input, err = cliInput(payload, !session.resumed && !session.isReady()); err != nil {
+			writeDriverError(w, err)
+			return
+		}
+		result, runErr = session.turn(ctx, input, nil, turnEffortLevel, envelope.Stream, emitEvent)
+	}
 	if runErr != nil {
 		s.dropSession(session)
 		if envelope.Stream && state {
@@ -711,7 +732,6 @@ type sessionOptions struct {
 
 // cliModeInteractive is the envelope's cli_mode for Claude Code's interactive mode.
 const cliModeInteractive = "interactive"
-
 
 func (o sessionOptions) toolSignature() string {
 	if len(o.tools) == 0 || o.choice == "none" {
