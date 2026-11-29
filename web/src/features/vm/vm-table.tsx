@@ -26,18 +26,20 @@ export type VmSortKey =
  */
 function statusRank(vm: Vm): number {
   return (
-    ({
-      pool: 0,
-      restricted: 1,
-      off: 2,
-      none: 3,
-      unschedulable: 4,
-      bad: 4,
-      revoke: 5,
-      pending: 6,
-      host_failed: 6,
-      host_verified: 6,
-    } satisfies Record<FleetGroup, number>)[fleetGroup(vm)] ?? 6
+    (
+      {
+        pool: 0,
+        restricted: 1,
+        off: 2,
+        none: 3,
+        unschedulable: 4,
+        bad: 4,
+        revoke: 5,
+        pending: 6,
+        host_failed: 6,
+        host_verified: 6,
+      } satisfies Record<FleetGroup, number>
+    )[fleetGroup(vm)] ?? 6
   )
 }
 
@@ -123,7 +125,11 @@ export type VmKindFilter = 'all' | 'claude' | 'gpt' | 'agy'
 export function matchesKind(vm: Vm, kind: VmKindFilter): boolean {
   if (kind === 'all') return true
   const vmKind = vmKindOf(vm)
-  return vmKind === 'codex' ? kind === 'gpt' : vmKind === 'agy' ? kind === 'agy' : kind === 'claude'
+  return vmKind === 'codex'
+    ? kind === 'gpt'
+    : vmKind === 'agy'
+      ? kind === 'agy'
+      : kind === 'claude'
 }
 
 export function KindFilterChips({
@@ -146,26 +152,26 @@ export function KindFilterChips({
   }
   const chips = [
     ['claude', 'claude', claude, '筛选 Claude'],
-    ['gpt', 'codex', openai, '筛选 OpenAI'],
-    ...(agy ? ([['agy', 'agy', agy, '筛选 agy']] as const) : []),
+    ['gpt', 'codex', openai, '筛选 Codex'],
+    ...(agy ? ([['agy', 'agy', agy, '筛选 Antigravity']] as const) : []),
   ] as const
   return (
     <>
       {chips.map(([key, chipKind, n, label]) => (
-          <Button
-            key={key}
-            size='sm'
-            variant={kind === key ? 'default' : 'outline'}
-            aria-pressed={kind === key}
-            aria-label={label}
-            title={label}
-            className='cursor-pointer gap-1.5 transition-colors duration-200'
-            onClick={() => onChange(kind === key ? 'all' : key)}
-          >
-            <PlatformChip kind={chipKind} />
-            <span className='tabular-nums'>{n}</span>
-          </Button>
-        ))}
+        <Button
+          key={key}
+          size='sm'
+          variant={kind === key ? 'default' : 'outline'}
+          aria-pressed={kind === key}
+          aria-label={label}
+          title={label}
+          className='cursor-pointer gap-1.5 transition-colors duration-200'
+          onClick={() => onChange(kind === key ? 'all' : key)}
+        >
+          <PlatformChip kind={chipKind} />
+          <span className='tabular-nums'>{n}</span>
+        </Button>
+      ))}
     </>
   )
 }

@@ -150,10 +150,11 @@ describe('Codex quota readings after a quota error', () => {
     expect(html).not.toMatch(/>\d+%</)
   })
 
-  it('renders a measured cap without inventing the missing window', () => {
+  it('renders a measured cap and leaves out the window the account does not have', () => {
+    // e.g. a Pro account with only the weekly window: no 5H row at all
     const html = render(100, null)
     expect(html).toContain('100%')
-    expect(html.match(/>—</g)).toHaveLength(1)
+    expect(html.match(/>—</g)).toBeNull()
   })
 
   it('renders real refreshed measurements normally', () => {

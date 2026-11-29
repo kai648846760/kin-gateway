@@ -10,6 +10,7 @@ import { Download, LifeBuoy, Link2, RefreshCw } from 'lucide-react'
 import { fmtAgo, fmtNum, fmtUsd } from '@/lib/format'
 import { tierVisual } from '@/lib/tier-visual'
 import { cn } from '@/lib/utils'
+import { isAgentCliVm, platformLabel } from '@/lib/vm-kind'
 import {
   claudeTier,
   credentialStatus,
@@ -315,6 +316,18 @@ export function BladeCallout({
         }
       >
         <span>绑定后进入探测，再按结果入池。</span>
+      </Callout>
+    )
+  }
+  if (isAgentCliVm(vm)) {
+    // Codex / Antigravity：没有 Claude 式的额度探测，登录即入池
+    return (
+      <Callout tone='none' title={`${platformLabel(vm)} 已登录`} action={null}>
+        <span>
+          {vm.agent === 'codex'
+            ? '5 小时 / 7 天额度在每次请求后从 Codex 的回答里更新。'
+            : '不报告额度窗口，用量看请求日志。'}
+        </span>
       </Callout>
     )
   }

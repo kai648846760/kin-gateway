@@ -189,8 +189,8 @@ export type UsageLogRow = {
   /** 长上下文（1M）计价档是否生效；null = 未计价。 */
   context1mApplied: boolean | null
   reasoningEffort: ReasoningEffort | null
-  /** 推理驱动：`interactive` = Tui（交互模式），`print` = Cli（-p）；非 Claude 槽 / 旧行为 null。 */
-  cliMode?: 'interactive' | 'print' | null
+  /** 推理驱动：`interactive` = TUI 模式，`print` = CLI 模式（-p），`api` = API 模式；旧行为 null。 */
+  cliMode?: 'interactive' | 'print' | 'api' | null
   /** 读时派生，不落库。 */
   errorClass: string | null
   errorLabel: string | null

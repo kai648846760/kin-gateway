@@ -1,8 +1,10 @@
-import { useRef, useState } from 'react'
-import { useMutation } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type { Vm } from '@/types/panel-vm'
 import { Copy, ExternalLink, Keyboard, SquareTerminal } from 'lucide-react'
 import { toast } from 'sonner'
+import { agentLoginHints } from '@/lib/agent-login-hints'
+import type { AgentKind } from '@/lib/agent-login-hints'
 import { copyText } from '@/lib/clipboard'
 import { importErrorMessage } from '@/lib/import-errors'
 import { Button } from '@/components/ui/button'
@@ -12,11 +14,7 @@ import {
   type LoginTerminalHandle,
   WsTerminal,
 } from '@/components/ws-terminal-lazy'
-import { agentLoginHints } from '@/lib/agent-login-hints'
 import { prepareLoginTerminal } from './login-terminal-start'
-
-import type { AgentKind } from '@/lib/agent-login-hints'
-
 
 const COPY: Record<
   AgentKind,
@@ -30,10 +28,10 @@ const COPY: Record<
     codeLabel: '一次性代码',
   },
   agy: {
-    title: 'Antigravity (agy) 登录',
+    title: 'Antigravity 登录',
     command: 'agy acp --login',
     intro:
-      '在槽内运行 Google Antigravity CLI 登录（走本槽出口）。终端会给出 Google 登录链接：在浏览器打开、登录 Google 账号，再把页面显示的授权码粘贴到下面（或直接粘贴进终端）并回车。登录信息只保存在本槽，由 agy 自己续期。',
+      '在槽内运行 Google Antigravity CLI 登录（走本槽出口）。终端会给出 Google 登录链接：在浏览器打开、登录 Google 账号，再把页面显示的授权码粘贴到下面（或直接粘贴进终端）并回车。登录信息只保存在本槽，由 Antigravity CLI 自己续期。',
     codeLabel: '授权码',
   },
 }
@@ -60,7 +58,21 @@ export function AgentLogin({
   const [committed, setCommitted] = useState(false)
   const [code, setCode] = useState('')
   const terminal = useRef<LoginTerminalHandle>(null)
+  const qc = useQueryClient()
   const root = `/api/panel/vms/${encodeURIComponent(vm.id)}`
+
+  // 登录成功：刷新槽位数据（账号、模型、可调度），稍后自动收起面板。
+  useEffect(() => {
+    if (!committed) return
+    void qc.invalidateQueries()
+    const timer = setTimeout(() => {
+      setExpanded(false)
+      setOutput('')
+      setCode('')
+      setConnected(false)
+    }, 1500)
+    return () => clearTimeout(timer)
+  }, [committed, qc])
   const start = useMutation({ mutationFn: () => prepareLoginTerminal(vm) })
   const hints = agentLoginHints(agent, output)
 

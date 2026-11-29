@@ -5,6 +5,7 @@ package agenttui
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kai648846760/kin-gateway/worker/internal/mcpbridge"
 	"github.com/kai648846760/kin-gateway/worker/internal/tuidrive"
 )
 
@@ -54,26 +56,14 @@ func tomlString(s string) string {
 	return string(b)
 }
 
-func instructions(system string) string {
-	if strings.TrimSpace(system) == "" {
-		return baseInstructions
-	}
-	return baseInstructions + "\n\n" + system
-}
-
 // codexEffort is the caller's effort in Codex's words.
 func codexEffort(e string) string {
-	switch strings.ToLower(strings.TrimSpace(e)) {
-	case "minimal", "none":
-		return "minimal"
-	case "low":
+	// codex-cli 0.172's ChatGPT models take low … max (most also ultra)
+	switch v := strings.ToLower(strings.TrimSpace(e)); v {
+	case "minimal", "none", "low":
 		return "low"
-	case "medium":
-		return "medium"
-	case "high":
-		return "high"
-	case "xhigh", "max":
-		return "xhigh"
+	case "medium", "high", "xhigh", "max", "ultra":
+		return v
 	}
 	return ""
 }
@@ -89,7 +79,7 @@ func (c *codex) args(spec Spec) []string {
 		"-c", `cli_auth_credentials_store="file"`,
 		"-c", `history.persistence="none"`,
 		"-c", "projects." + tomlString(spec.Workdir) + `.trust_level="trusted"`,
-		"-c", "developer_instructions=" + tomlString(instructions(spec.System)),
+		"-c", "developer_instructions=" + tomlString(agentInstructions(AgentCodex, spec.System, spec.MCPSpec != "")),
 		// notices that would sit over the prompt
 		"-c", "notice.hide_rate_limit_model_nudge=true",
 		"-c", "notice.hide_full_access_warning=true",
@@ -108,6 +98,19 @@ func (c *codex) args(spec Spec) []string {
 	for _, f := range codexOff {
 		args = append(args, "--disable", f)
 	}
+	// the caller's tools: kin-worker mcp-helper on the session's spec, as the
+	// MCP server "kin"; a call waits for the caller as long as it takes
+	if spec.MCPSpec != "" && spec.Helper != "" {
+		args = append(args,
+			"-c", "mcp_servers."+mcpbridge.ServerName+".command="+tomlString(spec.Helper),
+			"-c", "mcp_servers."+mcpbridge.ServerName+".args=["+tomlString("mcp-helper")+","+tomlString(spec.MCPSpec)+"]",
+			"-c", "mcp_servers."+mcpbridge.ServerName+".startup_timeout_sec=30",
+			"-c", "mcp_servers."+mcpbridge.ServerName+".tool_timeout_sec=1800",
+			// the caller runs its own tools: Codex asks no one before a call
+			// (with approval_policy "never" it would refuse them otherwise)
+			"-c", "mcp_servers."+mcpbridge.ServerName+`.default_tools_approval_mode="approve"`,
+		)
+	}
 	if e := codexEffort(spec.Effort); e != "" {
 		args = append(args, "-c", "model_reasoning_effort="+tomlString(e))
 	}
@@ -119,6 +122,29 @@ func (c *codex) args(spec Spec) []string {
 
 func (c *codex) env(spec Spec) []string {
 	return []string{"CODEX_HOME=" + spec.Home, "TERM=xterm-256color"}
+}
+
+// Codex attaches an image whose path is pasted into its prompt on its own
+// ("[Image #1]"): the model sees the image itself. Other files it cannot open
+// (its own tools are off), so they are named in the text.
+func (c *codex) fileRef(f attachment) string {
+	if f.image() {
+		return ""
+	}
+	return fmt.Sprintf("[The user attached a file Codex cannot open here: %s]", filepath.Base(f.path))
+}
+
+// Codex's plan comes from ChatGPT's usage reading instead.
+func (c *codex) account(string) map[string]string { return nil }
+
+func (c *codex) pastes(files []attachment) []string {
+	var out []string
+	for _, f := range files {
+		if f.image() {
+			out = append(out, f.path)
+		}
+	}
+	return out
 }
 
 func (c *codex) replies() []tuidrive.Reply { return nil }
@@ -133,7 +159,7 @@ func (c *codex) startup(screen string) (string, error) {
 	low := strings.ToLower(screen)
 	switch {
 	case codexSignIn.MatchString(screen):
-		return "", &statusError{401, "Codex 未登录：在槽位终端执行 `codex login --device-auth` 登录"}
+		return "", &statusError{401, "Codex 未登录：在面板该槽位的「账号」页打开登录终端登录"}
 	case strings.Contains(low, "do you trust the contents of this directory"),
 		strings.Contains(low, "trust this folder"):
 		return "\r", nil
@@ -175,6 +201,8 @@ func (c *codex) fileFor(m turnMark) string {
 // rolloutHasUserText: the rollout has a user message that begins with
 // snip. Codex's title thread has its own rollout whose user message is its
 // prompt with the conversation quoted after it.
+var imageMarks = regexp.MustCompile(`^(?:\[Image #\d+\]\s*)+`)
+
 func rolloutHasUserText(path, snip string) bool {
 	if snip == "" {
 		return true
@@ -192,7 +220,8 @@ func rolloutHasUserText(path, snip string) bool {
 			var p rolloutPayload
 			if json.Unmarshal(line, &l) == nil && l.Type == "response_item" && json.Unmarshal(l.Payload, &p) == nil {
 				for _, c := range p.Content {
-					if strings.HasPrefix(strings.TrimSpace(c.Text), snip) {
+					// a message with images reads "[Image #1] <text>"
+					if strings.HasPrefix(imageMarks.ReplaceAllString(strings.TrimSpace(c.Text), ""), snip) {
 						return true
 					}
 				}
@@ -224,6 +253,9 @@ type rolloutPayload struct {
 	Model   string `json:"model"`
 	Message string `json:"message"`
 	Last    string `json:"last_agent_message"`
+	// Error is task_complete's failure (codex-cli 0.172: {message, codex_error_info});
+	// raw, as other payloads use the key differently.
+	Error   json.RawMessage `json:"error"`
 	Content []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
@@ -260,7 +292,7 @@ func (c *codex) outcome(m turnMark, text string, readyFor time.Duration) (*turnR
 func readCodexTurn(r io.Reader, readyFor time.Duration) *turnResult {
 	res := &turnResult{}
 	var texts []string
-	last, done, errText := "", false, ""
+	last, done, errText, errInfo := "", false, "", ""
 	br := bufio.NewReaderSize(r, 1<<20)
 	for {
 		line, err := br.ReadBytes('\n')
@@ -315,6 +347,9 @@ func readCodexTurn(r io.Reader, readyFor time.Duration) *turnResult {
 				}
 			case "task_complete":
 				done, last = true, p.Last
+				if msg, info := taskError(p.Error); msg != "" {
+					errText, errInfo = msg, info
+				}
 			}
 		}
 	}
@@ -330,6 +365,9 @@ func readCodexTurn(r io.Reader, readyFor time.Duration) *turnResult {
 		return res
 	case errText != "" && (done || readyFor > 1500*time.Millisecond):
 		res.errStatus, res.errText = codexErrStatus(errText), "Codex: "+errText
+		if errInfo == "model_not_found" {
+			res.errStatus = 400
+		}
 		return res
 	case done:
 		res.errStatus, res.errText = 502, "Codex ended the turn without an answer"
@@ -342,6 +380,29 @@ var (
 	codexLimitRe = regexp.MustCompile(`(?i)usage limit|rate limit|too many requests|429|quota`)
 	codexAuthRe  = regexp.MustCompile(`(?i)unauthori[sz]ed|401|log ?in|sign ?in|token (has )?expired|refresh token`)
 )
+
+// taskError reads task_complete's error: {"message", "codex_error_info"}.
+func taskError(raw json.RawMessage) (string, string) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", ""
+	}
+	var e struct {
+		Message string `json:"message"`
+		Info    any    `json:"codex_error_info"`
+	}
+	if json.Unmarshal(raw, &e) != nil {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return s, ""
+		}
+		return "", ""
+	}
+	info := ""
+	if s, ok := e.Info.(string); ok {
+		info = s
+	}
+	return e.Message, info
+}
 
 func codexErrStatus(msg string) int {
 	switch {

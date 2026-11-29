@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kai648846760/kin-gateway/worker/internal/agenttui"
 	"github.com/kai648846760/kin-gateway/worker/internal/claudetui"
 	"github.com/kai648846760/kin-gateway/worker/internal/config"
 	"github.com/kai648846760/kin-gateway/worker/internal/credential"
@@ -65,6 +66,7 @@ type cliSession struct {
 	interactive bool
 	// agent is "" for Claude Code, else the agent kin-worker agent-tui runs.
 	agent       string
+	agentMode   string
 	maxTokens   int
 	markerPath  string
 	resumed     bool
@@ -405,6 +407,10 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		s.cancel(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/messages":
 		s.messages(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/codex/responses":
+		s.codexResponses(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/codex/token":
+		s.codexToken(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == mcpbridge.CallbackPath:
 		s.mcpCall(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/messages/count_tokens":
@@ -560,18 +566,12 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	agent := normalizeAgent(envelope.Agent)
-	var (
-		tools []mcpbridge.Tool
-		names map[string]string
-	)
-	if agent == "" {
-		if tools, names, err = bridgedTools(payload); err != nil {
-			writeDriverError(w, err)
-			return
-		}
-	} else if results, _ := toolResults(payload); len(results) > 0 {
-		// the agent was never given the caller's tools (agenttui)
-		writeDriverError(w, &capabilityError{message: agent + " slots answer in text only and take no tool results"})
+	// agy's print mode (CLI 模式); every agent, on its screen or not, takes the
+	// caller's tools over the MCP bridge, as Claude Code does
+	agentPrint := agent == agenttui.AgentAgy && envelope.CLIMode == cliModePrint
+	tools, names, err := bridgedTools(payload)
+	if err != nil {
+		writeDriverError(w, err)
 		return
 	}
 	effort, thinkOff := thinkingOptions(payload)
@@ -581,10 +581,13 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		cacheTTL = policy.cacheTTL
 	}
 	options := sessionOptions{model: stringValue(payload["model"]), system: systemPrompt(payload["system"]), maxTokens: maxTokens, tools: tools, names: names, choice: toolChoice(payload), effort: effort, thinkOff: thinkOff, cacheTTL: cacheTTL, display: thinkingDisplayFor(policy.thinkingDisplay, payload), interactive: envelope.CLIMode == cliModeInteractive || agent != "", agent: agent}
+	if agentPrint {
+		options.agentMode = agenttui.ModePrint
+	}
 	if agent != "" {
 		// the agent's own instructions and thinking display; the caller's
 		// system prompt goes to it as instructions (agenttui.Spec.System)
-		options.display, options.thinkOff, options.choice = "", false, ""
+		options.display, options.thinkOff = "", false
 	}
 
 	// A request answering the tool calls this conversation's turn is parked
@@ -606,7 +609,7 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	}
 	var input any
 	// deliver hands the results over inside the turn: after the words the user
-	// added beside them are in Claude Code's queue (turn, magpie #1878).
+	// added beside them are in Claude Code's queue (turn).
 	var deliver func()
 	if answering {
 		deliver = func() { session.tools.deliver(results) }
@@ -696,6 +699,9 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	if runErr != nil {
 		s.dropSession(session)
 		if envelope.Stream && state {
+			if !errors.Is(runErr, context.Canceled) {
+				writeStreamError(w, runErr)
+			}
 			return
 		}
 		writeDriverError(w, runErr)
@@ -751,10 +757,15 @@ type sessionOptions struct {
 	interactive bool
 	// agent is "" for Claude Code, else the agent kin-worker agent-tui runs.
 	agent string
+	// agentMode is the agent's driver: "" its interactive screen, "print" agy's print mode.
+	agentMode string
 }
 
 // cliModeInteractive is the envelope's cli_mode for Claude Code's interactive mode.
 const cliModeInteractive = "interactive"
+
+// cliModePrint is the envelope's cli_mode for agy's print mode (agent slots).
+const cliModePrint = "print"
 
 func (o sessionOptions) toolSignature() string {
 	if len(o.tools) == 0 || o.choice == "none" {
@@ -777,7 +788,7 @@ func (s *cliSession) matches(o sessionOptions) bool {
 		// thinking off is a start flag; an effort level moves in place, but
 		// Claude Code's own default can't be asked back once one is set
 		s.thinkOff == o.thinkOff && (s.effort != "") == (o.effort != "") &&
-		s.display == o.display && s.interactive == o.interactive && s.agent == o.agent &&
+		s.display == o.display && s.interactive == o.interactive && s.agent == o.agent && s.agentMode == o.agentMode &&
 		// the interactive mode takes no apply_flag_settings: a new level is a
 		// new process on the same transcript (--resume keeps the conversation)
 		(!s.interactive || s.effort == o.effort)
@@ -904,8 +915,8 @@ func startSession(cfg config.Config, key string, options sessionOptions) (*cliSe
 	}
 	// The run is an API turn, not a coding session in this container: none of
 	// Claude Code's own tools (the caller's arrive over MCP), no MCP servers but
-	// the bridge, no settings, hooks or CLAUDE.md from the slot. As magpie runs
-	// its Claude Subscription bridge.
+	// the bridge, no settings, hooks or CLAUDE.md from the slot. As a Claude Subscription bridge runs
+	// it.
 	mcpConfig := `{"mcpServers":{}}`
 	allowed := ""
 	if bridge != nil {
@@ -1112,7 +1123,7 @@ func cliEnvironment(cfg config.Config, childCredential credential.Credential, ca
 	// prompt (each would differ between conversations and break the prompt
 	// cache), no auto-compaction behind the caller's back, no claude.ai MCP
 	// servers. A parked tool call waits for the caller as long as the worker
-	// does (mcpbridge.WaitTimeout). As magpie starts its runs.
+	// does (mcpbridge.WaitTimeout). As a subscription bridge starts its runs.
 	values = append(values,
 		"DISABLE_AUTO_COMPACT=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1",
 		"ENABLE_CLAUDEAI_MCP_SERVERS=0", "DISABLE_AUTOUPDATER=1", "DISABLE_ERROR_REPORTING=1",
@@ -1129,7 +1140,7 @@ func cliEnvironment(cfg config.Config, childCredential credential.Credential, ca
 			values = append(values, "ANTHROPIC_API_KEY="+apiKey)
 		}
 	}
-	// The caller's max_tokens is not handed down, as magpie's bridge doesn't:
+	// The caller's max_tokens is not handed down, as a subscription bridge shouldn't:
 	// Claude Code treats reaching CLAUDE_CODE_MAX_OUTPUT_TOKENS as an error
 	// ("response exceeded the N output token maximum") where the API ends with
 	// stop_reason max_tokens, and derives its thinking budget from it (below
@@ -1553,6 +1564,24 @@ func maxTokensFromPayload(payload map[string]any) (int, error) {
 }
 
 func writeDriverError(w http.ResponseWriter, err error) {
+	status, code, message := driverError(err)
+	writeJSONError(w, status, code, message)
+}
+
+// writeStreamError ends a stream already open (a message_start went out, as an
+// agent's screen sends one when its turn starts) with the turn's error, so the
+// control plane sees why instead of an empty reply.
+func writeStreamError(w http.ResponseWriter, err error) {
+	status, code, message := driverError(err)
+	encoded, _ := json.Marshal(map[string]any{"type": "error", "error": map[string]any{
+		"type": anthropicErrorType(status), "code": code, "message": message, "status": status}})
+	_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", encoded)
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func driverError(err error) (int, string, string) {
 	status := http.StatusBadGateway
 	code := "native_cli_error"
 	if errors.Is(err, context.Canceled) {
@@ -1586,7 +1615,7 @@ func writeDriverError(w http.ResponseWriter, err error) {
 	if len(message) > 300 {
 		message = message[:300]
 	}
-	writeJSONError(w, status, code, message)
+	return status, code, message
 }
 
 // anthropicErrorType keeps the error type the status implies so clients that

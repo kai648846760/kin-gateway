@@ -2,7 +2,7 @@ import type { UsageAccountRow } from '@/types/panel-usage'
 import type { Vm } from '@/types/panel-vm'
 import { usedPctOf } from '@/lib/format'
 import { windowProbed } from '@/lib/pool-quota'
-import { isCodexVm } from '@/lib/vm-kind'
+import { isCodexVm, vmKindOf } from '@/lib/vm-kind'
 import { fleetGroup, type FleetGroup } from '@/lib/vm-status'
 import { vmCostLedger, type VmLedgerRow } from '@/lib/vm-usage'
 
@@ -137,8 +137,55 @@ function hasCustomCodexWindows(vm: Vm): boolean {
   )
 }
 
-/** 5H → 7D；Codex 若含非 5h/7d 实际周期则按实际窗口展示。 */
+/** Codex 的窗口名：5 小时 → 5H，一周 → 7D，其他按分钟数。 */
+function codexWindowLabel(id: string, minutes: number | null | undefined) {
+  const m = Number(minutes)
+  if (m === 300 || id === '5h') return '5H'
+  if (m === 10080 || id === '7d') return '7D'
+  if (m > 0) return m % 1440 === 0 ? `${m / 1440}D` : `${Math.round(m / 60)}H`
+  return id.toUpperCase()
+}
+
+/**
+ * 卡片上的用量窗口，各账号体系用自己的：
+ * - Antigravity：agy /usage 的模型组（Gemini / Claude & GPT…，每周）；
+ * - Codex：账号实际有的窗口（有的只有每周）；
+ * - Claude：5H → 7D（+ Team 高级席位的 Fable 7D）。
+ */
 export function vmWindows(vm: Vm): WindowReadout[] {
+  if (vmKindOf(vm) === 'agy') {
+    const groups = vm.agy_quota?.groups || []
+    if (!groups.length)
+      return [{ key: 'agy', label: '额度', pct: null, note: null, reset: null }]
+    return groups.map((g) => ({
+      key: `agy-${g.id || g.label}`,
+      label: String(g.label || g.id || '额度'),
+      pct: vm.has_token ? clampCodexPercent(g.used_percent) : null,
+      note: null,
+      reset: g.reset_at ?? null,
+      windowMinutes: g.window_minutes ?? null,
+    }))
+  }
+  const codexRows = isCodexVm(vm)
+    ? (vm.codex_usage?.windows || []).filter(
+        (w) => clampCodexPercent(w.used_percent) != null
+      )
+    : []
+  if (codexRows.length) {
+    return codexRows.map((w) => {
+      const id = String(w.id || w.label || 'window')
+      return {
+        key: id,
+        label: codexWindowLabel(id, w.window_minutes),
+        pct: vm.has_token ? clampCodexPercent(w.used_percent) : null,
+        note: null,
+        reset:
+          w.reset_at ??
+          (id === '5h' ? vm.reset_5h : id === '7d' ? vm.reset_7d : null),
+        windowMinutes: w.window_minutes ?? null,
+      }
+    })
+  }
   if (hasCustomCodexWindows(vm)) {
     return (vm.codex_usage?.windows || []).map((w) => {
       const id = String(w.id || w.label || 'window')
@@ -203,7 +250,10 @@ export function bladeState(vm: Vm): BladeState {
       (w) => clampCodexPercent(w.used_percent) != null
     )
   )
-  if (!windowProbed(vm, '5h') && !windowProbed(vm, '7d') && !anyCodex)
+  const anyAgy = Boolean(
+    vm.agy_quota?.groups?.some((g) => clampCodexPercent(g.used_percent) != null)
+  )
+  if (!windowProbed(vm, '5h') && !windowProbed(vm, '7d') && !anyCodex && !anyAgy)
     return 'unprobed'
   return 'live'
 }

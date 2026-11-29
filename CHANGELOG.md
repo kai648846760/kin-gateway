@@ -2,13 +2,23 @@
 
 ## Unreleased
 
-Codex 与 Antigravity（agy）槽位：槽里跑厂商自己的 CLI 交互界面（开发机验证中）。
+Codex 与 Antigravity 槽位（开发机验证中）。
 
-- **Codex 槽改为槽内官方 Codex CLI（交互界面）驱动**：以前 GPT 槽依赖一个仓库里并不存在的宿主机 Codex 内核，请求一律失败（codex_kernel_unavailable）。现在 Codex 槽和 Claude 槽一样在槽内运行 kin-worker，由它在终端里驱动官方 `codex`：把消息粘贴进输入框，从 Codex 自己写的会话记录（rollout）里读回答、用量和 5 小时 / 7 天额度。gpt-* 请求（chat / Responses / Messages，流式和非流式）都走这里；同一会话的后续请求由同一个 Codex 进程接着回答。Codex 自带的执行命令、改文件、联网、提问用户等工具全部关闭（只读沙箱、无审批），只用文字回答。首次提示「有更新的模型」时自动选择「继续用当前模型」。`KIN_CODEX_DRIVER=kernel` 可切回旧的宿主机内核。
-- **新增 agy 槽（Google Antigravity CLI，Gemini 模型）**：新建槽位时可选「agy」。gemini-* 模型走 agy 槽；agy 能用的其他模型（如它自带的 Claude）用 `agy/<模型名>` 指定。agy 自带的工具由 PreToolUse 钩子全部拒绝，技能不加载，只用文字回答。agy 槽登录后，`/v1/models` 列出它的模型。
-- **终端登录**：Codex / agy 槽的「账号」页新增「打开登录终端」：在槽内运行 `codex login --device-auth` 或 `agy acp --login`（走本槽出口），面板自动提取登录链接（Codex 还有一次性代码），agy 的授权码可直接在面板里提交。登录信息只保存在槽位 home，由 CLI 自己续期，面板只读取「是否已登录 / 账号」；登录成功后槽位自动变为可调度。Codex 槽原来的「OAuth 授权链接 / 导入 auth.json」保留，现在写进 Codex CLI 自己的 auth.json。
-- 槽位镜像内置 Codex CLI 0.172.0 与 agy 1.5.20（`/opt/kin-agents/bin`）。Codex / agy 槽目前只支持本机容器形态，只收文字（图片、调用方工具和工具结果返回 400）。
+- **推理驱动统一命名，TUI 模式是所有槽位的默认**：交互模式统一叫「TUI 模式」，-p 模式统一叫「CLI 模式」，直连接口叫「API 模式」，推理驱动页、日志、虚拟机页标签都用同样的名字（TUI / CLI / API）。Claude Code：TUI / CLI；Codex：TUI（默认）/ API；Antigravity：TUI（默认）/ CLI。
+- **TUI 模式能用工具和图片了**：调用方的工具经 MCP 交给槽内的 Codex CLI / agy，模型发起调用时交还给调用方（tool_use），调用方回传结果后同一轮接着回答；图片在 Codex 里作为附件贴入（模型直接看到图片），agy 存到会话目录让它查看；对话历史里的工具调用和结果也能重放。agy 自带的执行命令、改文件、浏览器等工具仍由钩子拒绝，Codex 自带的工具仍关闭。
+- **Codex API 模式**：槽内 kin-worker 用这个槽 Codex CLI 自己的登录（`~/.codex/auth.json`），按官方 Codex CLI 的方式直接调用 Codex Responses 接口，走本槽出口；工具、图片、联网搜索都可用。登录续期在槽内完成并写回 CLI 自己的文件（ChatGPT 的刷新令牌只能用一次），「刷新凭证」按钮对 Codex 槽真的会续期。以前 Codex（GPT）槽依赖一个仓库里并不存在的宿主机 Codex 内核，请求一律失败；`KIN_CODEX_DRIVER=kernel` 仍可切回旧内核。
+- **Antigravity CLI 模式**：agy 的打印模式（`agy -p`，stream-json），流式输出、工具和图片同样可用。每个请求都由 agy 自己发出，不拿它的登录去直接调用 Google 接口（用别的客户端拿它的登录直连会导致封号）。
+- **新增 Antigravity 槽（Google Antigravity CLI `agy`）**：新建槽位时可选「Antigravity」。gemini-* 模型走 Antigravity 槽；账号里的其他模型（如它自带的 Claude）用 `agy/<模型名>` 指定。登录后第一次启动的主题选择和「服务条款与数据使用」页由驱动自动走完，其中默认勾选的「允许 Google 收集交互数据」会被取消勾选。
+- **模型列表用槽位账号自己的**：Codex 槽读 Codex CLI 的模型缓存（ChatGPT 账号能用的 gpt-*），Antigravity 槽在登录时读 `agy models`。账号页、模型白名单、「测试」页和 `/v1/models` 都用这份列表；账号不支持或白名单外的模型返回 400 并列出可用模型。
+- **终端登录**：Codex / Antigravity 槽的「账号」页可打开登录终端（`codex login --device-auth` / `agy acp --login`，走本槽出口），登录成功后登录框自动收起、槽位自动可调度；登录信息只留在槽内，由 CLI 自己续期。
+- **用量、积分、重置卡和套餐，每类账号用自己的**：Codex 每几分钟用 CLI 的登录读一次 ChatGPT 用量：账号实际有的窗口（有的账号只有每周、没有 5 小时，就不显示 5 小时）、积分余额（两位小数）、重置卡张数和最早过期时间；「账号」页有「重置卡自动使用」（周额度用完时 / 快过期前，默认关，带用卡记录）。Antigravity 每几分钟运行一次 `agy /usage`（不耗 token），按模型组显示每周额度（Gemini、Claude & GPT…），某组用完时这组模型不再派给该槽，全部用完返回 429 并说明恢复时间。虚拟机卡片右上角显示套餐：Codex 是 ChatGPT 套餐（如 Pro），Antigravity 是 agy 界面上写的套餐（如 Antigravity Starter Quota → Starter，TUI 模式下第一次请求后读到）。
+- **槽位详情按类型显示**：概览的额度栏、刷新按钮（右上角「探测」对 Codex / Antigravity 变为「刷新额度」）、驱动状态和推理驱动行都用这类槽位自己的；Claude 专用的项目（5h/7d 重置、拓扑、遥测、Claude Code 推理驱动编辑、「重载原生 Claude CLI worker」）只在 Claude 槽显示；Codex / Antigravity 槽的运维页显示自己的推理驱动并提供终端。
+- **日志**：Codex / Antigravity 的请求带出站会话（「活跃 Session」和「进行中」能看到它们）、首字节和生成耗时（输出速率），TUI 模式回合一开始就开始计时，工具调用前后两段都有。回合已开始后才出错时，错误原因会传给调用方，不再显示为「没有可见输出」。
+- **推理驱动页**：Claude Code / Codex / Antigravity 分页，有对应槽位才出现，版式一致，右上角都是「更新 CLI」：Codex 从 npm 装新版，Antigravity 由 agy 自己检查并更新；装到数据目录后暂存进槽位的 /usr/local/bin，正在进行的会话不受影响，新会话用新版本，可恢复镜像内置版本。
+- **总览**：「号池额度」按 Claude / Codex / Antigravity 分组，Codex 只画账号实际有的窗口，Antigravity 按模型组画；「模型家族」分 Claude / Codex / Antigravity 页，请求按实际服务的槽位类型归类。
+- 槽位镜像内置 Codex CLI 0.172.0 与 Antigravity CLI 1.5.20（`/opt/kin-agents/bin`）。Codex / Antigravity 槽目前只支持本机容器形态（控制面从本机磁盘读槽内 CLI 的登录文件）。
 - 计费按请求日志里的模型价格：gpt-* 按 OpenAI 价，gemini-* 按 Gemini 价；套餐门控照常生效。
+- 移植代码的第三方许可证文件改名为 `LICENSE.third-party`（原版权声明与许可文本不变）。
 
 ## 2.1.29 — 2026-11-29 · 面板「立即更新」能真正执行了
 
@@ -32,7 +42,7 @@ Codex 与 Antigravity（agy）槽位：槽里跑厂商自己的 CLI 交互界面
 
 ## 2.1.25 — 2026-11-29 · 工具执行期间发的消息不再被忽略、回答不再错位
 
-- **对话进行中继续发消息被忽略,之后每个回答错位一轮(交互模式 Tui)**:Claude Code 在工具执行期间收到的新消息,会和这次工具结果放在同一个请求里发来。worker 以前先交回工具结果、再把这句话写进槽里的 Claude Code;交互模式靠模拟粘贴输入,写得慢,模型拿到工具结果就把这一轮答完了,这句话当轮被忽略。随后它在槽里另起一轮回答,回答留在管道里,被下一个请求读走:下一个问题收到的是上一句话的回答,此后每个回答都晚一轮。现在和 magpie 一样:先把这句话写进去,等 Claude Code 确认已排队(最多 2 秒),再交回工具结果,模型在同一轮里同时拿到工具结果和这句话。另外,每轮开始前检查槽里是否有没人在读的回答;有就丢弃这个进程,按这次请求的完整历史重新开始,回答不会再错位。-p 模式写入快,实测没有出现,同样受这两处保护。
+- **对话进行中继续发消息被忽略,之后每个回答错位一轮(交互模式 Tui)**:Claude Code 在工具执行期间收到的新消息,会和这次工具结果放在同一个请求里发来。worker 以前先交回工具结果、再把这句话写进槽里的 Claude Code;交互模式靠模拟粘贴输入,写得慢,模型拿到工具结果就把这一轮答完了,这句话当轮被忽略。随后它在槽里另起一轮回答,回答留在管道里,被下一个请求读走:下一个问题收到的是上一句话的回答,此后每个回答都晚一轮。现在改为:先把这句话写进去,等 Claude Code 确认已排队(最多 2 秒),再交回工具结果,模型在同一轮里同时拿到工具结果和这句话。另外,每轮开始前检查槽里是否有没人在读的回答;有就丢弃这个进程,按这次请求的完整历史重新开始,回答不会再错位。-p 模式写入快,实测没有出现,同样受这两处保护。
 - 实测(测试服务器):同一会话第一条还在输出时发第二条、以及中断后立即重发,两种模式都正常,没有消息丢失。
 
 ## 2.1.24 — 2026-11-29 · 接入地址取当前访问的地址
@@ -93,7 +103,7 @@ Codex 与 Antigravity（agy）槽位：槽里跑厂商自己的 CLI 交互界面
 
 ## 2.1.14 — 2026-11-28 · 推理驱动新增「交互模式」
 
-- **Claude Code CLI 交互模式**:「推理驱动」页现在有两种运行方式可选——**交互模式**和原来的 **-p 模式**,全局选默认,槽位详情「运维」里可单独设置;模式随每个请求下发,切换后新请求立即生效,不用重启槽位。交互模式由 `kin-worker claude-tui` 在槽内的伪终端里运行官方交互界面(不带 `--print`),消息像真人一样粘贴进输入框,回答从会话记录和 Claude Code 自己的响应流读出,再转成同样的 stream-json,所以工具调用、图片、续聊、计费都不变。官方把交互模式的请求记为 `cli` 入口、-p 模式记为 `sdk-cli` 入口;公开的对照测试(anthropics/claude-code#97074)显示同样的工作量 `sdk-cli` 入口消耗的 5 小时额度约是 `cli` 入口的 1.8 倍。实现移植自 yetone/magpie 的 `internal/claudetui`(MIT)。
+- **Claude Code CLI 交互模式**:「推理驱动」页现在有两种运行方式可选——**交互模式**和原来的 **-p 模式**,全局选默认,槽位详情「运维」里可单独设置;模式随每个请求下发,切换后新请求立即生效,不用重启槽位。交互模式由 `kin-worker claude-tui` 在槽内的伪终端里运行官方交互界面(不带 `--print`),消息像真人一样粘贴进输入框,回答从会话记录和 Claude Code 自己的响应流读出,再转成同样的 stream-json,所以工具调用、图片、续聊、计费都不变。官方把交互模式的请求记为 `cli` 入口、-p 模式记为 `sdk-cli` 入口;公开的对照测试(anthropics/claude-code#97074)显示同样的工作量 `sdk-cli` 入口消耗的 5 小时额度约是 `cli` 入口的 1.8 倍。实现移植自一个 MIT 许可的开源项目(版权声明见 `worker/internal/claudetui/LICENSE.third-party`)。
 - **交互模式的代价**:新会话启动多几秒;推理强度在交互模式里是启动参数,强度变了会在同一会话上重启进程(`--resume` 接上)。
 - **槽位详情的推理驱动**:去掉早已不存在的「Rust 引擎」显示,改为「驱动 / 运行方式」,可选跟随全局、交互模式、-p 模式。
 

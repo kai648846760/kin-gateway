@@ -33,7 +33,8 @@ import { activeHoursOf, parseActiveHoursInput } from '../pool/active-hours.mjs'
 import { rollWindowHistory } from '../pool/window-history.mjs'
 import { normalizeOwnerId, vmOriginOf, vmOwnerId, VM_ORIGIN } from '../admin/resource-owner.mjs'
 import { codexDriver, isCodexVm, normalizeVmKind } from './vm-kind.mjs'
-import { readAgyAuth, readCodexCliAuth } from './agent-slot.mjs'
+import { agentModels, readAgyAuth, readCodexCliAuth } from './agent-slot.mjs'
+import { slotAgent } from './vm-kind.mjs'
 import { canClaudeResetCredits } from '../oauth/credential-mode.mjs'
 import { validTimezone } from '../core/timezone.mjs'
 import {
@@ -231,6 +232,18 @@ export function summarizeVm(vm, projectRoot = null, routing = null) {
     chatgpt_subscription_active_until: kind.kind === 'codex' ? codex?.chatgpt_subscription_active_until || null : null,
     chatgpt_plan_type: kind.kind === 'codex' ? codex?.chatgpt_plan_type || null : null,
     claude_reset_credits: kind.kind === 'codex' ? null : vm.claude_reset_credits || null,
+    // Codex / agy slot driven by its own CLI: which one, how it signed in, and the
+    // models that account can use (Codex's catalog cache, agy's own list)
+    agent: slotAgent(vm) || null,
+    agent_login_method: kind.kind === 'agy' ? agy?.login_method || null : codex?.cli_auth ? 'codex-cli' : null,
+    agent_models: slotAgent(vm) && projectRoot ? agentModels(projectRoot, vm) : null,
+    // Antigravity: `agy /usage` model-group quotas (agy-quota.mjs)
+    agy_quota: kind.kind === 'agy' ? vm.agy?.quota || null : null,
+    // Antigravity plan as agy names it (its welcome screen), e.g. "Antigravity Starter Quota"
+    agy_plan: kind.kind === 'agy' ? vm.agy?.plan || null : null,
+    // Codex: auto-use of reset cards and the cards it used
+    codex_auto_reset: kind.kind === 'codex' ? normalizeCodexAutoReset(vm.codex_auto_reset) : null,
+    codex_resets_used: kind.kind === 'codex' && Array.isArray(vm.codex_resets_used) ? vm.codex_resets_used.slice(-5) : null,
     // agy slot: the ids its own `agy models` listed after sign-in
     agy_models:
       kind.kind === 'agy' && Array.isArray(vm.agy?.models)
@@ -1019,4 +1032,14 @@ export function reclaimAssignedVms(projectRoot, ownerIds, { onError = null } = {
     }
   }
   return reclaimed
+}
+
+/** A Codex slot's reset-card auto-use: off unless turned on. */
+export function normalizeCodexAutoReset(raw = {}) {
+  const lead = Math.round(Number(raw?.lead_minutes))
+  return {
+    week: raw?.week === true,
+    expiring: raw?.expiring === true,
+    lead_minutes: Number.isFinite(lead) && lead >= 3 && lead <= 1440 ? lead : 30,
+  }
 }

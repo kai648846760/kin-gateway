@@ -628,7 +628,7 @@ export function VirtualizedLogsTable({
               {isHidden('cliMode') ? null : (
                 <HeadCell
                   w={widths.cliMode}
-                  title='本次请求槽内 Claude Code 的运行方式：Tui = 交互模式，Cli = -p 模式'
+                  title='本次请求槽内 CLI 的运行方式：TUI = TUI 模式（交互界面），CLI = CLI 模式（-p），API = API 模式'
                 >
                   推理驱动
                 </HeadCell>

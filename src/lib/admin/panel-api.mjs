@@ -25,7 +25,7 @@ import {
   migrateVmSchedule,
   persistAccountTier,
 } from '../vm/vm-registry.mjs'
-import { slotAgent } from '../vm/vm-kind.mjs'
+import { slotAgent, usesHostCodexKernel } from '../vm/vm-kind.mjs'
 import {
   clearRecoverableVmCooldown,
   markVmRefreshError,
@@ -34,6 +34,7 @@ import {
 import {
   resolveInferenceEngine,
   resolveCliMode,
+  agentDriver,
   resolveKernelDataplane,
   normalizeSessionSlots,
   normalizeSessionIdleTtlSeconds,
@@ -879,14 +880,15 @@ export async function buildVmDetail({
     estimate5h: summary.estimate_5h,
     coveredSince: billing?.log_coverage_start,
   })
-  const inferenceEngine = gpt ? null : summary.resolved_inference_engine || 'rust'
+  const hostKernel = usesHostCodexKernel(vm)
+  const inferenceEngine = hostKernel ? null : summary.resolved_inference_engine || 'rust'
   let goHealth = null
   let rustHealth = null
   let codexHealth = null
   if (typeof kernelHealth === 'function') {
     try {
       const health = await kernelHealth({ id, vm })
-      if (gpt) {
+      if (hostKernel) {
         codexHealth = health?.codex || null
       } else if (health?.go || health?.rust) {
         goHealth = health.go || null
@@ -896,17 +898,17 @@ export async function buildVmDetail({
       }
     } catch {
       const failed = { reachable: false, status: null, error_code: 'health_check_failed' }
-      if (gpt) {
+      if (hostKernel) {
         codexHealth = failed
       } else {
         rustHealth = failed
       }
     }
   }
-  const processStatus = gpt
+  const processStatus = hostKernel
     ? null
     : await slotProcessStatus({ projectRoot: cfg.paths.project, vm, routing: routingConfig })
-  const activeEngine = gpt ? null : rustHealth?.reachable ? 'rust' : null
+  const activeEngine = hostKernel ? null : rustHealth?.reachable ? 'rust' : null
   return ok({
     vm: summary,
     proxy: summary.proxy || null,
@@ -934,7 +936,7 @@ export async function buildVmDetail({
           runtime_window: runtimeWindow(accountQuota, acc.account_id),
         }
       : null,
-    kernel: gpt
+    kernel: hostKernel
       ? {
           credential_owner: 'codex',
           configured_engine: null,
@@ -2000,6 +2002,17 @@ function enrichVm(v, accountQuota, active, extras = {}) {
     claude_reset_credits: isCodex ? null : v.claude_reset_credits || null,
     can_claude_reset: isCodex ? false : v.can_claude_reset === true,
     resolved_cli_mode: resolveCliMode(v, extras.routingConfig || {}),
+    // Codex / Antigravity on their own CLI (vm-registry summarizeVm)
+    agent: v.agent || null,
+    agent_login_method: v.agent_login_method || null,
+    agent_models: Array.isArray(v.agent_models) ? v.agent_models : null,
+    codex_driver: v.codex_driver || null,
+    agy_quota: v.agy_quota || null,
+    agy_plan: v.agy_plan || null,
+    // Codex / Antigravity: the family's driver now (推理驱动 page): tui / api / print
+    agent_driver: v.agent ? agentDriver(extras.routingConfig || {}, v.agent) : null,
+    codex_auto_reset: v.codex_auto_reset || null,
+    codex_resets_used: Array.isArray(v.codex_resets_used) ? v.codex_resets_used : null,
     resolved_persona_preset: resolveSlotPersonaPreset(v, extras.routingConfig || {}),
     resolved_dataplane: resolveKernelDataplane(v, extras.routingConfig || {}),
     note: v.note || null,

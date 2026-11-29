@@ -70,7 +70,7 @@ export function normalizeInferenceEngine(value, { inherit = false } = {}) {
 /**
  * How the slot's Claude Code runs: 'print' = `claude -p` stream-json (the
  * original driver), 'interactive' = Claude Code's interactive mode in a
- * terminal of the worker's own (`kin-worker claude-tui`, magpie's design),
+ * terminal of the worker's own (`kin-worker claude-tui`, a ported design),
  * which Anthropic counts as the CLI's own entrypoint. Both run on the same Go
  * worker; the mode goes with each request, so switching restarts nothing.
  */
@@ -81,10 +81,10 @@ export function normalizeCliMode(value, { inherit = false } = {}) {
     .trim()
     .toLowerCase()
     .replaceAll('_', '-')
-  // 面板标签：Tui = 交互模式，Cli = -p 模式；别名跟标签一致。
+  // 面板标签：TUI = 交互模式，CLI = -p 模式；别名跟标签一致。TUI 是默认。
   if (['interactive', 'tui', 'terminal'].includes(raw)) return 'interactive'
   if (['print', 'cli', 'p', '-p', 'sdk', 'sdk-cli', 'stream-json'].includes(raw)) return 'print'
-  return inherit ? '' : 'print'
+  return inherit ? '' : 'interactive'
 }
 
 export function resolveCliMode(vm, routing = {}) {
@@ -126,6 +126,49 @@ function optionalTtlMs(value, fallback = 2000) {
   return n
 }
 
+/** Effort levels a family's default may be set to ('' = the CLI's own default). */
+export const AGENT_EFFORTS = Object.freeze({
+  codex: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+  agy: ['low', 'medium', 'high', 'xhigh', 'max'],
+})
+
+/**
+ * How a Codex / Antigravity slot answers (the first is the default; names on
+ * the panel: TUI 模式 / CLI 模式 / API 模式):
+ * - `tui`: the vendor CLI's interactive screen in the slot (kin-worker
+ *   agent-tui), with the caller's tools over MCP and images. Default for all.
+ * - Codex `api`: the Codex Responses API with the slot CLI's own sign-in, the
+ *   way the Codex CLI calls it.
+ * - Antigravity `print`: agy's own print mode (`agy -p`, stream-json). Every
+ *   Antigravity request is made by agy itself: calling Google's API with agy's
+ *   sign-in from another client gets accounts banned.
+ */
+export const AGENT_DRIVERS = Object.freeze({ codex: ['tui', 'api'], agy: ['tui', 'print'] })
+
+export function normalizeAgentDriver(value, agent = 'codex') {
+  const choices = AGENT_DRIVERS[agent] || AGENT_DRIVERS.codex
+  const v = String(value || '').trim().toLowerCase()
+  return choices.includes(v) ? v : choices[0]
+}
+
+/** Codex / Antigravity (agy) slot settings: { codex: { driver, default_effort }, agy: { … } }. */
+export function normalizeAgentInference(raw = {}) {
+  const out = {}
+  for (const agent of Object.keys(AGENT_EFFORTS)) {
+    const effort = String(raw?.[agent]?.default_effort || '').trim().toLowerCase()
+    out[agent] = {
+      driver: normalizeAgentDriver(raw?.[agent]?.driver, agent),
+      default_effort: AGENT_EFFORTS[agent].includes(effort) ? effort : '',
+    }
+  }
+  return out
+}
+
+/** The driver a family's requests use now (routing.inference.agents.<agent>.driver). */
+export function agentDriver(routing, agent) {
+  return normalizeAgentDriver(routing?.inference?.agents?.[agent]?.driver, agent)
+}
+
 export function normalizeInferenceConfig(raw = {}) {
   return {
     engine: normalizeInferenceEngine(raw.engine),
@@ -145,6 +188,7 @@ export function normalizeInferenceConfig(raw = {}) {
     session_idle_ttl_seconds: normalizeSessionIdleTtlSeconds(raw.session_idle_ttl_seconds),
     dataplane: normalizeKernelDataplane(raw.dataplane),
     cli_mode: normalizeCliMode(raw.cli_mode),
+    agents: normalizeAgentInference(raw.agents),
   }
 }
 
@@ -315,6 +359,27 @@ export function validateInferenceRoutingPatch(body = {}) {
     const n = Number(body.inference.session_slots)
     if (!Number.isInteger(n) || n < SESSION_SLOT_MIN || n > SESSION_SLOT_MAX) {
       errors.push(`inference.session_slots 必须是 ${SESSION_SLOT_MIN}–${SESSION_SLOT_MAX} 的整数`)
+    }
+  }
+  if (Object.hasOwn(body.inference, 'agents')) {
+    const agents = body.inference.agents
+    if (!agents || typeof agents !== 'object' || Array.isArray(agents)) {
+      errors.push('inference.agents 必须是对象')
+    } else {
+      for (const [agent, value] of Object.entries(agents)) {
+        if (!AGENT_EFFORTS[agent]) {
+          errors.push(`inference.agents.${agent} 不是已知的槽位类型（codex / agy）`)
+          continue
+        }
+        const driver = value?.driver
+        if (driver != null && driver !== '' && !AGENT_DRIVERS[agent].includes(String(driver))) {
+          errors.push(`inference.agents.${agent}.driver 必须是 ${AGENT_DRIVERS[agent].join(' / ')}`)
+        }
+        const effort = value?.default_effort
+        if (effort != null && effort !== '' && !AGENT_EFFORTS[agent].includes(String(effort))) {
+          errors.push(`inference.agents.${agent}.default_effort 必须是 ${AGENT_EFFORTS[agent].join(' / ')} 或空`)
+        }
+      }
     }
   }
   if (Object.hasOwn(body.inference, 'prewarm_enabled') && typeof body.inference.prewarm_enabled !== 'boolean') {

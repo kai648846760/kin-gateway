@@ -1,0 +1,100 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+import { agyGroupFor, agyQuotaExhaustedUntil, parseAgyUsage } from '../../src/lib/vm/agy-quota.mjs'
+import { codexAutoResetDecision } from '../../src/lib/admin/agent-quota-monitor.mjs'
+import { agentDriver, normalizeAgentInference } from '../../src/lib/vm/slot-engine.mjs'
+import { agentQuotaBlock } from '../../src/lib/protocol/handle-agent.mjs'
+
+const USAGE = JSON.stringify({
+  status: 'SUCCESS',
+  command: {
+    name: 'usage',
+    data: {
+      groups: [
+        {
+          name: 'Gemini Models',
+          description: 'Models within this group: Gemini 4 Hydrogen, Gemini 3.8 Flash',
+          buckets: [{ id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.85, reset_time: '2030-12-04T19:09:41Z' }],
+        },
+        {
+          name: 'Claude and GPT models',
+          description: 'Models within this group: Claude Sonnet 4.6, GPT-OSS 120B',
+          buckets: [{ id: '3p-weekly', window: 'weekly', remaining_fraction: 0, reset_time: '2030-12-06T20:12:36Z' }],
+        },
+      ],
+    },
+  },
+})
+
+test('agy /usage becomes model groups with used % and reset time', () => {
+  const parsed = parseAgyUsage(`some log line\n${USAGE}\n`)
+  assert.equal(parsed.groups.length, 2)
+  assert.deepEqual(
+    parsed.groups.map((g) => [g.label, Math.round(g.used_percent), g.window_minutes]),
+    [
+      ['Gemini', 15, 10080],
+      ['Claude & GPT', 100, 10080],
+    ],
+  )
+  assert.equal(parseAgyUsage('Error: not signed in'), null)
+})
+
+test('a used-up group blocks only the models it holds', () => {
+  const groups = parseAgyUsage(USAGE).groups
+  const vm = { platform: 'google', family: 'agy', agy_quota: { groups } }
+  assert.equal(agyGroupFor(groups, 'gemini-3.8-flash-low').label, 'Gemini')
+  assert.equal(agyGroupFor(groups, 'agy/claude-sonnet-4-6').label, 'Claude & GPT')
+  const now = Date.parse('2030-12-01T00:00:00Z')
+  assert.equal(agyQuotaExhaustedUntil(vm, 'gemini-3.8-flash-low', now), 0)
+  assert.equal(agyQuotaExhaustedUntil(vm, 'agy/gpt-oss-120b-medium', now), Date.parse('2030-12-06T20:12:36Z'))
+  assert.equal(agentQuotaBlock(vm, 'agy/claude-sonnet-4-6'), Date.now() < Date.parse('2030-12-06T20:12:36Z') ? 'quota_exhausted' : '')
+  assert.equal(agentQuotaBlock(vm, 'gemini-4-hydrogen-high'), '')
+})
+
+test('reset cards: a used-up week spends one card once; an expiring card is spent before it lapses', () => {
+  const now = Date.parse('2030-01-01T00:00:00Z')
+  const week = { id: '7d', window_minutes: 10080, used_percent: 100, reset_at: '2030-01-03T00:00:00Z' }
+  const base = {
+    codex: { reset_credits: { available_count: 2, credits: [{ expires_at: '2030-02-01T00:00:00Z' }] }, usage: { windows: [week] } },
+  }
+  assert.equal(codexAutoResetDecision({ ...base }, now), null, 'off by default')
+  const on = { ...base, codex_auto_reset: { week: true } }
+  assert.deepEqual(codexAutoResetDecision(on, now), { why: 'week', week_end: '2030-01-03T00:00:00.000Z' })
+  assert.equal(
+    codexAutoResetDecision({ ...on, codex_resets_used: [{ why: 'week', week_end: '2030-01-03T00:00:00.000Z' }] }, now),
+    null,
+    'one per week',
+  )
+  const notFull = { ...on, codex: { ...base.codex, usage: { windows: [{ ...week, used_percent: 60 }] } } }
+  assert.equal(codexAutoResetDecision(notFull, now), null)
+  const expiring = {
+    codex_auto_reset: { expiring: true, lead_minutes: 30 },
+    codex: {
+      reset_credits: { available_count: 1, credits: [{ expires_at: '2030-01-01T00:20:00Z' }] },
+      usage: { windows: [{ ...week, used_percent: 5 }] },
+    },
+  }
+  assert.equal(codexAutoResetDecision(expiring, now).why, 'expiring')
+  const unused = { ...expiring, codex: { ...expiring.codex, usage: { windows: [{ ...week, used_percent: 0 }] } } }
+  assert.equal(codexAutoResetDecision(unused, now), null, 'nothing used: nothing to reset')
+  assert.equal(codexAutoResetDecision({ ...on, codex: { ...base.codex, reset_credits: { available_count: 0 } } }, now), null)
+})
+
+test('drivers: TUI is the default for both; Codex also has API, Antigravity CLI mode; unknown values fall back', () => {
+  assert.equal(agentDriver({}, 'codex'), 'tui')
+  assert.equal(agentDriver({}, 'agy'), 'tui')
+  assert.equal(agentDriver({ inference: { agents: { codex: { driver: 'api' } } } }, 'codex'), 'api')
+  assert.equal(agentDriver({ inference: { agents: { agy: { driver: 'print' } } } }, 'agy'), 'print')
+  assert.equal(agentDriver({ inference: { agents: { agy: { driver: 'api' } } } }, 'agy'), 'tui')
+  assert.deepEqual(normalizeAgentInference({ agy: { driver: 'print', default_effort: 'high' } }).agy, { driver: 'print', default_effort: 'high' })
+})
+
+test('an agent conversation gets a stable session id from its opening when the caller names none', async () => {
+  const { conversationKey } = await import('../../src/lib/protocol/handle-agent.mjs')
+  const a = conversationKey('codex', { system: 's', messages: [{ role: 'user', content: 'hi' }] })
+  const b = conversationKey('codex', { system: 's', messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'yo' }, { role: 'user', content: 'more' }] })
+  assert.match(a, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+  assert.equal(a, b, 'later turns of the same conversation share it')
+  assert.notEqual(a, conversationKey('agy', { system: 's', messages: [{ role: 'user', content: 'hi' }] }))
+})

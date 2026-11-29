@@ -1,7 +1,7 @@
 package driver
 
 // Thinking and effort, read from the caller's request and handed to Claude
-// Code as its own flags. The rules are magpie's (yetone/magpie, MIT:
+// Code as its own flags. The rules follow an MIT-licensed upstream (
 // internal/gateway/anthropic.go, ir.go, decide.go, automode.go and the Claude
 // Subscription bridge's claudeCLIArgs):
 //

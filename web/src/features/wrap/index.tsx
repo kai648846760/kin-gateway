@@ -10,12 +10,15 @@ import { cn } from '@/lib/utils'
 import {
   clipLabel,
   formatSlotEmail,
-  isCodexVm,
+  platformLabelOf,
   slotRawEmail,
+  vmKindOf,
+  type VmKind,
 } from '@/lib/vm-kind'
 import { accountStatus, claudeTier, vmRunning } from '@/lib/vm-status'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ChoiceTiles, Segmented } from '@/components/choice-tiles'
 import { PageHeader } from '@/components/page-header'
 import { StatusMark } from '@/components/status-mark'
@@ -24,6 +27,7 @@ import { dashboardQueryOptions } from '@/features/overview/queries'
 import { routingQueryOptions } from '@/features/settings/queries'
 import { ActiveVmBadge } from '@/features/vm/active-vm-badge'
 import { vmsListQueryOptions } from '@/features/vm/queries'
+import { AgentDriverPanel } from '@/features/wrap/agent-driver-panel'
 import { ClaudeCliUpdateButton } from '@/features/wrap/claude-cli-update'
 import {
   CLI_MODES,
@@ -39,8 +43,8 @@ type Filter = 'all' | CliMode | 'override'
 
 const SLOT_CHOICES: { value: SlotChoice | 'inherit'; label: string }[] = [
   { value: 'inherit', label: '跟随全局' },
-  { value: 'interactive', label: 'Tui 交互' },
-  { value: 'print', label: 'Cli -p' },
+  { value: 'interactive', label: 'TUI 模式' },
+  { value: 'print', label: 'CLI 模式' },
 ]
 
 const GRID =
@@ -61,11 +65,21 @@ export function WrapSamplePage() {
   const routing = useQuery(routingQueryOptions())
   const vms = useQuery(vmsListQueryOptions())
   const inference = (routing.data?.inference || {}) as Record<string, unknown>
-  const current: CliMode = normalizeCliMode(inference.cli_mode) || 'print'
-  const claude = useMemo(
-    () => (vms.data?.items || []).filter((vm) => !isCodexVm(vm)).sort(byId),
-    [vms.data]
+  const current: CliMode = normalizeCliMode(inference.cli_mode) || 'interactive'
+  // 每类槽位一页：Claude Code / Codex / Antigravity，有这类槽位才显示
+  const byKind = useMemo(() => {
+    const out: Record<VmKind, Vm[]> = { claude: [], codex: [], agy: [] }
+    for (const vm of vms.data?.items || []) out[vmKindOf(vm)].push(vm)
+    for (const list of Object.values(out)) list.sort(byId)
+    return out
+  }, [vms.data])
+  const claude = byKind.claude
+  const families = (['claude', 'codex', 'agy'] as const).filter(
+    (kind) => byKind[kind].length > 0
   )
+  const shown: VmKind[] = families.length ? [...families] : ['claude']
+  const [tabChoice, setTab] = useState<VmKind>('claude')
+  const tab: VmKind = shown.includes(tabChoice) ? tabChoice : shown[0]
   const own = (vm: Vm): SlotChoice => normalizeCliMode(vm.cli_mode)
   const effective = (vm: Vm): CliMode =>
     own(vm) || normalizeCliMode(vm.resolved_cli_mode) || current
@@ -175,201 +189,237 @@ export function WrapSamplePage() {
 
   const filters: { value: Filter; label: string }[] = [
     { value: 'all', label: `全部 ${claude.length}` },
-    { value: 'interactive', label: `Tui ${using('interactive')}` },
-    { value: 'print', label: `Cli ${using('print')}` },
+    { value: 'interactive', label: `TUI ${using('interactive')}` },
+    { value: 'print', label: `CLI ${using('print')}` },
     { value: 'override', label: `单独设置 ${overrideCount}` },
   ]
+
+  const claudePanel = (
+    <div className='space-y-5'>
+      <section className='space-y-4 rounded-2xl border bg-card p-5 shadow-xs'>
+        <div className='flex items-center gap-4'>
+          <div className='grid size-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary'>
+            <SquareTerminal aria-hidden className='size-5' />
+          </div>
+          <div className='min-w-0 flex-1'>
+            <div className='font-semibold'>Claude Code CLI</div>
+            <p className='mt-0.5 text-sm text-muted-foreground'>
+              原生 Claude Code
+              驱动方式。这里是全局默认；下方列表里没单独设置的槽位都跟随它。
+            </p>
+          </div>
+          {canEdit ? (
+            <div className='shrink-0'>
+              <ClaudeCliUpdateButton />
+            </div>
+          ) : null}
+        </div>
+        <ChoiceTiles
+          label='全局默认推理驱动'
+          value={current}
+          onChange={(mode) => {
+            if (!canEdit || mode === current || busy) return
+            saveGlobal.mutate(mode)
+          }}
+          choices={CLI_MODES.map((m) => ({
+            value: m.value,
+            title: m.title,
+            detail: m.detail,
+            aside: `${using(m.value)} 个槽在用${overrides(m.value) ? ` · 其中 ${overrides(m.value)} 个单独设置` : ''}`,
+            disabled: !canEdit || busy,
+          }))}
+        />
+      </section>
+
+      <section className='space-y-3'>
+        <div className='flex flex-wrap items-center gap-3'>
+          <h3 className='font-semibold'>槽位</h3>
+          <Segmented
+            label='按推理驱动筛选'
+            value={filter}
+            onChange={setFilter}
+            options={filters}
+          />
+          {canEdit && overrideCount > 0 ? (
+            <Button
+              variant='ghost'
+              size='sm'
+              className='ms-auto h-8 text-xs'
+              disabled={busy}
+              onClick={() =>
+                saveSlots.mutate({
+                  ids: claude.filter((vm) => own(vm)).map((vm) => vm.id),
+                  mode: '',
+                })
+              }
+            >
+              全部恢复跟随全局
+            </Button>
+          ) : null}
+        </div>
+
+        {canEdit && visibleSelected.length > 0 ? (
+          <div
+            role='toolbar'
+            aria-label='批量设置推理驱动'
+            className='flex flex-wrap items-center gap-2 rounded-xl border border-select-border/50 bg-select-surface/40 px-4 py-2 text-sm'
+          >
+            <span className='font-medium'>
+              已选 {visibleSelected.length} 个槽位
+            </span>
+            <span className='text-muted-foreground'>设为</span>
+            <Button
+              size='sm'
+              variant='outline'
+              className='h-7'
+              disabled={busy}
+              onClick={() => applyBatch('')}
+            >
+              跟随全局
+            </Button>
+            <Button
+              size='sm'
+              variant='outline'
+              className='h-7'
+              disabled={busy}
+              onClick={() => applyBatch('interactive')}
+            >
+              TUI 模式
+            </Button>
+            <Button
+              size='sm'
+              variant='outline'
+              className='h-7'
+              disabled={busy}
+              onClick={() => applyBatch('print')}
+            >
+              CLI 模式
+            </Button>
+            <Button
+              size='sm'
+              variant='ghost'
+              className='ms-auto h-7'
+              onClick={() => setSelected(new Set())}
+            >
+              取消选择
+            </Button>
+          </div>
+        ) : null}
+
+        {!claude.length ? (
+          <div className='rounded-xl border border-dashed py-12 text-center text-muted-foreground'>
+            {vms.isLoading ? '加载中…' : '暂无 Claude 槽位。'}
+            {vms.isLoading ? null : (
+              <Link to='/vm' className='ml-2 underline underline-offset-4'>
+                前往虚拟机
+              </Link>
+            )}
+          </div>
+        ) : (
+          <div
+            role='table'
+            aria-label='槽位推理驱动'
+            className='overflow-hidden rounded-xl border bg-card'
+          >
+            <div
+              role='row'
+              className={cn(
+                'hidden items-center gap-4 border-b bg-muted/40 px-5 py-2.5 text-xs text-muted-foreground xl:grid',
+                GRID
+              )}
+            >
+              <div role='columnheader'>
+                {canEdit ? (
+                  <Checkbox
+                    aria-label='全选当前列表'
+                    checked={
+                      allVisibleSelected
+                        ? true
+                        : visibleSelected.length
+                          ? 'indeterminate'
+                          : false
+                    }
+                    onCheckedChange={(v) => toggleAll(v === true)}
+                  />
+                ) : null}
+              </div>
+              <div role='columnheader'>虚拟机</div>
+              <div role='columnheader'>状态</div>
+              <div role='columnheader'>当前驱动</div>
+              <div role='columnheader'>本槽设置</div>
+            </div>
+            <div role='rowgroup' className='divide-y'>
+              {rows.map((vm) => (
+                <SlotRow
+                  key={vm.id}
+                  vm={vm}
+                  own={own(vm)}
+                  effective={effective(vm)}
+                  canEdit={canEdit}
+                  busy={busy}
+                  selected={selected.has(vm.id)}
+                  onSelect={(on) => toggle(vm.id, on)}
+                  onChange={(mode) => saveSlots.mutate({ ids: [vm.id], mode })}
+                />
+              ))}
+              {!rows.length ? (
+                <div className='py-8 text-center text-sm text-muted-foreground'>
+                  没有符合筛选的槽位
+                </div>
+              ) : null}
+            </div>
+          </div>
+        )}
+        <p className='text-xs leading-relaxed text-muted-foreground'>
+          TUI = TUI 模式（伪终端里运行官方交互界面，官方按 CLI 入口计入额度）；CLI = CLI 模式（claude -p stream-json，延迟最低，官方按 SDK 入口计入）。虚线框的标签表示跟随全局。
+        </p>
+      </section>
+    </div>
+  )
+
+  const tabLabel = (kind: VmKind) =>
+    kind === 'claude' ? 'Claude Code' : platformLabelOf(kind)
 
   return (
     <PageHeader
       title='推理驱动'
-      description='槽位处理请求所用的驱动方式。两种方式用同一份官方 Claude Code CLI，切换后新请求立即生效，不用重启槽位。'
+      description='各类槽位处理请求所用的驱动方式，每类槽位一页（有这类槽位才显示）。改动对新请求立即生效，不用重启槽位。'
     >
-      <div className='space-y-5'>
-        <section className='space-y-4 rounded-2xl border bg-card p-5 shadow-xs'>
-          <div className='flex items-center gap-4'>
-            <div className='grid size-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary'>
-              <SquareTerminal aria-hidden className='size-5' />
-            </div>
-            <div className='min-w-0 flex-1'>
-              <div className='font-semibold'>Claude Code CLI</div>
-              <p className='mt-0.5 text-sm text-muted-foreground'>
-                原生 Claude Code
-                驱动方式。这里是全局默认；下方列表里没单独设置的槽位都跟随它。
-              </p>
-            </div>
-            {canEdit ? (
-              <div className='shrink-0'>
-                <ClaudeCliUpdateButton />
-              </div>
-            ) : null}
-          </div>
-          <ChoiceTiles
-            label='全局默认推理驱动'
-            value={current}
-            onChange={(mode) => {
-              if (!canEdit || mode === current || busy) return
-              saveGlobal.mutate(mode)
-            }}
-            choices={CLI_MODES.map((m) => ({
-              value: m.value,
-              title: m.title,
-              detail: m.detail,
-              aside: `${using(m.value)} 个槽在用${overrides(m.value) ? ` · 其中 ${overrides(m.value)} 个单独设置` : ''}`,
-              disabled: !canEdit || busy,
-            }))}
-          />
-        </section>
-
-        <section className='space-y-3'>
-          <div className='flex flex-wrap items-center gap-3'>
-            <h3 className='font-semibold'>槽位</h3>
-            <Segmented
-              label='按推理驱动筛选'
-              value={filter}
-              onChange={setFilter}
-              options={filters}
-            />
-            {canEdit && overrideCount > 0 ? (
-              <Button
-                variant='ghost'
-                size='sm'
-                className='ms-auto h-8 text-xs'
-                disabled={busy}
-                onClick={() =>
-                  saveSlots.mutate({
-                    ids: claude.filter((vm) => own(vm)).map((vm) => vm.id),
-                    mode: '',
-                  })
-                }
-              >
-                全部恢复跟随全局
-              </Button>
-            ) : null}
-          </div>
-
-          {canEdit && visibleSelected.length > 0 ? (
-            <div
-              role='toolbar'
-              aria-label='批量设置推理驱动'
-              className='flex flex-wrap items-center gap-2 rounded-xl border border-select-border/50 bg-select-surface/40 px-4 py-2 text-sm'
-            >
-              <span className='font-medium'>
-                已选 {visibleSelected.length} 个槽位
+      <Tabs value={tab} onValueChange={(v) => setTab(v as VmKind)}>
+        <TabsList>
+          {shown.map((kind) => (
+            <TabsTrigger key={kind} value={kind}>
+              {tabLabel(kind)}
+              <span className='ms-1.5 text-xs text-muted-foreground tabular-nums'>
+                {byKind[kind].length}
               </span>
-              <span className='text-muted-foreground'>设为</span>
-              <Button
-                size='sm'
-                variant='outline'
-                className='h-7'
-                disabled={busy}
-                onClick={() => applyBatch('')}
-              >
-                跟随全局
-              </Button>
-              <Button
-                size='sm'
-                variant='outline'
-                className='h-7'
-                disabled={busy}
-                onClick={() => applyBatch('interactive')}
-              >
-                Tui 交互模式
-              </Button>
-              <Button
-                size='sm'
-                variant='outline'
-                className='h-7'
-                disabled={busy}
-                onClick={() => applyBatch('print')}
-              >
-                Cli -p 模式
-              </Button>
-              <Button
-                size='sm'
-                variant='ghost'
-                className='ms-auto h-7'
-                onClick={() => setSelected(new Set())}
-              >
-                取消选择
-              </Button>
-            </div>
-          ) : null}
-
-          {!claude.length ? (
-            <div className='rounded-xl border border-dashed py-12 text-center text-muted-foreground'>
-              {vms.isLoading ? '加载中…' : '暂无 Claude 槽位。'}
-              {vms.isLoading ? null : (
-                <Link to='/vm' className='ml-2 underline underline-offset-4'>
-                  前往虚拟机
-                </Link>
-              )}
-            </div>
-          ) : (
-            <div
-              role='table'
-              aria-label='槽位推理驱动'
-              className='overflow-hidden rounded-xl border bg-card'
-            >
-              <div
-                role='row'
-                className={cn(
-                  'hidden items-center gap-4 border-b bg-muted/40 px-5 py-2.5 text-xs text-muted-foreground xl:grid',
-                  GRID
-                )}
-              >
-                <div role='columnheader'>
-                  {canEdit ? (
-                    <Checkbox
-                      aria-label='全选当前列表'
-                      checked={
-                        allVisibleSelected
-                          ? true
-                          : visibleSelected.length
-                            ? 'indeterminate'
-                            : false
-                      }
-                      onCheckedChange={(v) => toggleAll(v === true)}
-                    />
-                  ) : null}
-                </div>
-                <div role='columnheader'>虚拟机</div>
-                <div role='columnheader'>状态</div>
-                <div role='columnheader'>当前驱动</div>
-                <div role='columnheader'>本槽设置</div>
-              </div>
-              <div role='rowgroup' className='divide-y'>
-                {rows.map((vm) => (
-                  <SlotRow
-                    key={vm.id}
-                    vm={vm}
-                    own={own(vm)}
-                    effective={effective(vm)}
-                    canEdit={canEdit}
-                    busy={busy}
-                    selected={selected.has(vm.id)}
-                    onSelect={(on) => toggle(vm.id, on)}
-                    onChange={(mode) =>
-                      saveSlots.mutate({ ids: [vm.id], mode })
-                    }
-                  />
-                ))}
-                {!rows.length ? (
-                  <div className='py-8 text-center text-sm text-muted-foreground'>
-                    没有符合筛选的槽位
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          )}
-          <p className='text-xs leading-relaxed text-muted-foreground'>
-            Tui = 交互模式（伪终端里运行官方交互界面，官方按 CLI
-            入口计入额度）；Cli = -p 模式（claude -p
-            stream-json，延迟最低，官方按 SDK
-            入口计入）。虚线框的标签表示跟随全局。
-          </p>
-        </section>
-      </div>
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        <TabsContent value='claude' className='mt-4'>
+          {claudePanel}
+        </TabsContent>
+        {byKind.codex.length ? (
+          <TabsContent value='codex' className='mt-4'>
+            <AgentDriverPanel
+              agent='codex'
+              vms={byKind.codex}
+              inference={inference}
+              canEdit={canEdit}
+            />
+          </TabsContent>
+        ) : null}
+        {byKind.agy.length ? (
+          <TabsContent value='agy' className='mt-4'>
+            <AgentDriverPanel
+              agent='agy'
+              vms={byKind.agy}
+              inference={inference}
+              canEdit={canEdit}
+            />
+          </TabsContent>
+        ) : null}
+      </Tabs>
     </PageHeader>
   )
 }

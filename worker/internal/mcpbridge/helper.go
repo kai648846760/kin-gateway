@@ -4,8 +4,7 @@
 // next request supplies the tool_result. Execution happens in the caller, never
 // in the slot.
 //
-// The design follows magpie's Claude Subscription bridge (yetone/magpie,
-// internal/claudebridge, MIT): caller tools as an MCP server whose tools/call
+// The design follows an MIT-licensed Claude Subscription bridge: caller tools as an MCP server whose tools/call
 // parks the genuine Claude Code turn until the client answers.
 package mcpbridge
 
@@ -13,6 +12,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -78,11 +80,20 @@ type rpcRequest struct {
 
 // Run serves MCP over stdin/stdout for the spec file at specPath.
 func Run(specPath string, stdin io.Reader, stdout io.Writer) error {
+	var spec Spec
+	if specPath == FromEnv {
+		// agy starts its MCP servers from one config for every session in the
+		// slot: the session's spec is named in the agent's environment.
+		specPath = specFromEnvironment()
+		if specPath == "" {
+			// a session without caller tools: an empty server
+			return serve(spec, nil, stdin, stdout)
+		}
+	}
 	raw, err := os.ReadFile(specPath)
 	if err != nil {
 		return fmt.Errorf("read MCP spec: %w", err)
 	}
-	var spec Spec
 	if err := json.Unmarshal(raw, &spec); err != nil {
 		return fmt.Errorf("parse MCP spec: %w", err)
 	}
@@ -101,7 +112,14 @@ func Run(specPath string, stdin io.Reader, stdout io.Writer) error {
 		},
 		DisableKeepAlives: true,
 	}}
+	return serve(spec, client, stdin, stdout)
+}
 
+func serve(spec Spec, client *http.Client, stdin io.Reader, stdout io.Writer) error {
+	if spec.Tools == nil {
+		spec.Tools = []Tool{}
+	}
+	ids := &callIDs{seen: map[string]int{}}
 	in := bufio.NewScanner(stdin)
 	in.Buffer(make([]byte, 64<<10), 32<<20)
 	enc := json.NewEncoder(stdout)
@@ -147,7 +165,11 @@ func Run(specPath string, stdin io.Reader, stdout io.Writer) error {
 			calls.Add(1)
 			go func(req rpcRequest) {
 				defer calls.Done()
-				result, rpcErr := forward(client, spec, req.Params)
+				if client == nil {
+					respond(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "this session has no caller tools"}})
+					return
+				}
+				result, rpcErr := forward(client, spec, ids, req.Params)
 				response := map[string]any{"jsonrpc": "2.0", "id": req.ID}
 				if rpcErr != nil {
 					response["error"] = rpcErr
@@ -164,7 +186,7 @@ func Run(specPath string, stdin io.Reader, stdout io.Writer) error {
 	return in.Err()
 }
 
-func forward(client *http.Client, spec Spec, params json.RawMessage) (any, any) {
+func forward(client *http.Client, spec Spec, ids *callIDs, params json.RawMessage) (any, any) {
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -176,11 +198,13 @@ func forward(client *http.Client, spec Spec, params json.RawMessage) (any, any) 
 	// Claude Code names the tool_use it is answering; that id is what the
 	// caller sees and returns with its tool_result.
 	id, _ := p.Meta["claudecode/toolUseId"].(string)
-	if id == "" {
-		return nil, map[string]any{"code": -32602, "message": "tools/call carries no claudecode/toolUseId"}
-	}
 	if len(p.Arguments) == 0 {
 		p.Arguments = json.RawMessage(`{}`)
+	}
+	if id == "" {
+		// agy names no tool_use: the id is derived from the call itself, the
+		// same way its print adapter derives it from agy's event (CallID).
+		id = ids.next(spec.Run, strings.TrimPrefix(p.Name, ToolPrefix), p.Arguments)
 	}
 	body, _ := json.Marshal(Call{Run: spec.Run, ToolUseID: id, Name: strings.TrimPrefix(p.Name, ToolPrefix), Arguments: p.Arguments})
 	req, _ := http.NewRequest(http.MethodPost, "http://worker"+CallbackPath, bytes.NewReader(body))
@@ -208,3 +232,74 @@ func forward(client *http.Client, spec Spec, params json.RawMessage) (any, any) 
 // WaitTimeout bounds how long a parked call waits for the caller before the
 // worker gives the model an error result instead.
 const WaitTimeout = 30 * time.Minute
+
+// FromEnv in place of a spec path: the spec is the one KIN_MCP_SPEC names.
+const FromEnv = "--from-env"
+
+// SpecEnv is the environment variable naming a session's spec file.
+const SpecEnv = "KIN_MCP_SPEC"
+
+// specFromEnvironment is KIN_MCP_SPEC from this process's environment, else
+// from its parent's (an MCP client may start servers with an environment of
+// its own).
+func specFromEnvironment() string {
+	if v := strings.TrimSpace(os.Getenv(SpecEnv)); v != "" {
+		return v
+	}
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", os.Getppid()))
+	if err != nil {
+		return ""
+	}
+	for _, kv := range bytes.Split(raw, []byte{0}) {
+		if v, ok := strings.CutPrefix(string(kv), SpecEnv+"="); ok {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// CallID is the tool_use id of the n-th (from 0) call of tool name with these
+// arguments in run: both the helper and an agent's adapter can work it out
+// from the call alone, when the agent passes no id of its own.
+func CallID(run, name string, arguments json.RawMessage, n int) string {
+	sum := sha256.Sum256([]byte(run + "\x00" + name + "\x00" + canonicalJSON(arguments) + "\x00" + strconv.Itoa(n)))
+	return "toolu_kin" + hex.EncodeToString(sum[:])[:24]
+}
+
+// canonicalJSON re-encodes a JSON value with sorted keys.
+func canonicalJSON(raw json.RawMessage) string {
+	var v any
+	if len(raw) == 0 || json.Unmarshal(raw, &v) != nil {
+		return strings.TrimSpace(string(raw))
+	}
+	if m, ok := v.(map[string]any); ok && len(m) == 0 {
+		return "{}"
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// CallIDs counts calls per (name, arguments) so repeats get their own ids.
+type CallIDs = callIDs
+
+type callIDs struct {
+	mu   sync.Mutex
+	seen map[string]int
+}
+
+// NewCallIDs is an empty counter.
+func NewCallIDs() *CallIDs { return &callIDs{seen: map[string]int{}} }
+
+// Next is the id of the next call of name with these arguments.
+func (c *callIDs) Next(run, name string, arguments json.RawMessage) string {
+	return c.next(run, name, arguments)
+}
+
+func (c *callIDs) next(run, name string, arguments json.RawMessage) string {
+	key := name + "\x00" + canonicalJSON(arguments)
+	c.mu.Lock()
+	n := c.seen[key]
+	c.seen[key] = n + 1
+	c.mu.Unlock()
+	return CallID(run, name, arguments, n)
+}

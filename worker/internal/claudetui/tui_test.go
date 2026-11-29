@@ -24,12 +24,12 @@ import (
 	"github.com/kai648846760/kin-gateway/worker/internal/tuidrive"
 )
 
-// The test binary is also the shim (MAGPIE_TUI_TEST=shim) and a fake
-// Claude Code (MAGPIE_TUI_TEST=claude): interactive, it shows a prompt,
+// The test binary is also the shim (KIN_TUI_TEST=shim) and a fake
+// Claude Code (KIN_TUI_TEST=claude): interactive, it shows a prompt,
 // writes each line typed into its transcript as a turn answered "echo:
 // <line>"; with -p it answers each stream-json line with a -p result.
 func TestMain(m *testing.M) {
-	switch os.Getenv("MAGPIE_TUI_TEST") {
+	switch os.Getenv("KIN_TUI_TEST") {
 	case "shim":
 		// FAKE_IMAGE_PAD: imagePad, as another system's
 		if pad := os.Getenv("FAKE_IMAGE_PAD"); pad != "" {
@@ -49,7 +49,7 @@ func TestMain(m *testing.M) {
 
 // trustScreen is how Claude Code 2.1.329 first draws its trust question,
 // as a real run drew it in a sandbox (its folder /private/tmp/
-// magpie-trust-fixture): headed "Quick safety check", the No row first,
+// kinlab-trust-fixture): headed "Quick safety check", the No row first,
 // and "trust this folder" in the Yes row alone.
 //
 //go:embed testdata/trust-2.1.329.bin
@@ -356,7 +356,7 @@ func fakeClaude(args []string) {
 			_, _ = tapped.WriteString(`{"tap":"on"}` + "\n")
 		}
 	}
-	// FAKE_MCP_DELAY: magpie's tool server is listed that long after the
+	// FAKE_MCP_DELAY: the kin tool server is listed that long after the
 	// prompt shows, as Claude Code connects its MCP servers beside it; a
 	// message sent before then is answered without the tools
 	listed := mcpListed(args)
@@ -497,7 +497,7 @@ func fakeClaude(args []string) {
 		mu.Unlock()
 		if listed != "" {
 			if _, err := os.Stat(listed); err != nil {
-				line += " (without magpie's tools)"
+				line += " (without kin's tools)"
 			}
 		}
 		if tapped != nil {
@@ -523,7 +523,7 @@ func fakeClaude(args []string) {
 			// Claude Code drawn again before a slow /usage's panel: its
 			// banner and folder, as ikunbots' read told them (v0.1.2738)
 			if after := os.Getenv("FAKE_USAGE_BANNER"); after != "" {
-				fmt.Print("\x1b[2J\x1b[H ▐▛███▜▌   Claude Code v2.1.316\r\n▝▜█████▛▘  Opus 4.8 · Claude Pro\r\n  ▘▘ ▝▝    /private/var/folders/3d/qhyx6qps/T/magpie-claude-work-501\r\n\r\n" +
+				fmt.Print("\x1b[2J\x1b[H ▐▛███▜▌   Claude Code v2.1.316\r\n▝▜█████▛▘  Opus 4.8 · Claude Pro\r\n  ▘▘ ▝▝    /private/var/folders/3d/qhyx6qps/T/kin-claude-work-501\r\n\r\n" +
 					strings.Repeat("─", 80) + "\r\n❯ \r\n" + strings.Repeat("─", 80) + "\r\n")
 				ms, err := strconv.Atoi(after)
 				if err != nil {
@@ -619,7 +619,7 @@ func runShim(t *testing.T, env []string, pargs []string, lines []string, want in
 	cmd := exec.Command(exe, pargs...)
 	tmp := filepath.Join(home, "tmp")
 	_ = os.Mkdir(tmp, 0o700)
-	cmd.Env = append(os.Environ(), "MAGPIE_TUI_TEST=shim", "HOME="+home, "XDG_CACHE_HOME="+filepath.Join(home, "cache"), "LOCALAPPDATA="+filepath.Join(home, "cache"),
+	cmd.Env = append(os.Environ(), "KIN_TUI_TEST=shim", "HOME="+home, "XDG_CACHE_HOME="+filepath.Join(home, "cache"), "LOCALAPPDATA="+filepath.Join(home, "cache"),
 		"TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp, "CLAUDE_CONFIG_DIR="+cfg)
 	cmd.Env = append(cmd.Env, env...)
 	stdin, _ := cmd.StdinPipe()
@@ -632,7 +632,7 @@ func runShim(t *testing.T, env []string, pargs []string, lines []string, want in
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	})
-	t.Setenv("MAGPIE_TUI_TEST_CFG", cfg)
+	t.Setenv("KIN_TUI_TEST_CFG", cfg)
 	for _, l := range lines {
 		// a line after "raw:" is said as it is
 		if raw, ok := strings.CutPrefix(l, "raw:"); ok {
@@ -714,7 +714,7 @@ func TestShimTurnsInteractive(t *testing.T) {
 	if !strings.Contains(texts[1], `\n/help"`) {
 		t.Fatalf("the second turn said %s", texts[1])
 	}
-	args, _ := os.ReadFile(filepath.Join(os.Getenv("MAGPIE_TUI_TEST_CFG"), "args"))
+	args, _ := os.ReadFile(filepath.Join(os.Getenv("KIN_TUI_TEST_CFG"), "args"))
 	got := strings.Split(string(args), "\n")
 	for _, no := range []string{"-p", "--dangerously-skip-permissions", "--output-format", "--verbose", "--thinking-display"} {
 		if slices.Contains(got, no) {
@@ -758,7 +758,7 @@ func TestShimPastesImages(t *testing.T) {
 	}
 	// Claude Code has them once their message is in the transcript: the
 	// files are gone while the helper goes on
-	left, _ := filepath.Glob(filepath.Join(filepath.Dir(os.Getenv("MAGPIE_TUI_TEST_CFG")), "tmp", imagesPrefix+"*"))
+	left, _ := filepath.Glob(filepath.Join(filepath.Dir(os.Getenv("KIN_TUI_TEST_CFG")), "tmp", imagesPrefix+"*"))
 	if len(left) > 0 {
 		t.Fatalf("the images are left after their message: %v", left)
 	}
@@ -831,8 +831,8 @@ func TestShimPaddedImageTakenWithoutMarks(t *testing.T) {
 func TestImagePasteWindowsLength(t *testing.T) {
 	for _, path := range []string{
 		`C:\x\image-1.png`,
-		`C:\Users\administrator\AppData\Local\Temp\magpie-claude-images-123456-987654321\image-12.png`,
-		`C:\Users\张三丰\AppData\Local\Temp\magpie-claude-images-123456-987654321\image-1.png`,
+		`C:\Users\administrator\AppData\Local\Temp\kin-claude-images-123456-987654321\image-12.png`,
+		`C:\Users\张三丰\AppData\Local\Temp\kin-claude-images-123456-987654321\image-1.png`,
 	} {
 		w := imagePaste(path, 900)
 		if n := utf8.RuneCountInString(w); n <= 800 || len(w) >= 1024 || strings.TrimRight(w, " ") != path || strings.Contains(w, "\x1b") {
@@ -977,7 +977,7 @@ func runEndsTold(t *testing.T, home string, env []string, line string) (out, std
 	tmp := filepath.Join(home, "tmp")
 	_ = os.Mkdir(tmp, 0o700)
 	cmd := exec.Command(exe, append([]string{fakePath(t)}, pArgs...)...)
-	cmd.Env = append(os.Environ(), "MAGPIE_TUI_TEST=shim", "HOME="+home, "XDG_CACHE_HOME="+filepath.Join(home, "cache"), "LOCALAPPDATA="+filepath.Join(home, "cache"),
+	cmd.Env = append(os.Environ(), "KIN_TUI_TEST=shim", "HOME="+home, "XDG_CACHE_HOME="+filepath.Join(home, "cache"), "LOCALAPPDATA="+filepath.Join(home, "cache"),
 		"TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp, "CLAUDE_CONFIG_DIR="+cfg)
 	cmd.Env = append(cmd.Env, env...)
 	stdin, _ := cmd.StdinPipe()
@@ -1030,7 +1030,7 @@ func TestShimNeverPrints(t *testing.T) {
 		// (#5042), said at once, not waited out
 		{"bypass disclaimer left to the user", "asks to accept", []string{"FAKE_BYPASS=1"}},
 		// a folder trusted for the run is not the disclaimer accepted:
-		// the bridge trusts magpie's folder in the user's own account too
+		// the bridge trusts the bridge's folder in the user's own account too
 		{"bypass disclaimer with the folder trusted", "asks to accept", []string{"FAKE_BYPASS=1", TrustEnv + "=1"}},
 		// at once, not after readyWait: runEnds waits 30s (#4504)
 		{"asks to sign in", "sign", []string{"FAKE_LOGIN=1"}},
@@ -1055,7 +1055,7 @@ func TestShimNeverPrints(t *testing.T) {
 }
 
 // The first message waits for Claude Code to have listed the tools of
-// magpie's tool server, which it connects as its prompt shows: sent at
+// the kin tool server, which it connects as its prompt shows: sent at
 // the prompt, it was answered without the agent's tools (MinhuWang on X,
 // a pi agent, the MCP server slow to load).
 func TestShimFirstMessageWaitsForTools(t *testing.T) {
@@ -1074,7 +1074,7 @@ func TestShimFirstMessageWaitsForTools(t *testing.T) {
 	start := time.Now()
 	out := runShim(t, []string{"FAKE_MCP_DELAY=2s"}, append([]string{fakePath(t)}, args...), []string{"hello"}, 3)
 	b, _ := json.Marshal(out[1]["message"])
-	if out[1]["type"] != "assistant" || !strings.Contains(string(b), "echo: hello") || strings.Contains(string(b), "without magpie's tools") {
+	if out[1]["type"] != "assistant" || !strings.Contains(string(b), "echo: hello") || strings.Contains(string(b), "without kin's tools") {
 		t.Fatalf("the first turn said %s", b)
 	}
 	if d := time.Since(start); d < 2*time.Second {
@@ -1133,7 +1133,7 @@ func TestShimEndsAtItsCallersDeadline(t *testing.T) {
 		// FAKE_USAGE names no panel: nothing is drawn for /usage
 		{"no /usage panel", `{"type":"command","command":"/usage"}`, "hadn't drawn /usage's panel in the", "", []string{"FAKE_USAGE=" + filepath.Join(t.TempDir(), "none")}},
 		// the banner drawn again and no panel after it: never told as one
-		{"banner, no /usage panel", `{"type":"command","command":"/usage"}`, "hadn't drawn /usage's panel in the", "magpie-claude-work-501", []string{"FAKE_USAGE_BANNER=never"}},
+		{"banner, no /usage panel", `{"type":"command","command":"/usage"}`, "hadn't drawn /usage's panel in the", "kin-claude-work-501", []string{"FAKE_USAGE_BANNER=never"}},
 		// Claude Code up only after the first deadline, as on a loaded
 		// machine: run again with more time, never failed for it
 		{"trust unanswered, slow to start", `{"type":"user","message":{"role":"user","content":"hello"}}`, "asked whether to trust " + wd + ", not answered in the", "trust this folder", []string{"FAKE_TRUST=deaf", TrustEnv + "=1", "FAKE_SLOW_START=3500ms"}},
@@ -1227,11 +1227,11 @@ func TestShimTrustsWhenTold(t *testing.T) {
 	}
 }
 
-// The Bypass Permissions disclaimer, drawn where the claude magpie spawns
+// The Bypass Permissions disclaimer, drawn where the claude the bridge spawns
 // runs with --dangerously-skip-permissions (the user's claude may be a
 // wrapper that adds it, #5042) and the config folder hasn't accepted it
 // once, is told yes when BypassEnv says so: only in an account folder of
-// magpie's (claudeBypassEnv), since Claude Code records the acceptance in
+// the bridge's (claudeBypassEnv), since Claude Code records the acceptance in
 // that folder's settings.json and the next run is shown none of it.
 func TestShimAcceptsBypassDisclaimer(t *testing.T) {
 	out := runShim(t, []string{"FAKE_BYPASS=1", BypassEnv + "=1"}, append([]string{fakePath(t)}, pArgs...), []string{"hello"}, 3)
@@ -1314,12 +1314,11 @@ func TestTranslatorAPIError(t *testing.T) {
 func TestTranslatorTellsTheRowsUUID(t *testing.T) {
 	l := &lines{}
 	tr := newTranslator(l)
-	tr.row([]byte(`{"type":"assistant","uuid":"row-1","message":{"id":"m","model":"claude-opus-5-5","content":[{"type":"tool_use","id":"toolu_1","name":"mcp__magpie__Read","input":{}}]}}`))
+	tr.row([]byte(`{"type":"assistant","uuid":"row-1","message":{"id":"m","model":"claude-opus-5-5","content":[{"type":"tool_use","id":"toolu_1","name":"mcp__kin__Read","input":{}}]}}`))
 	if len(l.out) != 1 || l.out[0]["uuid"] != "row-1" {
 		t.Fatalf("got %v", l.out)
 	}
 }
-
 
 // /usage is typed, and the windows its panel shows are told as -p's
 // /usage lines say them, in a result naming its local command; the
@@ -1394,7 +1393,7 @@ func usagePanel200(t *testing.T, rows ...string) string {
 // panel draws no window, Anthropic leaving each out until the request that
 // starts it, at most the plan's credit. It was told as the panel's words,
 // and Claude Code's banner above them was the card's error ("Claude Code's
-// usage showed no usage figures: …magpie-claude-work…", koohoko5924,
+// usage showed no usage figures: …kin-claude-work…", koohoko5924,
 // v0.1.3057). It is told as no window started.
 func TestShimReadsUsageWithNoWindow(t *testing.T) {
 	for name, rows := range map[string][]string{
@@ -1435,7 +1434,7 @@ func TestShimToldWhyUsageFailed(t *testing.T) {
 }
 
 func TestUsageWhy(t *testing.T) {
-	banner := "▐▛███▜▌ Claude Code v2.1.316 ▘▘ ▝▝ /private/var/folders/3d/x/T/magpie-claude-work-501 ──── ❯ /usage ──── "
+	banner := "▐▛███▜▌ Claude Code v2.1.316 ▘▘ ▝▝ /private/var/folders/3d/x/T/kin-claude-work-501 ──── ❯ /usage ──── "
 	for screen, want := range map[string]string{
 		banner + "Settings Status Config Usage Stats Session Total cost: $0.0000 Usage: 0 input, 0 output, 0 cache read, 0 cache write Error: Failed to load usage data r to retry · Esc to cancel":            "Error: Failed to load usage data",
 		banner + "Settings Status Config Usage Stats Session Total cost: $1.20 Total code changes: 403 lines added, 2 lines removed Usage: 9 input, 0 output, 0 cache read, 0 cache write Loading usage data…": "Settings Status Config Usage Stats Session Loading usage data…",
@@ -1456,10 +1455,10 @@ func TestUsageNoWindow(t *testing.T) {
 		tab + "Current week (all models) █ 3% used Esc to cancel":               false,
 		tab + "Loading usage data…":                                             false,
 		tab + "Error: Usage endpoint is rate limited until 12:11am. r to retry": false,
-		tab + "Refreshing…":                                               false,
-		tab + "Spend limit $50 Esc to cancel":                             false,
-		"Settings Usage /usage is only available for subscription plans.": false,
-		"▐▛███▜▌ Claude Code v2.1.316 /private/var/folders/3d/x/T/magpie-claude-work-501": false,
+		tab + "Refreshing…":                                                            false,
+		tab + "Spend limit $50 Esc to cancel":                                          false,
+		"Settings Usage /usage is only available for subscription plans.":              false,
+		"▐▛███▜▌ Claude Code v2.1.316 /private/var/folders/3d/x/T/kin-claude-work-501": false,
 	} {
 		if got := usageNoWindow(screen); got != want {
 			t.Errorf("usageNoWindow(%q) = %v, want %v", screen, got, want)
@@ -1489,7 +1488,7 @@ func TestUsageDrawn(t *testing.T) {
 		t.Fatal("2.1.316's panel isn't taken as drawn")
 	}
 	for screen, want := range map[string]bool{
-		"▐▛███▜▌ Claude Code v2.1.316 ▘▘ ▝▝ /private/var/folders/3d/x/T/magpie-claude-work-501 ──── ❯ ────": false,
+		"▐▛███▜▌ Claude Code v2.1.316 ▘▘ ▝▝ /private/var/folders/3d/x/T/kin-claude-work-501 ──── ❯ ────": false,
 		"Settings Status Config Usage Stats Loading usage…":               false,
 		"Settings Usage /usage is only available for subscription plans.": true,
 	} {
@@ -1656,7 +1655,7 @@ func TestShimShowsItsScreenWhileStarting(t *testing.T) {
 	tmp := filepath.Join(home, "tmp")
 	_ = os.Mkdir(tmp, 0o700)
 	cmd := exec.Command(exe, append([]string{fakePath(t)}, pArgs...)...)
-	cmd.Env = append(os.Environ(), "MAGPIE_TUI_TEST=shim", "FAKE_STALL=1", "HOME="+home, "XDG_CACHE_HOME="+filepath.Join(home, "cache"),
+	cmd.Env = append(os.Environ(), "KIN_TUI_TEST=shim", "FAKE_STALL=1", "HOME="+home, "XDG_CACHE_HOME="+filepath.Join(home, "cache"),
 		"LOCALAPPDATA="+filepath.Join(home, "cache"), "TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp, "CLAUDE_CONFIG_DIR="+filepath.Join(home, "claude"))
 	stdin, _ := cmd.StdinPipe()
 	stdout, _ := cmd.StdoutPipe()

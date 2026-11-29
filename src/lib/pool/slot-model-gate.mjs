@@ -54,6 +54,18 @@ export function modelMatchesAllowlist(model, allowed) {
 export function parseAllowedModelsPatch(raw, opts = {}) {
   if (raw == null) return { ok: true, value: null }
   if (!Array.isArray(raw)) return { ok: false, error: 'allowed_models must be an array' }
+  // Codex / Antigravity on their own CLI: the slot account's own model list decides
+  if (Array.isArray(opts.agentModels)) {
+    const own = new Set(opts.agentModels.map((id) => String(id).toLowerCase()))
+    const ids = []
+    for (const item of raw) {
+      const value = String(item || '').trim()
+      if (!value) continue
+      if (own.size && !own.has(value.toLowerCase())) return { ok: false, error: `unknown model: ${value}` }
+      ids.push(value)
+    }
+    return { ok: true, value: normalizeAllowedModels(ids) }
+  }
   const gpt = opts.platform === 'openai' || opts.platform === 'gpt' || opts.platform === 'codex' || isCodexVm(opts.vm)
   const catalog = new Set(
     (gpt

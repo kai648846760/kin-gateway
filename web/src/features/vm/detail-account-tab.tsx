@@ -9,7 +9,12 @@ import {
 } from '@/lib/cred-type'
 import { fmtExpiresAt, fmtNum, pct } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { formatSlotEmail, isCodexVm, slotRawEmail } from '@/lib/vm-kind'
+import {
+  formatSlotEmail,
+  isAgentCliVm,
+  isCodexVm,
+  slotRawEmail,
+} from '@/lib/vm-kind'
 import { claudeTier, credExpiry } from '@/lib/vm-status'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -20,8 +25,13 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { StatusMark } from '@/components/status-mark'
+import {
+  AgentAccountCard,
+  AgentUsageCard,
+} from '@/features/vm/agent-account-card'
 import { AllowedModelsCard } from '@/features/vm/allowed-models-card'
 import { AuthSchemeEditor } from '@/features/vm/auth-scheme-editor'
+import { CodexAutoResetCard } from '@/features/vm/codex-auto-reset-card'
 import { CodexCredentialPanel } from '@/features/vm/codex-credential-panel'
 import { ConvertOauthToSetupButton } from '@/features/vm/convert-oauth-button'
 import { CredentialEditorButton } from '@/features/vm/credential-editor'
@@ -81,6 +91,8 @@ export function VmAccountTab(props: VmAccountTabProps) {
   const perms = useVmPerms()
   const blocked = vm.can_import_credential === false
   const gpt = isCodexVm(vm)
+  // Codex / Antigravity on their own CLI: its own account card, no Claude probe fields
+  const agentCli = isAgentCliVm(vm)
   const probe = latestProbe(
     acc.last_probe_check as ProbeCheck | undefined,
     vm.last_probe_check,
@@ -137,154 +149,162 @@ export function VmAccountTab(props: VmAccountTabProps) {
         ) : null}
 
         <div className='space-y-3'>
-          <Card>
-            <CardHeader className='pb-2'>
-              <CardTitle className='text-sm'>账号</CardTitle>
-            </CardHeader>
-            <CardContent className='divide-y pt-0'>
-              <Field label='类型' compact>
-                {credType === 'none' ? '—' : credTypeLabel(credType)}
-              </Field>
-              <Field label='状态' compact>
-                <StatusMark tone={credExpiry(vm)} variant='pill' />
-              </Field>
-              {claudeTier(vm).key !== 'none' ? (
-                <Field label='套餐' compact>
-                  {gpt ? (
-                    <OpenaiPlanBadge vm={vm} />
-                  ) : (
-                    <StatusMark tone={claudeTier(vm)} variant='pill' />
-                  )}
-                </Field>
-              ) : null}
-              {gpt ? (
-                <Field label='订阅到期（以凭证为准）' compact>
-                  {fmtExpiresAt(vm.chatgpt_subscription_active_until)}
-                </Field>
-              ) : null}
-              {credType === 'apikey' ? (
-                <Field label='Key' compact>
-                  {vm.has_token ? '已写入' : '—'}
-                </Field>
-              ) : (
-                <>
-                  <Field label='Access' compact>
-                    {vm.has_token ? '已绑定' : '—'}
-                  </Field>
-                  <Field label='Refresh' compact>
-                    {vm.has_refresh ? '已绑定' : '—'}
-                  </Field>
-                  <Field label='过期' compact>
-                    {fmtExpiresAt(vm.expires_at)}
-                  </Field>
-                </>
-              )}
-              {gpt ? null : (
-                <Field label='上游认证' compact>
-                  <div className='flex items-center gap-1'>
-                    <span>{authSchemeLabel(authSchemeOf(vm))}</span>
-                    {vm.auth_scheme ? null : (
-                      <span className='text-xs text-muted-foreground'>
-                        默认
-                      </span>
-                    )}
-                    <AuthSchemeEditor vm={vm} />
-                  </div>
-                </Field>
-              )}
-              <Field label={gpt ? 'ChatGPT 账号' : 'UUID'} compact>
-                {gpt ? (
-                  <span
-                    className='text-sm break-all'
-                    title={slotRawEmail(vm) || undefined}
-                  >
-                    {slotRawEmail(vm)
-                      ? formatSlotEmail(slotRawEmail(vm))
-                      : String(vm.account_uuid || acc.account_id || '—')}
-                  </span>
-                ) : (
-                  <span className='font-mono text-xs'>
-                    {String(vm.account_uuid || acc.account_id || '—')}
-                  </span>
-                )}
-              </Field>
-              <Field label='Org' compact>
-                <span className='font-mono text-xs'>
-                  {String(vm.org_uuid || '—')}
-                </span>
-              </Field>
-              {gpt ? null : (
-                <Field label='来源' compact>
-                  {String(vm.oauth_source || '—')}
-                </Field>
-              )}
-              <div className='flex flex-wrap items-center gap-2 pt-2'>
-                {gpt ? null : (
-                  <ConvertOauthToSetupButton
-                    vm={vm}
-                    onCommitted={onCredentialCommitted}
-                  />
-                )}
-                {gpt ? null : <CredentialEditorButton vmId={id} />}
-                <VmPackageButton vmId={id} />
-                {perms.credential ? (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <span>
-                        <Button
-                          size='sm'
-                          variant='outline'
-                          disabled={!canRefresh}
-                          loading={busy('/oauth/refresh')}
-                          onClick={() => onAction('/oauth/refresh', {})}
-                        >
-                          刷新凭证
-                        </Button>
-                      </span>
-                    </TooltipTrigger>
-                    {refreshBlocked ? (
-                      <TooltipContent>{refreshBlocked}</TooltipContent>
-                    ) : null}
-                  </Tooltip>
-                ) : null}
-              </div>
-            </CardContent>
-          </Card>
-
-          <div className='grid grid-cols-2 gap-3'>
+          {agentCli ? (
+            <AgentAccountCard vm={vm} />
+          ) : (
             <Card>
               <CardHeader className='pb-2'>
-                <CardTitle className='text-sm'>探测</CardTitle>
+                <CardTitle className='text-sm'>账号</CardTitle>
               </CardHeader>
               <CardContent className='divide-y pt-0'>
-                <Field label='时间' compact>
-                  <span className='font-mono text-xs'>
-                    {probe.at || probe.probed_at
-                      ? fmtExpiresAt(probe.at || probe.probed_at)
-                      : '未探测'}
-                  </span>
+                <Field label='类型' compact>
+                  {credType === 'none' ? '—' : credTypeLabel(credType)}
                 </Field>
-                <Field label='来源' compact>
-                  {probeSourceLabel(
-                    probe.source ||
-                      String(acc.probe_source ?? vm.probe_source ?? '')
-                  )}
+                <Field label='状态' compact>
+                  <StatusMark tone={credExpiry(vm)} variant='pill' />
                 </Field>
-                <Field label='结果' compact>
-                  {probeOutcome(probe)}
-                </Field>
-                {probe.via === 'passive-headers' ? (
-                  <Field label='采样时间' compact>
-                    {probe.data_at ? fmtExpiresAt(probe.data_at) : '未知'}
+                {claudeTier(vm).key !== 'none' ? (
+                  <Field label='套餐' compact>
+                    {gpt ? (
+                      <OpenaiPlanBadge vm={vm} />
+                    ) : (
+                      <StatusMark tone={claudeTier(vm)} variant='pill' />
+                    )}
                   </Field>
                 ) : null}
+                {gpt ? (
+                  <Field label='订阅到期（以凭证为准）' compact>
+                    {fmtExpiresAt(vm.chatgpt_subscription_active_until)}
+                  </Field>
+                ) : null}
+                {credType === 'apikey' ? (
+                  <Field label='Key' compact>
+                    {vm.has_token ? '已写入' : '—'}
+                  </Field>
+                ) : (
+                  <>
+                    <Field label='Access' compact>
+                      {vm.has_token ? '已绑定' : '—'}
+                    </Field>
+                    <Field label='Refresh' compact>
+                      {vm.has_refresh ? '已绑定' : '—'}
+                    </Field>
+                    <Field label='过期' compact>
+                      {fmtExpiresAt(vm.expires_at)}
+                    </Field>
+                  </>
+                )}
                 {gpt ? null : (
-                  <Field label='超额' compact>
-                    {extraUsageText(acc.extra_usage ?? vm.extra_usage)}
+                  <Field label='上游认证' compact>
+                    <div className='flex items-center gap-1'>
+                      <span>{authSchemeLabel(authSchemeOf(vm))}</span>
+                      {vm.auth_scheme ? null : (
+                        <span className='text-xs text-muted-foreground'>
+                          默认
+                        </span>
+                      )}
+                      <AuthSchemeEditor vm={vm} />
+                    </div>
                   </Field>
                 )}
+                <Field label={gpt ? 'ChatGPT 账号' : 'UUID'} compact>
+                  {gpt ? (
+                    <span
+                      className='text-sm break-all'
+                      title={slotRawEmail(vm) || undefined}
+                    >
+                      {slotRawEmail(vm)
+                        ? formatSlotEmail(slotRawEmail(vm))
+                        : String(vm.account_uuid || acc.account_id || '—')}
+                    </span>
+                  ) : (
+                    <span className='font-mono text-xs'>
+                      {String(vm.account_uuid || acc.account_id || '—')}
+                    </span>
+                  )}
+                </Field>
+                <Field label='Org' compact>
+                  <span className='font-mono text-xs'>
+                    {String(vm.org_uuid || '—')}
+                  </span>
+                </Field>
+                {gpt ? null : (
+                  <Field label='来源' compact>
+                    {String(vm.oauth_source || '—')}
+                  </Field>
+                )}
+                <div className='flex flex-wrap items-center gap-2 pt-2'>
+                  {gpt ? null : (
+                    <ConvertOauthToSetupButton
+                      vm={vm}
+                      onCommitted={onCredentialCommitted}
+                    />
+                  )}
+                  {gpt ? null : <CredentialEditorButton vmId={id} />}
+                  <VmPackageButton vmId={id} />
+                  {perms.credential ? (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span>
+                          <Button
+                            size='sm'
+                            variant='outline'
+                            disabled={!canRefresh}
+                            loading={busy('/oauth/refresh')}
+                            onClick={() => onAction('/oauth/refresh', {})}
+                          >
+                            刷新凭证
+                          </Button>
+                        </span>
+                      </TooltipTrigger>
+                      {refreshBlocked ? (
+                        <TooltipContent>{refreshBlocked}</TooltipContent>
+                      ) : null}
+                    </Tooltip>
+                  ) : null}
+                </div>
               </CardContent>
             </Card>
+          )}
+
+          <div className='grid grid-cols-2 gap-3'>
+            {agentCli ? (
+              <AgentUsageCard vm={vm} />
+            ) : (
+              <Card>
+                <CardHeader className='pb-2'>
+                  <CardTitle className='text-sm'>探测</CardTitle>
+                </CardHeader>
+                <CardContent className='divide-y pt-0'>
+                  <Field label='时间' compact>
+                    <span className='font-mono text-xs'>
+                      {probe.at || probe.probed_at
+                        ? fmtExpiresAt(probe.at || probe.probed_at)
+                        : '未探测'}
+                    </span>
+                  </Field>
+                  <Field label='来源' compact>
+                    {probeSourceLabel(
+                      probe.source ||
+                        String(acc.probe_source ?? vm.probe_source ?? '')
+                    )}
+                  </Field>
+                  <Field label='结果' compact>
+                    {probeOutcome(probe)}
+                  </Field>
+                  {probe.via === 'passive-headers' ? (
+                    <Field label='采样时间' compact>
+                      {probe.data_at ? fmtExpiresAt(probe.data_at) : '未知'}
+                    </Field>
+                  ) : null}
+                  {gpt ? null : (
+                    <Field label='超额' compact>
+                      {extraUsageText(acc.extra_usage ?? vm.extra_usage)}
+                    </Field>
+                  )}
+                </CardContent>
+              </Card>
+            )}
             <Card>
               <CardHeader className='pb-2'>
                 <CardTitle className='text-sm'>今日</CardTitle>
@@ -347,10 +367,11 @@ export function VmAccountTab(props: VmAccountTabProps) {
               </CardContent>
             </Card>
           </div>
+          {agentCli && gpt ? <CodexAutoResetCard vm={vm} /> : null}
         </div>
       </div>
 
-      {gpt || !perms.admin ? null : (
+      {gpt || agentCli || !perms.admin ? null : (
         <p className='text-xs text-muted-foreground'>
           原生 Claude Code CLI 由槽位 worker
           直接驱动；凭证写入后无需额外“官方初装”。

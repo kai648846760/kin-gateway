@@ -127,7 +127,24 @@ function listAgyPublicModels(ids = []) {
   return out
 }
 
-export function gatewayModelCatalog({ groupType = 'all', mappingKeys = [], available = null, agyModels = [] } = {}) {
+function listCodexCliModels(ids = []) {
+  return [...new Set(ids.filter(Boolean))].map((id) => ({
+    id,
+    object: 'model',
+    type: 'model',
+    display_name: id,
+    owned_by: 'openai',
+    created: 0,
+  }))
+}
+
+export function gatewayModelCatalog({
+  groupType = 'all',
+  mappingKeys = [],
+  available = null,
+  agyModels = [],
+  codexModels = [],
+} = {}) {
   seedModelCatalog()
   try {
     loadModelPolicy()
@@ -136,7 +153,12 @@ export function gatewayModelCatalog({ groupType = 'all', mappingKeys = [], avail
   // no account can serve is not listed (callers would only get 503s).
   const gptOn = groupType !== 'anthropic' && available?.gpt !== false
   const claudeOn = groupType !== 'openai' && available?.claude !== false
-  const gpt = gptOn ? [...listGptPublicModels(mappingKeys), ...listImagePublicModels()] : []
+  // Codex slots on the Codex CLI: the models their accounts' own catalogs list
+  const gpt = gptOn
+    ? codexModels.length
+      ? listCodexCliModels(codexModels)
+      : [...listGptPublicModels(mappingKeys), ...listImagePublicModels()]
+    : []
   const claude = claudeOn ? listOfficialModels() : []
   // agy slots are listed only once one is signed in (no default-on, unlike the older families).
   const googleOn = groupType !== 'anthropic' && groupType !== 'openai' && available?.google === true

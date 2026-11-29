@@ -4,8 +4,8 @@ package claudetui
 const Command = "claude-tui"
 
 // TrustEnv, "1", has the shim tell Claude Code yes when it asks whether
-// to trust the folder it runs in: the bridge sets it for magpie's own
-// folder, and for a caller's in an account folder of magpie's, whose
+// to trust the folder it runs in: the bridge sets it for the bridge's own
+// folder, and for a caller's in an account folder of the bridge's, whose
 // Claude Code no one else runs. Otherwise the question is the user's to
 // answer in their own Claude Code, and the run ends, saying so.
 const TrustEnv = "KIN_CLAUDE_TUI_TRUST"
@@ -15,7 +15,7 @@ const TrustEnv = "KIN_CLAUDE_TUI_TRUST"
 // adding --dangerously-skip-permissions, or an account whose default mode
 // it is; #5042). Claude Code records the acceptance in its config folder's
 // settings.json, for every run after, so the bridge sets it only for an
-// account folder of magpie's, whose Claude Code no one else runs. In the
+// account folder of the bridge's, whose Claude Code no one else runs. In the
 // account Claude Code is signed in to the acceptance is its user's to give,
 // and the run ends at once, saying so.
 const BypassEnv = "KIN_CLAUDE_TUI_BYPASS"
@@ -30,7 +30,7 @@ const DeadlineEnv = "KIN_CLAUDE_TUI_BY"
 
 // Untrusted begins what the helper says, on its stderr, as it ends over a
 // folder it wasn't told to trust: the bridge then runs the turn in a
-// folder of magpie's.
+// folder of the bridge's.
 const Untrusted = "Claude Code asks whether to trust the folder"
 
 // Unanswered ends, in what the helper says as it ends, a question of
@@ -54,7 +54,7 @@ const EndedEarly = "Claude Code ended before it showed its prompt"
 // starts and while a message is pasted too, with the rows in its
 // response's "rows" (tuidrive.Term.Screen). It only reads the screen:
 // nothing is typed.
-const ScreenRequest = "magpie_screen"
+const ScreenRequest = "kin_screen"
 
 // MCPCommand is kin-worker's tool server subcommand, the MCP server a run's
 // --mcp-config names mcpbridge.ServerName. Its spec names a file it writes

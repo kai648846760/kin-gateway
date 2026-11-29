@@ -3,7 +3,8 @@ import type { Vm } from '@/types/panel-vm'
 import { fmtNum, fmtUsd } from '@/lib/format'
 import { expiresAtToMs, fmtResetClock, resetCountdown } from '@/lib/quota-time'
 import { cn } from '@/lib/utils'
-import { isCodexVm } from '@/lib/vm-kind'
+import { isAgyVm, isCodexVm } from '@/lib/vm-kind'
+import { AgyQuotaAction } from '@/features/vm/agent-usage-card'
 import { vmCostLedger } from '@/lib/vm-usage'
 import { useNow } from '@/hooks/use-now'
 import { ActiveUsageAction } from '@/features/vm/active-usage-action'
@@ -161,6 +162,7 @@ export function ClaudeQuotaObservations({ vm, now }: { vm: Vm; now: number }) {
 
 /** OpenAI 槽刷新额度；Claude 槽显示活动请求状态。 */
 export function VmQuotaActions({ vm, now }: { vm: Vm; now: number }) {
+  if (isAgyVm(vm)) return <AgyQuotaAction vm={vm} />
   return isCodexVm(vm) ? (
     <OpenaiQuotaActions vm={vm} compact now={now} />
   ) : (

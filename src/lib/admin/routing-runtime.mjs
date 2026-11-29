@@ -508,6 +508,17 @@ export function createRoutingRuntime(ctx) {
       routingConfig.inference = normalizeInferenceConfig({
         ...(routingConfig.inference || {}),
         ...body.inference,
+        // one family's setting must not reset the other's
+        ...(body.inference.agents && typeof body.inference.agents === 'object'
+          ? {
+              agents: Object.fromEntries(
+                ['codex', 'agy'].map((agent) => [
+                  agent,
+                  { ...(routingConfig.inference?.agents?.[agent] || {}), ...(body.inference.agents[agent] || {}) },
+                ]),
+              ),
+            }
+          : {}),
       })
     }
     const nextSessionSlots = normalizeSessionSlots(routingConfig.inference?.session_slots)

@@ -1,7 +1,7 @@
 import type { Vm } from '@/types/panel-vm'
 import type { StatusTone } from '@/types/status'
 import { pct } from '@/lib/format'
-import { isCodexVm } from '@/lib/vm-kind'
+import { isCodexVm, vmKindOf } from '@/lib/vm-kind'
 
 function credTextOf(vm: Vm): { text: string; key: string; tone: string } {
   const cred = vm.cred_status
@@ -695,7 +695,7 @@ export function openaiPlanLabel(planType: unknown): string {
   const raw = String(planType || '').trim()
   switch (raw.toLowerCase()) {
     case '':
-      return 'GPT'
+      return 'Codex'
     case 'free':
     case 'free_workspace':
     case 'guest':
@@ -816,6 +816,23 @@ export function claudeGateTier(vm: Vm): 'default' | 'pro' | 'max' {
 }
 
 export function claudeTier(vm: Vm | undefined): StatusTone {
+  if (vmKindOf(vm) === 'agy') {
+    if (!vm?.has_token)
+      return { key: 'none', label: '—', cls: 'none', text: '—' }
+    // the plan agy names (read when a TUI session starts), shortened:
+    // "Antigravity Starter Quota" → Starter, "Google AI Pro" → AI Pro
+    const plan = String(vm.agy_plan || '').trim()
+    const short = plan
+      .replace(/^(Antigravity|Google)\s+/i, '')
+      .replace(/\s+Quota$/i, '')
+      .trim()
+    return {
+      key: 'codex',
+      label: short || '套餐未知',
+      cls: 'codex',
+      text: plan || '套餐未知：TUI 模式下一次请求后读到',
+    }
+  }
   if (isCodexVm(vm)) {
     if (!vm?.has_token)
       return { key: 'none', label: '—', cls: 'none', text: '—' }

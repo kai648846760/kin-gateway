@@ -4,10 +4,13 @@
  * (kin-worker agent-tui). The slot's kin-worker speaks Anthropic Messages for
  * them as it does for Claude Code, so this path converts the caller's protocol
  * to Messages and back exactly as the Claude path does; only slot choice,
- * logging and billing are its own. Text only: the caller's tools, images and
- * tool results are refused by the worker with a 400.
+ * logging and billing are its own. Both drivers — the CLI's TUI
+ * ('interactive', the default) and Antigravity's CLI mode ('print') — take the
+ * caller's tools (over MCP, handed back as tool_use) and images.
  */
+import crypto from 'node:crypto'
 import { resolveStreamIdleTimeoutMs } from '../core/config.mjs'
+import { agyQuotaExhaustedUntil, persistAgyPlan } from '../vm/agy-quota.mjs'
 import {
   toClaudeMessages,
   isClientStream,
@@ -31,7 +34,7 @@ import { sessionIdForLog } from './log-fields.mjs'
 import { streamGoWorker } from '../transport/go-worker-client.mjs'
 import { ensureRustKernel } from '../transport/rust-kernel-supervisor.mjs'
 
-const AGENT_LABEL = { codex: 'Codex', agy: 'agy (Antigravity)' }
+const AGENT_LABEL = { codex: 'Codex', agy: 'Antigravity' }
 const STICKY_PLATFORM = { codex: 'openai', agy: 'google' }
 const MAX_ATTEMPTS = 3
 /** The worker's rate-limit side event: read by the hop, never shown to the caller. */
@@ -60,7 +63,24 @@ export function agentSlotBlock(vm) {
  * Candidate slots in order: a pin alone; else the conversation's bound slot
  * first, then the least busy. Rows are listVms summaries.
  */
-export function orderAgentSlots(vms, { agent, pin = null, boundVmId = null, excluded = new Set(), scope = null, owner = null } = {}) {
+/**
+ * Whether the slot's account can serve model: its own model list (Codex's
+ * catalog cache, agy's `agy models`) when known, and the slot's whitelist.
+ */
+export function agentModelBlock(vm, model) {
+  const id = String(model || '').trim()
+  if (!id) return ''
+  const own = Array.isArray(vm?.agent_models) ? vm.agent_models.map((m) => m?.id).filter(Boolean) : []
+  if (own.length && !own.includes(id)) return 'model_unsupported'
+  const allowed = Array.isArray(vm?.allowed_models) ? vm.allowed_models : []
+  if (allowed.length && !allowed.includes(id)) return 'model_not_allowed'
+  return ''
+}
+
+export function orderAgentSlots(
+  vms,
+  { agent, model = '', pin = null, boundVmId = null, excluded = new Set(), scope = null, owner = null } = {},
+) {
   const kind = kindOf(agent)
   const same = (vms || []).filter((vm) => normalizeVmKind(vm).kind === kind)
   if (pin) {
@@ -68,7 +88,7 @@ export function orderAgentSlots(vms, { agent, pin = null, boundVmId = null, excl
     if (!vm || normalizeVmKind(vm).kind !== kind) return { error: 'platform_mismatch', ids: [] }
     if (scope && !keyAllowsVm(scope, vm)) return { error: 'key_group_mismatch', ids: [] }
     if (excluded.has(vm.id)) return { error: 'candidates_exhausted', ids: [] }
-    const block = agentSlotBlock(vm)
+    const block = agentSlotBlock(vm) || agentModelBlock(vm, model) || agentQuotaBlock(vm, model)
     return block ? { error: block, ids: [], blocked: { [vm.id]: block } } : { ids: [vm.id] }
   }
   const allowed = same.filter((vm) => (!scope || keyAllowsVm(scope, vm)) && (!owner || vmMatchesOwnerScope(vm, owner)))
@@ -77,7 +97,7 @@ export function orderAgentSlots(vms, { agent, pin = null, boundVmId = null, excl
   const ready = []
   for (const vm of allowed) {
     if (excluded.has(vm.id)) continue
-    const why = agentSlotBlock(vm)
+    const why = agentSlotBlock(vm) || agentModelBlock(vm, model) || agentQuotaBlock(vm, model)
     if (why) blocked[vm.id] = why
     else ready.push(vm)
   }
@@ -88,6 +108,31 @@ export function orderAgentSlots(vms, { agent, pin = null, boundVmId = null, excl
     return (inflight.get(a.id) || 0) - (inflight.get(b.id) || 0) || Math.random() - 0.5
   })
   return { ids: ready.map((vm) => vm.id), blocked }
+}
+
+/** A stable id for a conversation from its opening: system prompt and first user message. */
+export function conversationKey(agent, body = {}) {
+  const first = (Array.isArray(body?.messages) ? body.messages : Array.isArray(body?.input) ? body.input : []).find(
+    (m) => m && (m.role === 'user' || m.type === 'message'),
+  )
+  const opening = JSON.stringify([agent, body?.system ?? body?.instructions ?? null, first?.content ?? body?.input ?? body?.prompt ?? null])
+  const h = crypto.createHash('sha256').update(opening).digest('hex')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`
+}
+
+/** 'quota_exhausted' when an Antigravity slot's quota group for the model is used up (agy /usage). */
+export function agentQuotaBlock(vm, model) {
+  return normalizeVmKind(vm).kind === 'agy' && agyQuotaExhaustedUntil(vm, model) ? 'quota_exhausted' : ''
+}
+
+/** The family's default effort (推理驱动 page) for a request that names none. */
+export function withDefaultEffort(body, settings) {
+  const effort = String(settings?.default_effort || '').trim()
+  if (!effort) return body
+  const thinking = body?.thinking?.type
+  if (thinking === 'disabled' || body?.output_config?.effort) return body
+  if ((thinking === 'enabled' || thinking === 'adaptive') && Number(body?.thinking?.budget_tokens) > 0) return body
+  return { ...body, output_config: { ...(body.output_config || {}), effort } }
 }
 
 function errorBody(protocol, status, code, message) {
@@ -106,23 +151,47 @@ function errorBody(protocol, status, code, message) {
     : { error: { type, code, message } }
 }
 
-function noSlotMessage(agent, picked) {
+function noSlotMessage(agent, picked, model = '', vms = []) {
   const name = AGENT_LABEL[agent] || agent
+  const reasons = Object.values(picked.blocked || {})
+  if (reasons.length && reasons.every((r) => r === 'model_unsupported' || r === 'model_not_allowed')) {
+    const kind = kindOf(agent)
+    const ids = [
+      ...new Set(
+        (vms || [])
+          .filter((vm) => normalizeVmKind(vm).kind === kind)
+          .flatMap((vm) => (vm.agent_models || []).map((m) => m.id)),
+      ),
+    ]
+    return [
+      400,
+      `模型 ${model} 不在 ${name} 槽位账号可用的模型里${ids.length ? `：${ids.slice(0, 20).join(', ')}` : ''}`,
+      'model_not_supported',
+    ]
+  }
   switch (picked.error) {
     case 'platform_mismatch':
       return [400, `固定的槽位不是 ${name} 槽位`]
     case 'key_group_mismatch':
       return [403, `此密钥不能使用 ${name} 槽位`]
     case 'no_slot':
-      return [503, `没有 ${name} 槽位：在面板新建一个并在槽位终端登录`]
+      return [503, `没有 ${name} 槽位：在面板新建一个，并在它的「账号」页打开登录终端登录`]
     case 'not_signed_in':
-      return [503, `${name} 槽位还没有登录：在面板打开该槽位的「终端登录」`]
+      return [503, `${name} 槽位还没有登录：在面板该槽位的「账号」页打开登录终端登录`]
     case 'not_running':
       return [503, `${name} 槽位未运行`]
+    case 'quota_exhausted':
     case 'no_ready_slot': {
       const reasons = Object.values(picked.blocked || {})
+      if (reasons.length && reasons.every((r) => r === 'quota_exhausted')) {
+        const until = Math.min(
+          ...(vms || []).filter((vm) => picked.blocked[vm.id]).map((vm) => agyQuotaExhaustedUntil(vm, model) || Infinity),
+        )
+        const when = Number.isFinite(until) ? `，${new Date(until).toISOString()} 恢复` : ''
+        return [429, `${name} 槽位这个模型所在组的额度已用完${when}`, 'quota_exhausted']
+      }
       if (reasons.length && reasons.every((r) => r === 'not_signed_in'))
-        return [503, `${name} 槽位都还没有登录：在面板打开槽位的「终端登录」`]
+        return [503, `${name} 槽位都还没有登录：在面板槽位的「账号」页打开登录终端登录`]
       return [503, `没有可调度的 ${name} 槽位（未运行、未登录或已停用）`]
     }
     default:
@@ -182,11 +251,12 @@ export async function handleAgentProtocol({
   pinVmId = undefined,
   model = '',
   requestStartedAt = Date.now(),
+  cliMode = 'interactive',
   ops = {},
 }) {
   const label = AGENT_LABEL[agent] || agent
-  logBag.via = `agent-tui:${agent}`
-  logBag.cli_mode = 'interactive'
+  logBag.via = cliMode === 'print' ? `agent-print:${agent}` : `agent-tui:${agent}`
+  logBag.cli_mode = cliMode
   logBag.attempt_count = 0
   const requestedModel = String(model || ctx.body?.model || '').trim()
   let converted
@@ -199,7 +269,7 @@ export async function handleAgentProtocol({
     logBag.error_message = error.body.error.message || null
     return json(res, error.status || 400, error.body)
   }
-  const claudeBody = { ...converted.claude, model: requestedModel }
+  const claudeBody = withDefaultEffort({ ...converted.claude, model: requestedModel }, routing?.inference?.agents?.[agent])
   const stream = isClientStream(inbound || ctx.body, req.headers) && ctx.body?.stream !== false
   logBag.stream = stream
   stats.requests++
@@ -216,6 +286,10 @@ export async function handleAgentProtocol({
   const callerSession = String(extractCallerSession({ inbound: inbound || {}, body: ctx.body || {}, headers: req.headers }) || '')
   if (!logBag.session_id && callerSession) logBag.session_id = sessionIdForLog(callerSession)
   const sessionId = callerSession || sessionKey || ''
+  // The conversation the slot's CLI holds: what the request log's sessions
+  // (活跃 Session, 进行中) group by. Without a caller session, the content
+  // names it, as the worker keys its live processes.
+  logBag.outbound_session_id = sessionIdForLog(sessionId || conversationKey(agent, ctx.body))
 
   const controller = new AbortController()
   const onGone = () => controller.abort()
@@ -231,12 +305,20 @@ export async function handleAgentProtocol({
   try {
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
       const vms = (ops.listVms || listVms)(projectRoot)
-      const picked = orderAgentSlots(vms, { agent, pin, boundVmId: bound?.vmId || null, excluded, scope, owner })
+      const picked = orderAgentSlots(vms, {
+        agent,
+        model: requestedModel,
+        pin,
+        boundVmId: bound?.vmId || null,
+        excluded,
+        scope,
+        owner,
+      })
       if (!picked.ids.length) {
         if (last) break
-        const [status, message] = noSlotMessage(agent, picked)
+        const [status, message, code] = noSlotMessage(agent, picked, requestedModel, vms)
         stats.errors++
-        logBag.error_code = picked.error || 'no_agent_slot'
+        logBag.error_code = code || picked.error || 'no_agent_slot'
         logBag.error_message = message
         return json(res, status, errorBody(protocol, status, logBag.error_code, message))
       }
@@ -265,7 +347,7 @@ export async function handleAgentProtocol({
             stream: true,
             ...(sessionId ? { session_id: sessionId } : {}),
             agent,
-            cli_mode: 'interactive',
+            cli_mode: cliMode,
           },
           routing,
           signal: controller.signal,
@@ -319,9 +401,18 @@ export async function handleAgentProtocol({
           persistCodexUsage(projectRoot, vmId, { headers: result.headers })
         } catch {}
       }
+      // agy's plan, read off its welcome screen when the session started
+      if (agent === 'agy' && result?.headers?.['x-agy-plan']) {
+        try {
+          persistAgyPlan(projectRoot, vmId, result.headers['x-agy-plan'])
+        } catch {}
+      }
       logBag.first_token_ms = Number.isFinite(result?.firstTokenAt)
         ? Math.max(0, result.firstTokenAt - requestStartedAt)
         : (result?.ttftMs ?? null)
+      logBag.first_byte_ms = Number.isFinite(result?.firstByteAt)
+        ? Math.max(0, result.firstByteAt - requestStartedAt)
+        : (result?.firstByteMs ?? null)
       logBag.generation_ms = result?.generationMs ?? null
       if (controller.signal.aborted && !result?.ok) {
         logBag.final_state = 'cancelled'

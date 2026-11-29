@@ -115,9 +115,26 @@ func startAgentSession(cfg config.Config, key string, options sessionOptions) (*
 	if options.agent == agenttui.AgentAgy {
 		spec.Gate = []string{helper, agenttui.GateCommand}
 	}
-	encoded, err := json.Marshal(spec)
+	// the caller's tools over the MCP bridge, as for Claude Code: the agent's
+	// own MCP client starts kin-worker mcp-helper on the session's spec
+	spec.Helper = helper
+	if options.agentMode == agenttui.ModePrint {
+		spec.Mode = agenttui.ModePrint
+	}
+	bridge, err := newToolBridge(cfg.SocketPath, cfg.InternalToken, options.tools, options.names, options.choice, helper)
 	if err != nil {
 		return nil, err
+	}
+	if bridge != nil {
+		spec.MCPSpec = filepath.Join(bridge.dir, "spec.json")
+	}
+	fail := func(err error) (*cliSession, error) {
+		bridge.close()
+		return nil, err
+	}
+	encoded, err := json.Marshal(spec)
+	if err != nil {
+		return fail(err)
 	}
 	cmd := exec.Command(helper, agenttui.Command, string(encoded))
 	cmd.Dir = home
@@ -125,21 +142,21 @@ func startAgentSession(cfg config.Config, key string, options sessionOptions) (*
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, fmt.Errorf("open %s stdout: %w", options.agent, err)
+		return fail(fmt.Errorf("open %s stdout: %w", options.agent, err))
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return nil, fmt.Errorf("open %s stderr: %w", options.agent, err)
+		return fail(fmt.Errorf("open %s stderr: %w", options.agent, err))
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, fmt.Errorf("open %s stdin: %w", options.agent, err)
+		return fail(fmt.Errorf("open %s stdin: %w", options.agent, err))
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start %s: %w", options.agent, err)
+		return fail(fmt.Errorf("start %s: %w", options.agent, err))
 	}
 	session := &cliSession{key: key, nativeID: nativeID, model: options.model, system: options.system, maxTokens: options.maxTokens,
-		effort: options.effort, interactive: true, agent: options.agent, cmd: cmd, stdin: stdin,
+		effort: options.effort, interactive: true, agent: options.agent, agentMode: options.agentMode, tools: bridge, cmd: cmd, stdin: stdin,
 		events: make(chan cliRecord, 128), done: make(chan struct{}), stopSignal: make(chan struct{})}
 	go readStdout(session, stdout)
 	go readStderr(session, stderr)

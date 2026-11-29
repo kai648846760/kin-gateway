@@ -46,13 +46,22 @@ export function formatCodexCreditBalance(
   balance: string | number | null | undefined
 ): string | null {
   if (balance == null) return null
-  if (typeof balance === 'number') {
-    if (!Number.isFinite(balance)) return null
-    return addThousandsCommas(String(balance))
-  }
+  if (typeof balance === 'number' && !Number.isFinite(balance)) return null
   const raw = String(balance).trim()
   if (!raw) return null
-  return addThousandsCommas(raw)
+  // at most two decimals (12345.6789000 → 12,345.68), rounded on the
+  // string so a balance of any size keeps every digit before the point
+  return addThousandsCommas(roundToCents(raw))
+}
+
+function roundToCents(raw: string): string {
+  const m = /^([+-]?)(\d+)\.(\d{3,})$/.exec(raw)
+  if (!m) return raw
+  const [, sign, int, frac] = m
+  let cents = BigInt(int + frac.slice(0, 2))
+  if (Number(frac[2]) >= 5) cents += 1n
+  const s = cents.toString().padStart(3, '0')
+  return `${sign}${s.slice(0, -2)}.${s.slice(-2)}`
 }
 
 function addThousandsCommas(raw: string): string {

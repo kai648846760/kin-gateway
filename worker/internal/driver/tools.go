@@ -7,8 +7,8 @@ package driver
 // one, the helper's tools/call parks on this worker; the turn ends here with the
 // tool_use as stop_reason "tool_use", and the caller's next request carries the
 // tool_result, which answers the parked call so the same Claude Code turn goes
-// on. This is the design of magpie's Claude Subscription bridge
-// (yetone/magpie, MIT), and of the CRAG print worker's "caller tools as MCP".
+// on. This is the design of a Claude Subscription bridge
+// (MIT-licensed upstream), and of the CRAG print worker's "caller tools as MCP".
 
 import (
 	"crypto/rand"

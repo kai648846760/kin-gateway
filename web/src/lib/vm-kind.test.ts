@@ -26,7 +26,7 @@ describe('vmKindOf', () => {
   it('reads explicit openai/codex', () => {
     const vm = { id: 'vm-codex-01', platform: 'openai', family: 'codex' }
     expect(isCodexVm(vm)).toBe(true)
-    expect(platformLabel(vm)).toBe('GPT')
+    expect(platformLabel(vm)).toBe('Codex')
   })
 
   it('lets explicit anthropic win leftover Codex flags', () => {

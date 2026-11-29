@@ -16,7 +16,7 @@
 // tools are not given to the model) and a session answers in text. Codex runs
 // with its tool features disabled, a read-only sandbox and no approvals; agy
 // with a PreToolUse hook that denies every call (GateCommand), as the agy-tui
-// plugin of magpie-community runs it.
+// agy's community plugins run it.
 //
 // stdin: `{"type":"user","message":{"content":…}}` a line, one turn each.
 // stdout: per turn, stream_event lines (message_start … message_stop) and a
@@ -79,12 +79,13 @@ type Spec struct {
 	Env   []string `json:"env,omitempty"`
 	// Settings are added to agy's --settings (its session-only settings).
 	Settings map[string]any `json:"settings,omitempty"`
+	// Mode "print" runs agy's print mode (agyprint.go); "" the interactive screen.
+	Mode string `json:"mode,omitempty"`
+	// MCPSpec is the session's MCP bridge spec (the caller's tools), print mode.
+	MCPSpec string `json:"mcp_spec,omitempty"`
+	// Helper is kin-worker itself: agy's MCP config starts `Helper mcp-helper`.
+	Helper string `json:"helper,omitempty"`
 }
-
-// Base instructions every session gets ahead of the caller's: it is an API
-// turn, not a coding session in the slot.
-const baseInstructions = "You are answering through an API. Answer the user's message directly in text. " +
-	"Every tool is turned off in this session: do not try to run commands, read or write files, search the web or call any tool."
 
 var (
 	// settleWait: the prompt must stay up this long with no dialog before a
@@ -121,6 +122,14 @@ type profile interface {
 	started(m turnMark) bool
 	// outcome reads the transcript from m: the turn's result once it is over.
 	outcome(m turnMark, text string, readyFor time.Duration) (*turnResult, error)
+	// fileRef is what the message says in place of an attachment ("" when
+	// it goes in another way); pastes are paths pasted into the prompt on
+	// their own before the message (Codex attaches a pasted image path).
+	fileRef(f attachment) string
+	pastes(files []attachment) []string
+	// account reads what the ready screen says about the signed-in account
+	// (agy's plan), reported to the control plane with the first answer.
+	account(screen string) map[string]string
 }
 
 type turnMark struct {
@@ -154,6 +163,14 @@ type shim struct {
 	out  io.Writer
 	mu   sync.Mutex
 	turn int
+	// begun: the turn's message_start is out (sent as the agent starts
+	// working, so the caller's timings see the turn's real length)
+	begun  bool
+	nFiles int
+	// listed: the caller's tools are listed to the agent (or there are none)
+	listed bool
+	// accountInfo: headers about the account, sent once with an answer
+	accountInfo map[string]string
 }
 
 // Run is the subcommand.
@@ -172,6 +189,9 @@ func Run(args []string) error {
 // exitOnSignal: the process ends with the agent on SIGTERM (the subcommand;
 // a test leaves its own signals alone).
 func run(spec Spec, in io.Reader, out io.Writer, exitOnSignal bool) error {
+	if spec.Agent == AgentAgy && spec.Mode == ModePrint {
+		return runAgyPrint(spec, in, out, exitOnSignal)
+	}
 	p, err := profileFor(spec)
 	if err != nil {
 		return err
@@ -214,6 +234,7 @@ func run(spec Spec, in io.Reader, out io.Writer, exitOnSignal bool) error {
 		s.fail(statusOf(err), err.Error())
 		return err
 	}
+	s.accountInfo = p.account(s.Now())
 	return s.loop(in)
 }
 
@@ -277,7 +298,11 @@ func (s *shim) waitReady() error {
 			return err
 		}
 		failSince = time.Time{}
-		if keys != "" && answered[keys] < 3 {
+		if keys != "" && answered[keys] >= 8 {
+			// answered enough times: what is left on the screen is not a dialog
+			keys = ""
+		}
+		if keys != "" {
 			answered[keys]++
 			readySince = time.Time{}
 			_, _ = s.Write([]byte(keys))
@@ -323,16 +348,20 @@ func (s *shim) loop(r io.Reader) error {
 		if json.Unmarshal([]byte(line), &msg) != nil || msg.Type != "user" {
 			continue
 		}
-		text, err := textOf(msg.Message.Content)
+		text, files, err := turnInput(msg.Message.Content, filesDir(s.spec), &s.nFiles, s.p.fileRef)
 		if err != nil {
 			s.fail(400, err.Error())
 			continue
 		}
-		if strings.TrimSpace(text) == "" {
-			s.fail(400, "the message has no text")
+		pastes := s.p.pastes(files)
+		if strings.TrimSpace(text) == "" && len(pastes) == 0 {
+			s.fail(400, "the message has no content")
 			continue
 		}
-		res, err := s.run(text)
+		if strings.TrimSpace(text) == "" {
+			text = "(see the attached image)"
+		}
+		res, err := s.run(text, pastes)
 		if err != nil {
 			s.fail(statusOf(err), err.Error())
 			select {
@@ -351,38 +380,13 @@ func (s *shim) loop(r io.Reader) error {
 	return sc.Err()
 }
 
-// textOf is a user message's text: a string, or its text blocks. Anything
-// else (images, documents, tool results) is not something this session
-// takes yet.
-func textOf(raw json.RawMessage) (string, error) {
-	var str string
-	if json.Unmarshal(raw, &str) == nil {
-		return str, nil
-	}
-	var blocks []map[string]any
-	if err := json.Unmarshal(raw, &blocks); err != nil {
-		return "", errors.New("the message content is neither text nor blocks")
-	}
-	var parts []string
-	for _, b := range blocks {
-		kind, _ := b["type"].(string)
-		switch kind {
-		case "text":
-			if t, _ := b["text"].(string); t != "" {
-				parts = append(parts, t)
-			}
-		default:
-			return "", fmt.Errorf("this slot's agent takes text only, not %q content", kind)
-		}
-	}
-	return strings.Join(parts, "\n\n"), nil
-}
-
 // run sends one message and waits for its turn to end.
-func (s *shim) run(text string) (*turnResult, error) {
+func (s *shim) run(text string, pastes []string) (*turnResult, error) {
 	s.mu.Lock()
 	s.turn++
+	s.begun = false
 	s.mu.Unlock()
+	s.waitListed()
 	m := s.p.mark(text)
 	// a dialog drawn since the last turn (or since start) is answered first
 	if keys, _ := s.p.startup(s.Now()); keys != "" {
@@ -390,7 +394,15 @@ func (s *shim) run(text string) (*turnResult, error) {
 			return nil, err
 		}
 	}
-	if err := s.paste(text); err != nil {
+	send := func() error {
+		for _, p := range pastes {
+			if err := s.pasteOnly(p); err != nil {
+				return err
+			}
+		}
+		return s.paste(text)
+	}
+	if err := send(); err != nil {
 		return nil, err
 	}
 	repasted := false
@@ -416,6 +428,9 @@ func (s *shim) run(text string) (*turnResult, error) {
 		if !readySince.IsZero() {
 			readyFor = time.Since(readySince)
 		}
+		if !s.begun && (busy || s.p.started(m)) {
+			s.begin()
+		}
 		res, err := s.p.outcome(m, text, readyFor)
 		if err != nil {
 			return nil, err
@@ -433,7 +448,7 @@ func (s *shim) run(text string) (*turnResult, error) {
 			if err := s.clearPrompt(); err != nil {
 				return nil, err
 			}
-			if err := s.paste(text); err != nil {
+			if err := send(); err != nil {
 				return nil, err
 			}
 			submitted, retried, readySince = time.Now(), false, time.Time{}
@@ -474,6 +489,49 @@ func (s *shim) clearPrompt() error {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	return nil
+}
+
+// waitListed waits (once, up to 30s) for the agent's MCP client to list the
+// caller's tools: a first message sent before would go without them.
+func (s *shim) waitListed() {
+	if s.listed {
+		return
+	}
+	s.listed = true
+	if s.spec.MCPSpec == "" {
+		return
+	}
+	raw, err := os.ReadFile(s.spec.MCPSpec)
+	var spec struct {
+		Listed string `json:"listed"`
+	}
+	if err != nil || json.Unmarshal(raw, &spec) != nil || spec.Listed == "" {
+		return
+	}
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(pollInterval) {
+		if _, err := os.Stat(spec.Listed); err == nil {
+			return
+		}
+	}
+}
+
+// begin writes the turn's message_start as the agent starts working.
+func (s *shim) begin() {
+	s.begun = true
+	s.emit(map[string]any{"type": "stream_event", "event": map[string]any{"type": "message_start", "message": map[string]any{
+		"id": s.msgID(), "type": "message", "role": "assistant", "model": s.spec.Model, "content": []any{},
+		"stop_reason": nil, "stop_sequence": nil,
+		"usage": map[string]any{"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+	}}})
+}
+
+// pasteOnly pastes text into the prompt (bracketed) without Enter.
+func (s *shim) pasteOnly(text string) error {
+	if _, err := s.Write([]byte("\x1b[200~" + cleanPaste(text) + "\x1b[201~")); err != nil {
+		return err
+	}
+	time.Sleep(700 * time.Millisecond)
 	return nil
 }
 
@@ -553,15 +611,25 @@ func (s *shim) answer(r *turnResult) {
 		"cache_read_input_tokens":     r.cacheRead,
 		"cache_creation_input_tokens": 0,
 	}
-	if len(r.headers) > 0 {
-		s.emit(map[string]any{"type": "agent_rate_limits", "headers": r.headers})
+	headers := map[string]string{}
+	for k, v := range s.accountInfo {
+		headers[k] = v
+	}
+	s.accountInfo = nil
+	for k, v := range r.headers {
+		headers[k] = v
+	}
+	if len(headers) > 0 {
+		s.emit(map[string]any{"type": "agent_rate_limits", "headers": headers})
 	}
 	ev := func(e map[string]any) { s.emit(map[string]any{"type": "stream_event", "event": e}) }
-	ev(map[string]any{"type": "message_start", "message": map[string]any{
-		"id": s.msgID(), "type": "message", "role": "assistant", "model": model, "content": []any{},
-		"stop_reason": nil, "stop_sequence": nil,
-		"usage": map[string]any{"input_tokens": r.input, "output_tokens": 0, "cache_read_input_tokens": r.cacheRead, "cache_creation_input_tokens": 0},
-	}})
+	if !s.begun {
+		ev(map[string]any{"type": "message_start", "message": map[string]any{
+			"id": s.msgID(), "type": "message", "role": "assistant", "model": model, "content": []any{},
+			"stop_reason": nil, "stop_sequence": nil,
+			"usage": map[string]any{"input_tokens": r.input, "output_tokens": 0, "cache_read_input_tokens": r.cacheRead, "cache_creation_input_tokens": 0},
+		}})
+	}
 	ev(map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
 	ev(map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": r.text}})
 	ev(map[string]any{"type": "content_block_stop", "index": 0})

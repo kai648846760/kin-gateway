@@ -34,6 +34,8 @@ export function presentedApiKeyForLog(token) {
   return t.slice(0, 240)
 }
 
+// 推理驱动 of a logged request: TUI (interactive), CLI (print), API (Codex API mode).
+const CLI_MODE_VALUES = new Set(['interactive', 'print', 'api'])
 const MODES = new Set(['off', 'normal', 'debug'])
 
 export const LOGGING_RETAIN_DAYS_MIN = 1
@@ -629,7 +631,7 @@ export class RequestLogStore {
         vm_id: bag.vm_id || null,
         account_id: bag.account_id || null,
         reasoning_effort: REASONING_EFFORTS.has(bag.reasoning_effort) ? bag.reasoning_effort : null,
-        cli_mode: bag.cli_mode === 'interactive' || bag.cli_mode === 'print' ? bag.cli_mode : null,
+        cli_mode: CLI_MODE_VALUES.has(bag.cli_mode) ? bag.cli_mode : null,
         attempt_count: bag.attempt_count ?? null,
         ip_address: ctx.ip || null,
         user_agent: ctx.user_agent || null,
@@ -865,7 +867,7 @@ export class RequestLogStore {
       session_id: sessionIdForLog(extra.session_id),
       outbound_session_id: sessionIdForLog(extra.outbound_session_id),
       reasoning_effort: REASONING_EFFORTS.has(extra.reasoning_effort) ? extra.reasoning_effort : null,
-      cli_mode: extra.cli_mode === 'interactive' || extra.cli_mode === 'print' ? extra.cli_mode : null,
+      cli_mode: CLI_MODE_VALUES.has(extra.cli_mode) ? extra.cli_mode : null,
       inbound_device_id: sessionIdForLog(extra.inbound_device_id),
       // Gate verdict JSON from intercept-gate; the risk audit groups on it.
       intercept: extra.intercept ? String(extra.intercept).slice(0, 400) : null,

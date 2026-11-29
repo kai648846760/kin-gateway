@@ -6,6 +6,7 @@
  */
 import { workerSessionPolicy } from './worker-policy.mjs'
 import { resolveClaudeBin } from './claude-cli.mjs'
+import { AGENT_CLIS, managedAgentBin } from './agent-cli.mjs'
 import { execFile, execFileSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -859,7 +860,7 @@ export function oauthAuthBinPath(projectRoot) {
   return String(process.env.KIN_WORKER_BIN || '').trim() || path.join(projectRoot, 'bin', 'kin-worker')
 }
 
-export function ensureSlotGuestBinDir(projectRoot, { workerBin, claudeBin, kernelBin } = {}) {
+export function ensureSlotGuestBinDir(projectRoot, { workerBin, claudeBin, kernelBin, agentBins } = {}) {
   if (!projectRoot) throw new Error('projectRoot required')
   const dir = slotGuestBinDir(projectRoot)
   fs.mkdirSync(dir, { recursive: true, mode: 0o755 })
@@ -902,6 +903,16 @@ export function ensureSlotGuestBinDir(projectRoot, { workerBin, claudeBin, kerne
   }
   link('kin-worker', workerBin)
   link('claude', claudeBin)
+  // Codex / Antigravity CLIs updated from the panel (agent-cli.mjs); null =
+  // the image's own in /opt/kin-agents/bin, so a staged copy is removed
+  for (const [name, bin] of Object.entries(agentBins || {})) {
+    if (bin) link(name, bin)
+    else {
+      try {
+        fs.unlinkSync(path.join(dir, name))
+      } catch {}
+    }
+  }
   // `kernelBin` is accepted for callers from older deployments but is never
   // mounted: closed vendor kernels are not part of the free runtime.
   try {
@@ -913,7 +924,11 @@ export function ensureSlotGuestBinDir(projectRoot, { workerBin, claudeBin, kerne
 /** Re-point an existing staging dir after host binaries were replaced (e.g. on control start). */
 export function refreshSlotGuestBinDir(projectRoot) {
   if (!projectRoot) return null
-  return ensureSlotGuestBinDir(projectRoot, { workerBin: WORKER_BIN, claudeBin: resolveClaudeBin(projectRoot) })
+  return ensureSlotGuestBinDir(projectRoot, {
+    workerBin: WORKER_BIN,
+    claudeBin: resolveClaudeBin(projectRoot),
+    agentBins: Object.fromEntries(AGENT_CLIS.map((a) => [a, managedAgentBin(projectRoot, a)])),
+  })
 }
 
 /**

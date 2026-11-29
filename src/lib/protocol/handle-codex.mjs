@@ -2,7 +2,7 @@
  * Codex hop from handle-protocol. Claude convert/pool/CRS never runs here.
  */
 import path from 'node:path'
-import { resolveStreamIdleTimeoutMs } from '../core/config.mjs'
+import { maxRequestBytes, resolveStreamIdleTimeoutMs } from '../core/config.mjs'
 import { upstreamRiskClientError } from './intercept-gate.mjs'
 import { buildAnthropicSseError } from './stream-truncation.mjs'
 import { isClientStream, fromClaudeToOpenAIChat, fromClaudeToOpenAICompletions } from './convert.mjs'
@@ -32,6 +32,11 @@ import {
 import { needsStaleCodexCreditsRefresh, refreshStaleCodexCreditsForVm } from '../oauth/openai-quota.mjs'
 import { disjointOpenaiUsage, mergeUsage, preferUsage } from './openai-usage.mjs'
 import { streamCodexKernel } from '../transport/codex-kernel-client.mjs'
+import { streamGoWorker } from '../transport/go-worker-client.mjs'
+import { ensureRustKernel } from '../transport/rust-kernel-supervisor.mjs'
+import { slotExec } from '../vm/slot-runtime.mjs'
+import { readCodexCliTokens } from '../vm/agent-slot.mjs'
+import { codexDriver, usesHostCodexKernel } from '../vm/vm-kind.mjs'
 import { ensureRedaction, maskJson, restoreJsonValue } from '../redaction/runtime.mjs'
 import {
   codexKernelRequestOptions,
@@ -326,10 +331,43 @@ function ingestCodexHop(projectRoot, vmId, result, now = Date.now(), policy = nu
 
 function execFor(projectRoot, vm) {
   return {
+    ...(slotExec(projectRoot, vm) || {}),
     vmId: vm.id,
     homeDir: path.join(projectRoot, 'vms', vm.id, 'cli-home'),
     vm,
   }
+}
+
+/**
+ * Codex API driver: the slot's own kin-worker answers
+ * /internal/v1/codex/responses with the sign-in of the slot's Codex CLI
+ * (cli-home/.codex/auth.json) and the slot's egress. KIN_CODEX_DRIVER=kernel
+ * keeps the old host-side kernel binary.
+ */
+const CODEX_WORKER_PATH = '/internal/v1/codex/responses'
+
+/** Request-log label: the host kernel (KIN_CODEX_DRIVER=kernel) or the slot worker's Codex API driver. */
+function codexVia() {
+  return codexDriver() === 'kernel' ? 'codex-kernel' : 'codex-api'
+}
+
+function codexHopForSlot(args = {}) {
+  if (usesHostCodexKernel(args.exec?.vm)) return streamCodexKernel(args)
+  return streamGoWorker({ ...args, maxRequestBytes: maxRequestBytes(args.routing), requestPath: CODEX_WORKER_PATH })
+}
+
+function codexConfigForSlot(projectRoot, vm, opts) {
+  if (usesHostCodexKernel(vm)) return writeCodexKernelConfig(projectRoot, vm, opts)
+  return { installationId: null }
+}
+
+async function ensureCodexForSlot(exec, opts = {}) {
+  if (usesHostCodexKernel(exec?.vm)) return ensureCodexKernel(exec, opts)
+  const up = await ensureRustKernel(exec, {
+    allowMissingCredential: true,
+    timeoutMs: 30_000,
+  })
+  return up?.ok === false ? { ok: false, reason: up?.reason || up?.error || 'worker_not_ready' } : { ok: true }
 }
 
 export function isRetryableCodexTransport(result) {
@@ -713,11 +751,13 @@ export async function handleCodexProtocol({
   pinVmId = undefined,
   cfg = null,
 }) {
+  // 推理驱动: Codex API 模式 (the slot worker's Codex API driver)
+  if (codexDriver() !== 'kernel') logBag.cli_mode = 'api'
   const codex = normalizeCodexRouting(routing.codex)
   const allowed = isCodexProtocolAllowed(protocol, { codex })
   if (!allowed.ok) {
     stats.errors++
-    logBag.via = 'codex-kernel'
+    logBag.via = codexVia()
     logBag.error_code = allowed.code
     return json(res, 400, {
       error: {
@@ -730,7 +770,7 @@ export async function handleCodexProtocol({
   const restriction = restrictCodexClient(req.headers, ctx.body || inbound, { codex }, protocol)
   if (!restriction.ok) {
     stats.errors++
-    logBag.via = 'codex-kernel'
+    logBag.via = codexVia()
     logBag.error_code = restriction.code
     return json(res, 403, {
       error: { type: 'permission_error', code: restriction.code, message: restriction.message },
@@ -739,7 +779,7 @@ export async function handleCodexProtocol({
   const converted = toCodexResponses(protocol, ctx.body, codex.convert)
   if (!converted.ok) {
     stats.errors++
-    logBag.via = 'codex-kernel'
+    logBag.via = codexVia()
     applyOpenaiWashLog(logBag, {
       inboundPath: ctx.path,
       inboundProtocol: protocol,
@@ -763,7 +803,7 @@ export async function handleCodexProtocol({
   const disabledImage = disabledImageTool(converted.body, logBag)
   if (disabledImage) {
     stats.errors++
-    logBag.via = 'codex-kernel'
+    logBag.via = codexVia()
     logBag.error_code = 'model_disabled'
     return json(res, 400, {
       error: {
@@ -785,9 +825,9 @@ export async function handleCodexProtocol({
   // Chat→Responses conversion can surface a session key the raw inbound lacked.
   if (!logBag.session_id) logBag.session_id = sessionIdForLog(callerSession)
   const firstUserIdentity = firstUserIdentityFromCodex(converted.body)
-  const hop = ops.streamCodexKernel || streamCodexKernel
-  const writeCfg = ops.writeCodexKernelConfig || writeCodexKernelConfig
-  const ensure = ops.ensureCodexKernel || ensureCodexKernel
+  const hop = ops.streamCodexKernel || codexHopForSlot
+  const writeCfg = ops.writeCodexKernelConfig || codexConfigForSlot
+  const ensure = ops.ensureCodexKernel || ensureCodexForSlot
   const anthropicSse = protocol === 'anthropic.messages' ? createAnthropicSseState() : null
   const chatSse =
     protocol === 'openai.chat' || protocol === 'openai.completions'
@@ -809,7 +849,7 @@ export async function handleCodexProtocol({
   const sameRetryDelay = Number(routing?.failover?.same_account_retry_delay_ms)
   const sameRetryDelayMs =
     Number.isFinite(sameRetryDelay) && sameRetryDelay >= 0 ? Math.min(10_000, sameRetryDelay) : 100
-  logBag.via = 'codex-kernel'
+  logBag.via = codexVia()
   logBag.attempt_count = 0
   let last = null
   let hops = 0
@@ -1285,12 +1325,19 @@ const searchRefreshes = new Map()
 
 function searchCredentials(projectRoot, vm) {
   const first = readCodexAccounts(projectRoot, vm.id)[0] || {}
-  return {
+  const out = {
     first,
     access: String(first.access_token || vm.codex?.access_token || '').trim(),
     refresh: String(first.refresh_token || vm.codex?.refresh_token || '').trim(),
     accountId: String(first.chatgpt_account_id || vm.codex?.chatgpt_account_id || '').trim(),
   }
+  if (!out.access && !out.refresh) {
+    // signed in by the slot's Codex CLI: its auth.json (the slot worker keeps it fresh;
+    // never refreshed here: its refresh token is single use)
+    const cli = readCodexCliTokens(projectRoot, vm.id)
+    if (cli) return { first, access: cli.access_token, refresh: '', accountId: cli.account_id || out.accountId }
+  }
+  return out
 }
 
 /**

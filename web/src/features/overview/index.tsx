@@ -19,6 +19,7 @@ import {
   vmBuckets,
   vmRunning,
 } from '@/lib/vm-status'
+import { vmKindOf } from '@/lib/vm-kind'
 import { cacheHitPct } from '@/lib/vm-usage'
 import { Card, CardContent } from '@/components/ui/card'
 import { PageHeader } from '@/components/page-header'
@@ -97,6 +98,7 @@ export function OverviewPage() {
   const reqs = Number(totals.requests ?? summary.requests ?? 0)
   const peak5 = pct(summary.peak_5h ?? totals.peak_5h)
   const errs = Number(gstat.errors || 0)
+  const kinds = [...new Set(vms.map(vmKindOf))]
   const buckets = vmBuckets(vms)
   const score = healthScore(vms)
   const cacheHitRate = summary.cache_hit_rate as number | null | undefined
@@ -233,7 +235,7 @@ export function OverviewPage() {
             />
           </div>
 
-          <TrafficOps ops={ops} showModels />
+          <TrafficOps ops={ops} showModels kinds={kinds} />
 
           <ErrorCollectionSummary
             collection={ops?.error_collection}

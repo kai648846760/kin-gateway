@@ -16,7 +16,7 @@ import {
 } from '@/features/wrap/cli-mode'
 
 /**
- * 槽位的推理驱动:官方 Claude Code CLI,运行方式(交互模式 / -p 模式)跟随全局或本槽单独设置。
+ * 槽位的推理驱动:官方 Claude Code CLI,运行方式(TUI 模式 / CLI 模式)跟随全局或本槽单独设置。
  * 切换随下一个请求生效,不重启槽位。
  */
 export function VmEngineEditor({
@@ -31,7 +31,7 @@ export function VmEngineEditor({
   const canEdit = useVmPerms().admin
   const gpt = isCodexVm(vm)
   const cliMode = normalizeCliMode(vm.cli_mode)
-  const resolved = normalizeCliMode(vm.resolved_cli_mode) || 'print'
+  const resolved = normalizeCliMode(vm.resolved_cli_mode) || 'interactive'
   const setCliMode = useMutation({
     mutationFn: (mode: CliMode | '') => patchVm(id, { cli_mode: mode }),
     onSuccess: async (_data, mode) => {
@@ -80,7 +80,7 @@ export function VmEngineEditor({
       <p className='mt-3 text-xs leading-relaxed text-muted-foreground'>
         原生 Claude Code 驱动方式:每个 Claude 槽在隔离环境里运行官方 Claude Code
         CLI,以槽位账号的 OAuth
-        凭证处理请求。交互模式在槽内伪终端里运行官方交互界面;-p 模式用 claude -p
+        凭证处理请求。TUI 模式在槽内伪终端里运行官方交互界面;CLI 模式用 claude -p
         的 stream-json 接口。
       </p>
     </CardSection>

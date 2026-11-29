@@ -126,7 +126,7 @@ done
 		t.Fatalf("model was not passed to Claude CLI: %q", argText)
 	}
 	if env, err := os.ReadFile(envPath); err != nil || strings.TrimSpace(string(env)) != "" {
-		t.Fatalf("max_tokens must not cap Claude Code's own output (magpie passes none): %q (err=%v)", env, err)
+		t.Fatalf("max_tokens must not cap Claude Code's own output (a subscription bridge passes none): %q (err=%v)", env, err)
 	}
 
 	streamed := callMessages(t, server, map[string]any{

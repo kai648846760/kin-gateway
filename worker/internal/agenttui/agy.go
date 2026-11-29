@@ -12,11 +12,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kai648846760/kin-gateway/worker/internal/mcpbridge"
 	"github.com/kai648846760/kin-gateway/worker/internal/tuidrive"
 )
 
 // agy drives Google's Antigravity CLI (tried with agy 1.5.20), as the agy-tui
-// plugin of magpie-community does (MIT): HOME is the slot's, the sign-in kept
+// agy's community plugins do: HOME is the slot's, the sign-in kept
 // in a file there (SSH_CONNECTION set, never a keyring); the folder is
 // trusted for the session only (--settings); AGENTS.md holds the
 // instructions, .agents/skills.json leaves agy's bundled skills out and a
@@ -69,8 +70,16 @@ func (a *agy) prepare(spec Spec) error {
 			return err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(spec.Workdir, "AGENTS.md"), []byte(instructions(spec.System)+"\n"), 0o600); err != nil {
+	tools := spec.MCPSpec != ""
+	if err := os.WriteFile(filepath.Join(spec.Workdir, "AGENTS.md"), []byte(agentInstructions(AgentAgy, spec.System, tools)+"\n"), 0o600); err != nil {
 		return err
+	}
+	// the slot's agy MCP config lists the kin bridge (each session's agy finds
+	// its own caller tools through KIN_MCP_SPEC)
+	if spec.Helper != "" {
+		if err := agyMCPEntry(spec.Home, spec.Helper); err != nil {
+			return err
+		}
 	}
 	skills := append([]string(nil), agyBundledSkills...)
 	if entries, err := os.ReadDir(filepath.Join(a.dir(), "builtin", "skills")); err == nil {
@@ -85,8 +94,15 @@ func (a *agy) prepare(spec Spec) error {
 		return err
 	}
 	if len(spec.Gate) > 0 {
-		quoted := make([]string, len(spec.Gate))
-		for i, p := range spec.Gate {
+		// the gate lets through the caller's tools, reads of their schema
+		// files, and reads of the files the caller sent
+		gate := append([]string(nil), spec.Gate...)
+		if tools {
+			gate = append(gate, "--allow-mcp", mcpbridge.ServerName, "--allow-read", agyMCPSchemaDir(spec.Home))
+		}
+		gate = append(gate, "--allow-read", filesDir(spec))
+		quoted := make([]string, len(gate))
+		for i, p := range gate {
 			quoted[i] = "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
 		}
 		hooks := map[string]any{"kin-tool-gate": map[string]any{
@@ -111,12 +127,22 @@ func agyEffort(e string) string {
 	return ""
 }
 
-func (a *agy) args(spec Spec) []string {
+// agySettings are the session's --settings: the workspace trusted, and the
+// caller's MCP tools allowed (agy asks before an MCP call otherwise).
+func agySettings(spec Spec) map[string]any {
 	merged := map[string]any{}
 	for k, v := range spec.Settings {
 		merged[k] = v
 	}
 	merged["trustedWorkspaces"] = []string{spec.Workdir}
+	if spec.MCPSpec != "" {
+		merged["permissions"] = map[string]any{"allow": []string{"mcp(" + mcpbridge.ServerName + "/*)", "mcp(" + mcpbridge.ServerName + ")"}}
+	}
+	return merged
+}
+
+func (a *agy) args(spec Spec) []string {
+	merged := agySettings(spec)
 	settings, _ := json.Marshal(merged)
 	args := []string{"--settings", string(settings)}
 	if spec.Model != "" {
@@ -129,13 +155,33 @@ func (a *agy) args(spec Spec) []string {
 }
 
 func (a *agy) env(spec Spec) []string {
-	return []string{
+	env := []string{
 		"HOME=" + spec.Home,
 		// the sign-in in a file under HOME, never the system keyring
 		"SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0",
 		"AGY_CLI_DISABLE_AUTO_UPDATE=true",
 		"TERM=xterm-256color",
 	}
+	if spec.MCPSpec != "" {
+		env = append(env, mcpbridge.SpecEnv+"="+spec.MCPSpec)
+	}
+	return env
+}
+
+// agy opens the caller's files itself (view_file).
+func (a *agy) fileRef(f attachment) string { return viewFileRef(f) }
+
+func (a *agy) pastes([]attachment) []string { return nil }
+
+// agyPlan is the plan agy's welcome banner names beside the account, e.g.
+// "(Antigravity Starter Quota)" or "(Google AI Pro)".
+var agyPlan = regexp.MustCompile(`\(((?:Antigravity|Google|Gemini)[A-Za-z0-9 .+&-]{1,60})\)`)
+
+func (a *agy) account(screen string) map[string]string {
+	if m := agyPlan.FindStringSubmatch(screen); m != nil {
+		return map[string]string{"x-agy-plan": strings.TrimSpace(m[1])}
+	}
+	return nil
 }
 
 // What agy 1.5 asks the terminal before it draws, answered as xterm does.
@@ -155,9 +201,44 @@ func (a *agy) busy(screen string) bool { return strings.Contains(screen, "esc to
 
 var agySignIn = regexp.MustCompile(`(?i)sign in with google|not signed in|log ?in with google|sign in to (use )?antigravity|agy acp --login|please (sign|log) ?in`)
 
+// agy's first run after a Google sign-in (agy 1.5.20): a theme picker
+// ("[Next]"), then "Terms of Service & Data Use" with a pre-ticked box that
+// lets Google collect the account's interactions data. The driver takes the
+// default theme, unticks the data sharing (it can be turned on later in agy's
+// settings), and presses Done.
+var (
+	agyTerms     = regexp.MustCompile(`Terms of Service & Data Use`)
+	agyShareOn   = regexp.MustCompile(`>\s*\[x\]\s*Yes, I agree`)
+	agyShareOff  = regexp.MustCompile(`>\s*\[ \]\s*Yes, I agree`)
+	agyOnPrev    = regexp.MustCompile(`>\s*\[?Previous`)
+	agyOnDone    = regexp.MustCompile(`>\s*\[?Done`)
+	agyThemeNext = regexp.MustCompile(`\[Next\]`)
+)
+
 func (a *agy) startup(screen string) (string, error) {
+	// agy draws inline: the first-run screens' words stay on the screen
+	// above its prompt once they are done. A prompt waiting is the answer.
+	if a.ready(screen) {
+		return "", nil
+	}
+	if agyTerms.MatchString(screen) {
+		switch {
+		case agyShareOn.MatchString(screen):
+			return "\r", nil // untick the data sharing
+		case agyShareOff.MatchString(screen):
+			return "\x1b[B", nil // down to the buttons
+		case agyOnDone.MatchString(screen):
+			return "\r", nil
+		case agyOnPrev.MatchString(screen):
+			return "\x1b[C", nil // over to Done
+		}
+		return "\x1b[B", nil
+	}
 	if agySignIn.MatchString(screen) {
-		return "", &statusError{401, "agy 未登录：在槽位终端执行 `agy acp --login` 登录"}
+		return "", &statusError{401, "Antigravity 未登录：在面板该槽位的「账号」页打开登录终端登录"}
+	}
+	if agyThemeNext.MatchString(screen) && strings.Contains(screen, "Navigate") {
+		return "\r", nil // the theme picker: keep the default
 	}
 	low := strings.ToLower(screen)
 	if strings.Contains(low, "press enter to continue") {

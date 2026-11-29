@@ -1,4 +1,4 @@
-Ported from AgentDock/magpie engine/internal/redact (MIT, Copyright (c) 2026 yetone).
+Ported from an MIT-licensed project's engine/internal/redact (MIT, Copyright (c) 2026 yetone; license text in LICENSE).
 Snapshot SHA-256 of the copied production sources before kin-gateway scope edits:
 
 5d0cd0652532e431f2fa45c68f1709b4b537c04e4d75b2c1e77f2721a53c7c34  redact.go

@@ -13,10 +13,11 @@ import {
   type RpmInfo,
   type VmCostSummary,
 } from '@/lib/quota-time'
-import { isCodexVm } from '@/lib/vm-kind'
+import { isAgentCliVm, isAgyVm, isCodexVm } from '@/lib/vm-kind'
 import {
   accountStatus,
   accountUsable,
+  claudeTier,
   poolStatus,
   proxyNamedLabel,
   restrictionCopy,
@@ -47,6 +48,7 @@ import type { VmTodayCounts } from '@/features/vm/detail-today'
 import { KernelFeatTags } from '@/features/vm/kernel-feat-tags'
 import { OpenaiPlanBadge } from '@/features/vm/openai-plan-badge'
 import { OpenaiQuotaPanel } from '@/features/vm/openai-quota-panel'
+import { AgyQuotaPanel } from '@/features/vm/agent-usage-card'
 import { proxyHealthOf } from '@/features/vm/proxy-health'
 import { RuntimeChip } from '@/features/vm/runtime-chip'
 import { ClaudeQuotaObservations } from '@/features/vm/usage-windows'
@@ -199,6 +201,10 @@ export function VmStatusBoard(props: Props) {
   } = props
   const verdict = slotVerdict(vm, kernel, proxy)
   const proxyH = proxyHealthOf(vm, proxy)
+  // Codex on the old host kernel (KIN_CODEX_DRIVER=kernel) has no slot container
+  const hostKernel = isCodexVm(vm) && vm.codex_driver === 'kernel'
+  // Codex / Antigravity on their own CLI in the slot
+  const agentCli = isAgentCliVm(vm)
   const reset5 = acc.reset_5h ?? vm.reset_5h
   const reset7 = acc.reset_7d ?? vm.reset_7d
   const cost5 = money(acc.window_5h_cost ?? vm.window_5h_cost ?? cost.w)
@@ -238,6 +244,14 @@ export function VmStatusBoard(props: Props) {
           </div>
           <div className='mt-4 flex flex-wrap items-center gap-1.5'>
             {isCodexVm(vm) ? <OpenaiPlanBadge vm={vm} size='sm' /> : null}
+            {isAgyVm(vm) && vm.has_token ? (
+              <span
+                className='inline-flex h-5 items-center rounded-full border px-2 text-[11px] font-medium'
+                title={claudeTier(vm).text}
+              >
+                {claudeTier(vm).label}
+              </span>
+            ) : null}
             <StatusMark tone={accountStatus(vm)} variant='pill' />
             <StatusMark tone={poolStatus(vm)} variant='pill' />
             <StatusMark tone={proxyH.tone} variant='pill' />
@@ -260,11 +274,12 @@ export function VmStatusBoard(props: Props) {
                 compact
               />
             </Field>
-            {isCodexVm(vm) ? (
+            {isCodexVm(vm) || isAgyVm(vm) ? (
               <Field label='平台' compact>
-                OpenAI / Codex
+                {isAgyVm(vm) ? 'Google / Antigravity' : 'OpenAI / Codex'}
               </Field>
-            ) : (
+            ) : null}
+            {hostKernel ? null : (
               <>
                 <Field label='镜像' compact>
                   <div className='space-y-1'>
@@ -302,7 +317,9 @@ export function VmStatusBoard(props: Props) {
         <div className='min-w-0 border-t p-4 xl:border-t-0 xl:border-l xl:px-5'>
           <h3 className='text-sm font-medium'>额度</h3>
           <div className='mt-3 grid gap-3'>
-            {isCodexVm(vm) ? (
+            {isAgyVm(vm) ? (
+              <AgyQuotaPanel vm={vm} />
+            ) : isCodexVm(vm) ? (
               <>
                 <OpenaiQuotaPanel
                   vm={vm}
@@ -312,7 +329,12 @@ export function VmStatusBoard(props: Props) {
                   cost5={cost5}
                   cost7={cost7}
                 />
-                <PrevWindowMeter w={billing?.prev_window_5h} />
+                {/* 上个 5H 只对有 5 小时窗口的账号有意义 */}
+                {vm.codex_usage?.windows?.some(
+                  (w) => w.id === '5h' && w.used_percent != null
+                ) ? (
+                  <PrevWindowMeter w={billing?.prev_window_5h} />
+                ) : null}
               </>
             ) : (
               <>
@@ -384,9 +406,11 @@ export function VmStatusBoard(props: Props) {
               </div>
             </div>
             <div>
-              <div className='text-xs text-muted-foreground'>5h 窗口</div>
+              <div className='text-xs text-muted-foreground'>
+                {agentCli ? '7 天' : '5h 窗口'}
+              </div>
               <div className='mt-0.5 text-lg font-semibold tabular-nums'>
-                {fmtUsd(cost.w, 2)}
+                {fmtUsd(agentCli ? cost7 : cost.w, 2)}
               </div>
               <div className='text-[11px] text-muted-foreground'>
                 {fmtNum(cost.tok)} tok
@@ -403,7 +427,7 @@ export function VmStatusBoard(props: Props) {
               <VmSchedulingBlock vm={vm} conc={conc} rpm={rpm} />
               <VmMemoryBlock vm={vm} />
             </div>
-            {isCodexVm(vm) ? null : (
+            {isCodexVm(vm) || isAgyVm(vm) ? null : (
               <>
                 <Field label='5h 重置' compact>
                   <ResetAt value={reset5} now={now} />
@@ -413,8 +437,17 @@ export function VmStatusBoard(props: Props) {
                 </Field>
               </>
             )}
-            {isCodexVm(vm) ? (
+            {hostKernel ? (
               <CodexKernelHealthFields health={kernel?.codex_health} />
+            ) : agentCli ? (
+              <>
+                <Field label='驱动状态' compact>
+                  {rust}
+                </Field>
+                <Field label='推理驱动' compact>
+                  {agentDriverLabel(vm)}
+                </Field>
+              </>
             ) : (
               <>
                 <Field label='驱动状态' compact>
@@ -447,4 +480,16 @@ function fablePct(vm: Vm): number | null {
   const raw = vm.utilization_7d_fable
   if (raw == null || !Number.isFinite(Number(raw))) return null
   return Math.max(0, Math.min(100, Number(raw) * 100))
+}
+
+/** Codex / Antigravity：这一类槽位现在的推理驱动（推理驱动页的设置）。 */
+function agentDriverLabel(vm: Vm): string {
+  switch (vm.agent_driver) {
+    case 'api':
+      return 'API 模式（直连 Codex 接口）'
+    case 'print':
+      return 'CLI 模式（agy -p）'
+    default:
+      return 'TUI 模式（CLI 交互界面）'
+  }
 }

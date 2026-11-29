@@ -52,6 +52,9 @@ import { ensureRemoteOfficialCredentialLink } from './lib/cluster/remote-slot-fi
 import { createSlotBridgeHealer, powerOnSlot, reviveDownSlots } from './lib/vm/slot-recovery.mjs'
 import { createUsageProbeMonitor, normalizeUsageProbeConfig } from './lib/oauth/usage-probe-monitor.mjs'
 import { createCatalogMonitor, withCatalogSyncOnLogin } from './lib/admin/catalog-monitor.mjs'
+import { createAgentQuotaMonitor } from './lib/admin/agent-quota-monitor.mjs'
+import { queryOpenaiQuota, resetOpenaiQuota } from './lib/oauth/openai-quota.mjs'
+import { refreshAgyQuota } from './lib/vm/agy-quota.mjs'
 import { invalidateLiveCredentialCache } from './lib/admin/panel-live-credentials.mjs'
 import { normalizeHealthProbeConfig, createHealthProbeMonitor, HEALTH_REAL_HEADER } from './lib/admin/health-probe.mjs'
 import { normalizeNotifyConfig, createNotifyMonitor, dispatchNotify, notifyChannelsReady } from './lib/admin/notify.mjs'
@@ -350,6 +353,7 @@ let credentialRefreshMonitor = null
 let kernelWatchdog = null
 let usageProbeMonitor = null
 let catalogMonitor = null
+let agentQuotaMonitor = null
 let notifyMonitor = null
 
 let routingConfig = {}
@@ -801,6 +805,16 @@ catalogMonitor = createCatalogMonitor({
   cfg,
   log: (event) => console.log(JSON.stringify(event)),
 })
+// Codex / Antigravity slots: usage readings and the Codex reset-card auto-use
+agentQuotaMonitor = createAgentQuotaMonitor({
+  projectRoot: cfg.paths.project,
+  listVms: () => listVms(cfg.paths.project),
+  readVm: (id) => getVm(cfg.paths.project, id),
+  queryOpenaiQuota,
+  resetOpenaiQuota,
+  refreshAgyQuota,
+  log: (event) => console.log(JSON.stringify(event)),
+})
 notifyMonitor = createNotifyMonitor({
   vmSnapshot: () => snapshotVmConnectivity(listVms(cfg.paths.project)),
   config: routingConfig.notify,
@@ -1117,7 +1131,14 @@ function fetchWorkerModels(opts = {}) {
     google: signedIn.some((vm) => isAgyVm(vm)),
   }
   const agyModels = [...new Set(signedIn.filter((vm) => isAgyVm(vm)).flatMap((vm) => vm.agy_models || []))]
-  return gatewayModelCatalog({ ...opts, mappingKeys, available, agyModels })
+  const codexModels = [
+    ...new Set(
+      signedIn
+        .filter((vm) => isCodexVm(vm) && vm.agent === 'codex')
+        .flatMap((vm) => (vm.agent_models || []).map((m) => m.id)),
+    ),
+  ]
+  return gatewayModelCatalog({ ...opts, mappingKeys, available, agyModels, codexModels })
 }
 
 const importCommit = createImportCommit({
@@ -1554,6 +1575,9 @@ function stopLeaderJobs() {
   } catch {}
   try {
     catalogMonitor?.stop?.()
+  } catch {}
+  try {
+    agentQuotaMonitor?.stop?.()
   } catch {}
   try {
     notifyMonitor?.stop?.()
@@ -2081,6 +2105,11 @@ server.listen(cfg.port, cfg.host, () => {
       }, PLAN_CALIBRATION_TICK_MS)
       timer.unref?.()
       onLeaderStop(() => clearInterval(timer))
+    }
+    try {
+      agentQuotaMonitor?.start?.()
+    } catch (e) {
+      console.warn('[agent-quota] start failed', e?.message || e)
     }
     try {
       catalogMonitor?.start?.()

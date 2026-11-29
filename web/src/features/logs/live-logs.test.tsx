@@ -77,13 +77,15 @@ describe('推理驱动列', () => {
     expect(logColumnWidths([]).status.basis).toBe(64)
   })
 
-  it('Tui = 交互模式，Cli = -p 模式', () => {
-    expect(cliModeTag('interactive')).toBe('Tui')
-    expect(cliModeTag('print')).toBe('Cli')
+  it('TUI = 交互模式，CLI = -p 模式，API = 直连接口', () => {
+    expect(cliModeTag('interactive')).toBe('TUI')
+    expect(cliModeTag('print')).toBe('CLI')
+    expect(cliModeTag('api')).toBe('API')
     expect(cliModeTag(null)).toBe('')
     expect(renderToStaticMarkup(<CliModeTag mode='interactive' />)).toContain(
-      '>Tui<'
+      '>TUI<'
     )
+    expect(renderToStaticMarkup(<CliModeTag mode='api' />)).toContain('>API<')
     expect(
       renderToStaticMarkup(<CliModeTag mode='print' inherited />)
     ).toContain('border-dashed')

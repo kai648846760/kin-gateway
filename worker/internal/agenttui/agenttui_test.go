@@ -5,6 +5,8 @@ package agenttui
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -75,15 +77,29 @@ func TestReadsAnAgyTurnFromItsTranscript(t *testing.T) {
 	}
 }
 
-func TestTextOnlyMessages(t *testing.T) {
-	if s, err := textOf(json.RawMessage(`"plain"`)); err != nil || s != "plain" {
+func TestMessagesBecomeTextAttachmentsAndReplayedTools(t *testing.T) {
+	dir := t.TempDir()
+	n := 0
+	if s, _, err := turnInput(json.RawMessage(`"plain"`), dir, &n, viewFileRef); err != nil || s != "plain" {
 		t.Fatal(s, err)
 	}
-	if s, err := textOf(json.RawMessage(`[{"type":"text","text":"a"},{"type":"text","text":"b"}]`)); err != nil || s != "a\n\nb" {
+	if s, _, err := turnInput(json.RawMessage(`[{"type":"text","text":"a"},{"type":"text","text":"b"}]`), dir, &n, viewFileRef); err != nil || s != "a\n\nb" {
 		t.Fatal(s, err)
 	}
-	if _, err := textOf(json.RawMessage(`[{"type":"image","source":{}}]`)); err == nil {
-		t.Fatal("an image is refused, not dropped")
+	if _, _, err := turnInput(json.RawMessage(`[{"type":"image","source":{"type":"url","url":"https://x"}}]`), dir, &n, viewFileRef); err == nil {
+		t.Fatal("an image by URL is refused, not dropped")
+	}
+	// Codex: an image is pasted as a path, not written into the text
+	c := &codex{}
+	png := `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw=="}}`
+	s, files, err := turnInput(json.RawMessage(`[`+png+`,{"type":"text","text":"what is it"}]`), dir, &n, c.fileRef)
+	if err != nil || s != "what is it" || len(c.pastes(files)) != 1 || !strings.HasSuffix(c.pastes(files)[0], ".png") {
+		t.Fatalf("%q %v %v", s, files, err)
+	}
+	// a replayed history's tool call and result read as text
+	s, _, err = turnInput(json.RawMessage(`[{"type":"tool_use","id":"t1","name":"mcp__kin__get_weather","input":{"city":"Paris"}},{"type":"tool_result","tool_use_id":"t1","content":"Sunny"}]`), dir, &n, viewFileRef)
+	if err != nil || !strings.Contains(s, `get_weather {"city":"Paris"}`) || !strings.Contains(s, "Sunny") {
+		t.Fatalf("%q %v", s, err)
 	}
 	if got := cleanPaste("a\r\nb\x1b[201~c\x07"); got != "a\nb[201~c" {
 		t.Fatalf("%q", got)
@@ -92,7 +108,7 @@ func TestTextOnlyMessages(t *testing.T) {
 
 func TestTheGateDeniesEveryCall(t *testing.T) {
 	var out bytes.Buffer
-	if err := Gate(strings.NewReader(`{"toolCall":{"name":"run_command","args":{}}}`), &out); err != nil {
+	if err := Gate(nil, strings.NewReader(`{"toolCall":{"name":"run_command","args":{}}}`), &out); err != nil {
 		t.Fatal(err)
 	}
 	var got map[string]string
@@ -105,9 +121,56 @@ func TestCodexRunsWithItsOwnToolsOff(t *testing.T) {
 	c := &codex{}
 	args := strings.Join(c.args(Spec{Workdir: "/w/x", System: "be brief", Effort: "max", Model: "gpt-x"}), " ")
 	for _, want := range []string{`sandbox_mode="read-only"`, `approval_policy="never"`, "--disable shell_tool", "--disable unified_exec",
-		`projects."/w/x".trust_level="trusted"`, `model_reasoning_effort="xhigh"`, "-m gpt-x", "be brief"} {
+		`projects."/w/x".trust_level="trusted"`, `model_reasoning_effort="max"`, "-m gpt-x", "be brief"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("codex args lack %q: %s", want, args)
 		}
+	}
+}
+
+func TestACodexTurnThatEndsWithAnErrorSaysWhy(t *testing.T) {
+	lines := `{"type":"event_msg","payload":{"type":"task_started"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}
+{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":null,"error":{"message":"The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account.","codex_error_info":"model_not_found"}}}
+`
+	res := readCodexTurn(strings.NewReader(lines), 0)
+	if res == nil || res.errStatus != 400 || !strings.Contains(res.errText, "not supported") {
+		t.Fatalf("res=%+v", res)
+	}
+}
+
+func TestAgyFirstRunScreensAreStepped(t *testing.T) {
+	a := &agy{}
+	theme := "  > terminal\n    [Next]\n  ↑/↓ Navigate · enter Confirm"
+	terms := func(row, buttons string) string {
+		return "Terms of Service & Data Use\n" + row + " Yes, I agree to help improve Antigravity CLI by allowing\n" + buttons + "\n   Toggle"
+	}
+	cases := []struct{ screen, keys string }{
+		{theme, "\r"},
+		{terms("  > [x]", "    [Previous]      [Done]"), "\r"},
+		{terms("  > [ ]", "    [Previous]      [Done]"), "\x1b[B"},
+		{terms("    [ ]", "  >  Previous       [Done]"), "\x1b[C"},
+		{terms("    [ ]", "    [Previous]    >  Done"), "\r"},
+	}
+	for i, c := range cases {
+		keys, err := a.startup(c.screen)
+		if err != nil || keys != c.keys {
+			t.Errorf("case %d: keys %q err %v, want %q", i, keys, err, c.keys)
+		}
+	}
+	if _, err := a.startup("Welcome to the Antigravity CLI. You are currently not signed in."); err == nil {
+		t.Error("not signed in must be an error")
+	}
+}
+
+func TestACodexMessageWithImagesIsStillFound(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "rollout-x.jsonl")
+	line := `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<image name=[Image #1]>"},{"type":"input_text","text":"[Image #1] What color is it?"}]}}` + "\n"
+	if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !rolloutHasUserText(path, snip("What color is it?")) {
+		t.Fatal("the message after its image marks is the conversation's")
 	}
 }

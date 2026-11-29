@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-// TestDrivesAgy drives a real agy (Antigravity's CLI, MAGPIE_TEST_AGY_BIN)
+// TestDrivesAgy drives a real agy (Antigravity's CLI, KIN_TEST_AGY_BIN)
 // in this package's terminal, as claudetui drives Claude Code, to show that
 // nothing here is Claude Code's: agy is started in a sandbox HOME on an API
 // key against a fake Gemini on loopback, the message is pasted into its
@@ -27,9 +27,9 @@ import (
 // and no account is used. agy 1.5.17's screens: "? for shortcuts" in the
 // footer when it waits for a message, "esc to cancel" while a turn runs.
 func TestDrivesAgy(t *testing.T) {
-	agy := os.Getenv("MAGPIE_TEST_AGY_BIN")
+	agy := os.Getenv("KIN_TEST_AGY_BIN")
 	if agy == "" {
-		t.Skip("MAGPIE_TEST_AGY_BIN names no agy")
+		t.Skip("KIN_TEST_AGY_BIN names no agy")
 	}
 	var (
 		mu   sync.Mutex

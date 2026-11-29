@@ -2,7 +2,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Vm } from '@/types/panel-vm'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
-import { catalogForVm, isCodexVm } from '@/lib/vm-kind'
+import {
+  catalogForVm,
+  isAgentCliVm,
+  isCodexVm,
+  platformLabel,
+} from '@/lib/vm-kind'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -68,12 +73,14 @@ export function AllowedModelsCard({ vm }: { vm: Vm }) {
   const me = useQuery(meQueryOptions())
   const canEdit = me.data?.role === 'admin'
   const inherit = !allowedListOf(vm)
-  const gpt = isCodexVm(vm)
+  // Codex / Antigravity 槽：列表就是这个账号自己的 CLI 能用的模型
+  const agentCli = isAgentCliVm(vm)
+  const gpt = isCodexVm(vm) && !agentCli
 
   // model-policy 只有管理员能读；其他角色只看本槽已存的白名单。
   const policy = useQuery({
     ...modelPolicyQueryOptions(gpt ? 'openai' : 'anthropic'),
-    enabled: canEdit,
+    enabled: canEdit && !agentCli,
   })
   // 本账号自己的 Claude Code 目录：账号用不了的模型（如 Team 标准席位上需要
   // usage credits 的 Fable）不出现在白名单里。读不到时退回全局矩阵。
@@ -83,30 +90,36 @@ export function AllowedModelsCard({ vm }: { vm: Vm }) {
       api<{ models: string[] | null; source: string }>(
         `/api/panel/vms/${encodeURIComponent(vm.id)}/account-models`
       ),
-    enabled: canEdit && !gpt,
+    enabled: canEdit && !gpt && !agentCli,
     staleTime: 5 * 60_000,
   })
   const supported =
     accountModels.data?.models ??
     (Array.isArray(vm.account_models) ? vm.account_models : null)
-  const items = [
-    ...catalogForVm(catalogFrom(policy.data), vm).filter(
-      (m) =>
-        gpt ||
-        !supported?.length ||
-        m.id === 'auto' ||
-        supported.some((id) => matchesAllowedModel(m.id, id))
-    ),
-    ...(gpt
-      ? (policy.data?.image_tools || [])
-          .filter((model) => model.enabled)
-          .map((model) => ({
-            id: model.id,
-            label: model.display_name,
-            family: 'gpt-image',
-          }))
-      : []),
-  ]
+  const items = agentCli
+    ? (vm.agent_models || []).map((m) => ({
+        id: m.id,
+        label: m.name || m.id,
+        family: vm.agent || '',
+      }))
+    : [
+        ...catalogForVm(catalogFrom(policy.data), vm).filter(
+          (m) =>
+            gpt ||
+            !supported?.length ||
+            m.id === 'auto' ||
+            supported.some((id) => matchesAllowedModel(m.id, id))
+        ),
+        ...(gpt
+          ? (policy.data?.image_tools || [])
+              .filter((model) => model.enabled)
+              .map((model) => ({
+                id: model.id,
+                label: model.display_name,
+                family: 'gpt-image',
+              }))
+          : []),
+      ]
   const save = useMutation({
     mutationFn: (next: string[] | null) =>
       api(`/api/panel/vms/${encodeURIComponent(vm.id)}`, {
@@ -150,15 +163,19 @@ export function AllowedModelsCard({ vm }: { vm: Vm }) {
       <CardContent className='space-y-3'>
         <p className='text-xs text-muted-foreground'>
           {inherit
-            ? gpt
-              ? '未限制，继承 GPT 模型矩阵'
-              : supported?.length
-                ? '未限制：可用本账号支持的全部模型'
-                : '未限制，继承全局模型矩阵'
+            ? agentCli
+              ? `未限制：可用这个 ${platformLabel(vm)} 账号的全部模型`
+              : gpt
+                ? '未限制，继承 GPT 模型矩阵'
+                : supported?.length
+                  ? '未限制：可用本账号支持的全部模型'
+                  : '未限制，继承全局模型矩阵'
             : '仅下列模型可打入此凭证'}
-          {!gpt && supported?.length
-            ? ' · 只列出本账号 Claude Code 目录里能用的模型'
-            : ''}
+          {agentCli
+            ? ` · 列出的是槽内 ${platformLabel(vm)} CLI 给这个账号的模型`
+            : !gpt && supported?.length
+              ? ' · 只列出本账号 Claude Code 目录里能用的模型'
+              : ''}
         </p>
         {!canEdit ? (
           inherit ? null : (
@@ -192,7 +209,11 @@ export function AllowedModelsCard({ vm }: { vm: Vm }) {
           </div>
         ) : (
           <p className='text-xs text-muted-foreground'>
-            模型矩阵未加载。先到「模型」页同步一次矩阵。
+            {agentCli
+              ? vm.has_token
+                ? '还没有读到这个账号的模型列表（Codex 在第一次请求后读取）。'
+                : '登录后列出这个账号能用的模型。'
+              : '模型矩阵未加载。先到「模型」页同步一次矩阵。'}
           </p>
         )}
         {canEdit ? (

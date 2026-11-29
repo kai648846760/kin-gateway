@@ -43,6 +43,8 @@ export type BillingSnapshot = {
 /** 单个模型家族在 `by_model` 聚合后的一行（index.html `opsModelFamilyRows` 的等价物）。 */
 export type OpsModelRow = {
   model?: string
+  /** 服务这批请求的槽位类型（anthropic / openai / google）；空 = 没路由到槽位。 */
+  platform?: string
   requests?: number
   errors?: number
   ttft_samples?: number

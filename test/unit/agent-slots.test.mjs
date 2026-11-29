@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -320,4 +321,118 @@ test('a streamed turn reaches the caller line by line; the worker header event d
   const chatOut = chat.res.chunks.join('')
   assert.match(chatOut, /"content":"hi there"/)
   assert.equal(chatOut.includes(headersEvent), false)
+})
+
+test('a model the slot account does not list, or its whitelist excludes, is refused with the list', async (t) => {
+  const { agentModelBlock } = await import('../../src/lib/protocol/handle-agent.mjs')
+  const vm = { agent_models: [{ id: 'gpt-6-sol' }, { id: 'gpt-6-luna' }], allowed_models: ['gpt-6-luna'] }
+  assert.equal(agentModelBlock(vm, 'gpt-5.5'), 'model_unsupported')
+  assert.equal(agentModelBlock(vm, 'gpt-6-sol'), 'model_not_allowed')
+  assert.equal(agentModelBlock(vm, 'gpt-6-luna'), '')
+  assert.equal(agentModelBlock({ agent_models: [] }, 'anything'), '')
+  const { replied, logBag } = await runAgent(t, {
+    protocol: 'openai.chat',
+    body: { model: 'gemini-9', messages: [{ role: 'user', content: 'hi' }] },
+    vms: [{ id: 'vm-02', platform: 'google', family: 'agy', status: 'running', agent_models: [{ id: 'gemini-3.8-flash-low' }] }],
+    worker: async () => assert.fail('no worker call expected'),
+  })
+  assert.equal(replied.status, 400)
+  assert.equal(logBag.error_code, 'model_not_supported')
+  assert.match(replied.payload.error.message, /gemini-3\.8-flash-low/)
+})
+
+test('the family default effort fills in only when the request names none', async () => {
+  const { withDefaultEffort } = await import('../../src/lib/protocol/handle-agent.mjs')
+  assert.deepEqual(withDefaultEffort({ model: 'm' }, { default_effort: 'high' }).output_config, { effort: 'high' })
+  assert.equal(withDefaultEffort({ model: 'm', output_config: { effort: 'low' } }, { default_effort: 'high' }).output_config.effort, 'low')
+  assert.equal(withDefaultEffort({ model: 'm', thinking: { type: 'disabled' } }, { default_effort: 'high' }).output_config, undefined)
+  assert.equal(withDefaultEffort({ model: 'm' }, { default_effort: '' }).output_config, undefined)
+})
+
+test('agy keeps the account address beside its token; Codex lists its catalog cache', (t) => {
+  const root = project(t)
+  writeVm(root, { id: 'vm-03', platform: 'google', family: 'agy' })
+  const dir = path.join(root, 'vms/vm-03/cli-home/.gemini/antigravity-cli')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, 'antigravity-oauth-token'),
+    JSON.stringify({ token: { access_token: 'a', refresh_token: 'r', expiry: '2030-01-01T00:00:00Z' }, auth_method: 'oauth-personal', id_token_email: 'dev@example.test' }),
+  )
+  const auth = readAgyAuth(root, 'vm-03')
+  assert.equal(auth.email, 'dev@example.test')
+  assert.equal(auth.login_method, 'oauth-personal')
+  writeVm(root, { id: 'vm-02', platform: 'openai', family: 'codex' })
+  const codexDir = path.join(root, 'vms/vm-02/cli-home/.codex')
+  fs.mkdirSync(codexDir, { recursive: true })
+  fs.writeFileSync(
+    path.join(codexDir, 'models_cache.json'),
+    JSON.stringify({ models: [
+      { slug: 'gpt-6-sol', display_name: 'GPT-6-Sol', visibility: 'list', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'max' }] },
+      { slug: 'gpt-reserve', display_name: 'GPT-Reserve', visibility: 'hide' },
+    ] }),
+  )
+  const summary = summarizeVm({ id: 'vm-02', platform: 'openai', family: 'codex' }, root)
+  assert.deepEqual(summary.agent_models, [{ id: 'gpt-6-sol', name: 'GPT-6-Sol', efforts: ['low', 'max'] }])
+  assert.equal(summary.agent, 'codex')
+})
+
+test('the slot test tab sends an agent slot through /v1/messages pinned to it, using the account\'s own models', async (t) => {
+  const { resolveTestModels, runVmTestChat } = await import('../../src/lib/admin/vm-test-chat.mjs')
+  const root = project(t)
+  fs.mkdirSync(path.join(root, 'src', 'config'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'src', 'config', 'routing.json'), '{}')
+  writeVm(root, {
+    id: 'vm-03',
+    platform: 'google',
+    family: 'agy',
+    status: 'running',
+    proxy_cli_enabled: true,
+    proxy: { id: 'proxy-vm-03', url: 'socks5h://127.0.0.1:1080', host: '127.0.0.1', port: 1080 },
+    agy: { models: [{ id: 'gemini-3.8-flash-low', name: 'Gemini 3.8 Flash (Low)' }, { id: 'claude-sonnet-4-6' }] },
+  })
+  const listed = await resolveTestModels({ projectRoot: root, vmId: 'vm-03' })
+  assert.deepEqual(listed.items.map((m) => m.id), ['gemini-3.8-flash-low', 'agy/claude-sonnet-4-6'])
+  assert.equal(listed.inbound_path, '/v1/messages')
+
+  const calls = []
+  const server = http.createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    calls.push({ url: req.url, headers: req.headers, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) })
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({
+      id: 'msg_1',
+      type: 'message',
+      role: 'assistant',
+      model: 'gemini-3.8-flash-low',
+      content: [{ type: 'text', text: 'OK' }],
+      stop_reason: 'end_turn',
+      usage: { input_tokens: 3, output_tokens: 1 },
+    }))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise((resolve) => server.close(resolve)))
+  const baseUrl = `http://127.0.0.1:${server.address().port}`
+  const run = (extra = {}) => runVmTestChat({ projectRoot: root, vmId: 'vm-03', prompt: 'hi', apiKey: 'k', baseUrl, ...extra })
+
+  assert.equal((await run()).error.code, 'no_credential')
+  const dir = path.join(root, 'vms/vm-03/cli-home/.gemini/antigravity-cli')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, 'antigravity-oauth-token'),
+    JSON.stringify({ token: { access_token: 'a', refresh_token: 'r', expiry: '2030-01-01T00:00:00Z' }, auth_method: 'consumer' }),
+  )
+
+  const ok = await run()
+  assert.equal(ok.ok, true, JSON.stringify({ error: ok.error, log: ok.log?.slice(-4) }))
+  assert.equal(ok.text, 'OK')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, '/v1/messages')
+  assert.equal(calls[0].headers['x-kin-vm'], 'vm-03')
+  assert.equal(calls[0].body.model, 'gemini-3.8-flash-low')
+
+  const refused = await run({ model: 'gemini-9' })
+  assert.equal(refused.ok, false)
+  assert.equal(refused.error.code, 'model_not_allowed')
+  assert.equal(calls.length, 1)
 })

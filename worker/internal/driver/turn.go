@@ -32,6 +32,54 @@ type turnState struct {
 	usage         map[string]any
 	lastAssistant map[string]any
 	names         map[string]string // MCP tool name → the caller's tool name
+	// model names the message when the CLI's own message_start is missing
+	// (an agent's reply going on after a tool result).
+	model string
+}
+
+// ensureStarted opens the caller's message when the CLI's output reaches
+// content without a message_start of its own.
+func (t *turnState) ensureStarted() error {
+	if t.started {
+		return nil
+	}
+	t.started = true
+	t.message = map[string]any{"id": "msg_kin_" + randomHex(12), "type": "message", "role": "assistant", "content": []any{}, "model": t.model,
+		"usage": map[string]any{"input_tokens": 0, "output_tokens": 0}}
+	return t.send(map[string]any{"type": "message_start", "message": t.message})
+}
+
+// parkedToolUse writes calls parked on the MCP bridge as tool_use blocks. An
+// agent's interactive screen shows its tool calls to the driver only as the
+// MCP calls it makes: their ids are the bridge's.
+func (t *turnState) parkedToolUse(calls []*parkedCall) error {
+	if err := t.ensureStarted(); err != nil {
+		return err
+	}
+	for _, call := range calls {
+		index := len(t.blocks) + len(t.openBlocks)
+		args := strings.TrimSpace(string(call.args))
+		if args == "" || args == "null" {
+			args = "{}"
+		}
+		block := map[string]any{"type": "tool_use", "id": call.id, "name": call.name, "input": map[string]any{}}
+		if err := t.send(map[string]any{"type": "content_block_start", "index": index, "content_block": cloneMap(block)}); err != nil {
+			return err
+		}
+		if err := t.send(map[string]any{"type": "content_block_delta", "index": index, "delta": map[string]any{"type": "input_json_delta", "partial_json": args}}); err != nil {
+			return err
+		}
+		input := map[string]any{}
+		_ = json.Unmarshal([]byte(args), &input)
+		block["input"] = input
+		t.blocks = append(t.blocks, block)
+		t.toolOrder = append(t.toolOrder, call.id)
+		if err := t.send(map[string]any{"type": "content_block_stop", "index": index}); err != nil {
+			return err
+		}
+	}
+	t.stopReason = "tool_use"
+	return nil
 }
 
 func newTurnState(stream bool, emit func(map[string]any) error, names map[string]string) *turnState {
@@ -72,6 +120,9 @@ func (t *turnState) observe(event map[string]any) error {
 		}
 		return nil
 	case "content_block_start":
+		if err := t.ensureStarted(); err != nil {
+			return err
+		}
 		block, _ := event["content_block"].(map[string]any)
 		index := len(t.blocks) + len(t.openBlocks)
 		copied := cloneMap(block)
@@ -151,12 +202,8 @@ func (t *turnState) currentIndex() int {
 
 // finish ends the turn for the caller with stopReason.
 func (t *turnState) finish(stopReason string) (map[string]any, error) {
-	if !t.started {
-		t.started = true
-		t.message = map[string]any{"type": "message", "role": "assistant", "content": []any{}}
-		if err := t.send(map[string]any{"type": "message_start", "message": t.message}); err != nil {
-			return nil, err
-		}
+	if err := t.ensureStarted(); err != nil {
+		return nil, err
 	}
 	usage := t.usage
 	if usage == nil {
@@ -238,7 +285,7 @@ func (s *cliSession) stale() error {
 //
 // deliver, when set, hands over the caller's tool results the parked turn
 // goes on with; input is then the user's words the caller sent beside them
-// (nil for none). As magpie does (continueWith), the words go first, as a
+// (nil for none). As a subscription bridge does (continueWith), the words go first, as a
 // user message of their own, and the results once Claude Code says it queued
 // them: Claude Code then gives the model the words with the results ("The
 // user sent a new message while you were working") in this turn. Results
@@ -295,6 +342,15 @@ func (s *cliSession) turn(ctx context.Context, input any, deliver func(), effort
 		names = s.tools.names
 	}
 	state := newTurnState(stream, emit, names)
+	state.model = s.model
+	// An agent's screen goes on from tool results without a message_start of
+	// its own and shows its reply only when the turn ends: open the message as
+	// the results go in, so the caller's timings see how long it took.
+	if s.agent != "" && s.agentMode == "" && deliver != nil {
+		if err := state.ensureStarted(); err != nil {
+			return nil, err
+		}
+	}
 	var notify chan struct{}
 	if s.tools != nil {
 		notify = s.tools.notify
@@ -321,6 +377,15 @@ func (s *cliSession) turn(ctx context.Context, input any, deliver func(), effort
 			// Code calls MCP tools one at a time, so waiting for all of them to
 			// park would wait forever (deliver answers the rest later).
 			if len(s.tools.waiting()) > 0 && state.stopReason == "tool_use" && len(state.openBlocks) == 0 && len(state.toolOrder) > 0 {
+				s.awaitingTools = true
+				return state.finish("tool_use")
+			}
+			// An agent's interactive screen streams no tool_use: its calls
+			// are the ones parked on the bridge.
+			if waiting := s.tools.waiting(); len(waiting) > 0 && s.agent != "" && s.agentMode == "" && len(state.toolOrder) == 0 && len(state.openBlocks) == 0 {
+				if err := state.parkedToolUse(waiting); err != nil {
+					return nil, err
+				}
 				s.awaitingTools = true
 				return state.finish("tool_use")
 			}

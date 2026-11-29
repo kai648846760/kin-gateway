@@ -65,7 +65,7 @@ export function VmAccountIdentity({
           {clipLabel(vm.name || vm.id, 16)}
         </span>
         <ActiveVmBadge vm={vm} />
-        {/* 窄卡放不下时套餐徽标先截断，槽位号和 Tui / Cli 始终完整。 */}
+        {/* 窄卡放不下时套餐徽标先截断，槽位号和 TUI / CLI 始终完整。 */}
         <span className='ms-auto flex min-w-0 items-center justify-end gap-1'>
           {compact ? null : (
             <CliModeTag mode={vm.resolved_cli_mode} inherited={!vm.cli_mode} />

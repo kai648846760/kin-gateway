@@ -97,15 +97,19 @@ export function OpenaiQuotaPanel({
   const rawWindows = Array.isArray(vm.codex_usage?.windows)
     ? vm.codex_usage.windows
     : []
-  const hasCustomWindow = rawWindows.some(
-    (w) => w?.id && w.id !== '5h' && w.id !== '7d'
+  // the windows this account has (a Pro account may have the weekly one only)
+  const measured = rawWindows.filter(
+    (w) => w?.used_percent != null && Number.isFinite(Number(w.used_percent))
   )
+  const hasCustomWindow =
+    measured.length > 0 ||
+    rawWindows.some((w) => w?.id && w.id !== '5h' && w.id !== '7d')
 
   return (
     <div className='grid gap-3'>
-      <p className='m-0 text-xs text-muted-foreground'>Codex 额度 · 短时窗口</p>
+      <p className='m-0 text-xs text-muted-foreground'>Codex 额度 · 账号的窗口</p>
       {hasCustomWindow ? (
-        rawWindows.map((w) => {
+        (measured.length ? measured : rawWindows).map((w) => {
           const id = String(w.id || w.label || 'window')
           const value =
             w.used_percent != null && Number.isFinite(Number(w.used_percent))

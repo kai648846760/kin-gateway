@@ -8,17 +8,18 @@ import {
   validateInferenceRoutingPatch,
 } from '../../src/lib/vm/slot-engine.mjs'
 
-test('推理驱动运行方式:默认 -p,槽位设置优先于全局', () => {
-  assert.equal(normalizeCliMode(undefined), 'print')
+test('推理驱动运行方式:默认 TUI 模式,槽位设置优先于全局', () => {
+  assert.equal(normalizeCliMode(undefined), 'interactive')
   assert.equal(normalizeCliMode('tui'), 'interactive')
   assert.equal(normalizeCliMode('cli'), 'print')
   assert.equal(normalizeCliMode('', { inherit: true }), '')
-  assert.equal(normalizeInferenceConfig({}).cli_mode, 'print')
+  assert.equal(normalizeInferenceConfig({}).cli_mode, 'interactive')
   assert.equal(normalizeInferenceConfig({ cli_mode: 'interactive' }).cli_mode, 'interactive')
   const routing = { inference: { cli_mode: 'interactive' } }
   assert.equal(resolveCliMode({ id: 'vm-01' }, routing), 'interactive')
   assert.equal(resolveCliMode({ id: 'vm-01', cli_mode: 'print' }, routing), 'print')
-  assert.equal(resolveCliMode({ id: 'vm-01' }, {}), 'print')
+  assert.equal(resolveCliMode({ id: 'vm-01' }, {}), 'interactive')
+  assert.equal(resolveCliMode({ id: 'vm-01' }, { inference: { cli_mode: 'print' } }), 'print')
 })
 
 test('槽位 PATCH 与全局设置校验 cli_mode', () => {

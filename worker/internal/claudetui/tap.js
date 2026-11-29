@@ -1,4 +1,4 @@
-// magpie's tap on Claude Code's stream (internal/claudetui/tap.go). Claude
+// The tap on Claude Code's stream (ported, MIT; see LICENSE.third-party). Claude
 // Code, a Bun program, loads this before itself (BUN_OPTIONS --preload).
 // Its requests to Anthropic go through Bun.FetchSession: this makes that
 // a FetchSession whose fetch is the real one's, the request, connection

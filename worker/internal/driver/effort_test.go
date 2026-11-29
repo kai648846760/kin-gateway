@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestThinkingOptionsFollowMagpiesRules(t *testing.T) {
+func TestThinkingOptionsFollowTheUpstreamRules(t *testing.T) {
 	msgs := []any{map[string]any{"role": "user", "content": "hi"}}
 	cases := []struct {
 		name     string

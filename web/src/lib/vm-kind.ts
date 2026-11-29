@@ -53,12 +53,15 @@ export function isAgentCliVm(vm: Vm | undefined): boolean {
   return kind === 'agy' || (kind === 'codex' && vm?.codex_driver !== 'kernel')
 }
 
-export function platformLabel(vm: Vm | undefined): 'Claude' | 'GPT' | 'agy' {
+export type PlatformLabel = 'Claude' | 'Codex' | 'Antigravity'
+
+export function platformLabel(vm: Vm | undefined): PlatformLabel {
   return platformLabelOf(vmKindOf(vm))
 }
 
-export function platformLabelOf(kind: VmKind): 'Claude' | 'GPT' | 'agy' {
-  return kind === 'codex' ? 'GPT' : kind === 'agy' ? 'agy' : 'Claude'
+/** 槽位类型名：Claude / Codex（GPT 账号，官方 Codex CLI）/ Antigravity（Google，agy CLI）。 */
+export function platformLabelOf(kind: VmKind): PlatformLabel {
+  return kind === 'codex' ? 'Codex' : kind === 'agy' ? 'Antigravity' : 'Claude'
 }
 
 export function indexVms(vms: Vm[] | undefined | null): Map<string, Vm> {

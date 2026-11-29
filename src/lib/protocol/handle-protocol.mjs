@@ -42,6 +42,7 @@ import { fingerprintRequest } from './client-fingerprint.mjs'
 import { validateOfficialModel } from './models.mjs'
 import { handleCodexImages, handleCodexProtocol, handleCodexSearch } from './handle-codex.mjs'
 import { handleAgentProtocol } from './handle-agent.mjs'
+import { agentDriver } from '../vm/slot-engine.mjs'
 import { codexDriver } from '../vm/vm-kind.mjs'
 import { isMultipartFormData, normalizeImageEditBody } from './image-edit-multipart.mjs'
 import { readRawBody } from '../http/respond.mjs'
@@ -1116,13 +1117,18 @@ export function createHandleProtocol(deps) {
         if (apiOpenAI && validateApiOpenAIRequest(protocol, apiInbound)) return unavailable()
       }
     }
-    // gpt-* on Codex slots (the Codex CLI, default driver) and gemini-* / agy/<model>
-    // on agy slots: the vendor's own CLI in the slot, through kin-worker agent-tui.
+    // gpt-* on Codex slots and gemini-* / agy/<model> on Antigravity slots. Each
+    // family picks its driver (推理驱动): Antigravity always through agy itself
+    // (`print` mode, or `tui` its screen); Codex `tui` = its CLI screen, `api` =
+    // the Responses hop below, answered by the slot's worker with the CLI's sign-in.
+    const agentFamily = platform.platform === 'google' ? 'agy' : platform.platform === 'openai' ? 'codex' : ''
+    const familyDriver = agentFamily ? agentDriver(getRouting() || {}, agentFamily) : ''
     if (
       inferenceBackend !== 'api' &&
-      (platform.platform === 'google' || (platform.platform === 'openai' && codexDriver() !== 'kernel'))
+      agentFamily &&
+      (agentFamily === 'agy' || (familyDriver === 'tui' && codexDriver() !== 'kernel'))
     ) {
-      const agent = platform.platform === 'google' ? 'agy' : 'codex'
+      const agent = agentFamily
       return runWithCodexKey(req, res, logBag, () =>
         handleAgentProtocol({
           agent,
@@ -1144,6 +1150,7 @@ export function createHandleProtocol(deps) {
           pinVmId,
           model: agent === 'agy' ? platform.model : ctx.body?.model,
           requestStartedAt: logCtx.t0,
+          cliMode: agent === 'agy' && familyDriver === 'print' ? 'print' : 'interactive',
         }),
       )
     }

@@ -1,7 +1,7 @@
-// Ported from yetone/magpie (MIT, see LICENSE.magpie).
+// Ported from an MIT-licensed upstream project (see LICENSE.third-party).
 //
 // Package tuidrive runs an agent's interactive terminal UI (TUI) in a
-// pseudo-terminal of magpie's own, for a helper that drives it as a
+// pseudo-terminal of the bridge's own, for a helper that drives it as a
 // person at a keyboard does: what the agent draws is read onto a screen
 // (Grid) and what is typed is written to it. On macOS and Linux the
 // terminal is a pseudo-terminal (term_unix.go), on Windows a pseudo
@@ -341,7 +341,7 @@ func (t *Term) LastScreen() string {
 }
 
 // Screen is the screen as it stands, row by row as drawn, for a person
-// to look at while it runs (magpie claude-code screen, #8075): the boxes
+// to look at while it runs: the boxes
 // and the spaces between words kept, the blank rows under the last drawn
 // left out. None before the agent draws.
 func (t *Term) Screen() []string {

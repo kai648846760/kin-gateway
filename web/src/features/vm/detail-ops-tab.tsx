@@ -1,5 +1,6 @@
 import type { Vm, VmKernelSnapshot, VmProxySnap } from '@/types/panel-vm'
-import { isCodexVm } from '@/lib/vm-kind'
+import { isAgentCliVm, isCodexVm, platformLabel, vmKindOf } from '@/lib/vm-kind'
+import { Link } from '@tanstack/react-router'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Separator } from '@/components/ui/separator'
@@ -44,11 +45,37 @@ export function VmOpsTab(props: VmOpsTabProps) {
     onDelete,
   } = props
 
-  const gpt = isCodexVm(vm)
+  // Codex on the old host kernel: no slot container, no worker, no terminal
+  const hostKernel = isCodexVm(vm) && vm.codex_driver === 'kernel'
+  const claude = vmKindOf(vm) === 'claude'
+  const agentCli = isAgentCliVm(vm)
   return (
     <TabsContent value='ops' className='space-y-3 pt-4'>
-      {!gpt ? (
+      {claude ? (
         <VmEngineEditor id={vm.id} vm={vm} kernel={props.kernel} />
+      ) : null}
+      {agentCli ? (
+        <Card>
+          <CardHeader className='pb-2'>
+            <CardTitle className='text-sm'>推理驱动</CardTitle>
+          </CardHeader>
+          <CardContent className='space-y-1 pt-0 text-sm'>
+            <div className='font-medium'>
+              {vm.agent_driver === 'api'
+                ? 'API 模式'
+                : vm.agent_driver === 'print'
+                  ? 'CLI 模式'
+                  : 'TUI 模式'}
+            </div>
+            <p className='text-xs text-muted-foreground'>
+              所有 {platformLabel(vm)} 槽位共用一个设置，在
+              <Link to='/wrap' className='mx-1 underline underline-offset-4'>
+                推理驱动
+              </Link>
+              页的 {platformLabel(vm)} 分页修改。
+            </p>
+          </CardContent>
+        </Card>
       ) : null}
       <Card>
         <CardHeader className='pb-2'>
@@ -123,7 +150,7 @@ export function VmOpsTab(props: VmOpsTabProps) {
           loading={busy('/reload')}
           onClick={() => onAction('/reload')}
         >
-          {gpt ? '重载 Codex kernel' : '重载 worker'}
+          {hostKernel ? '重载 Codex kernel' : '重载 worker'}
         </Button>
         <Button
           size='sm'
@@ -133,7 +160,7 @@ export function VmOpsTab(props: VmOpsTabProps) {
         >
           采集特征
         </Button>
-        {gpt ? null : (
+        {claude ? (
           <Button
             size='sm'
             variant='outline'
@@ -142,7 +169,7 @@ export function VmOpsTab(props: VmOpsTabProps) {
           >
             重载原生 Claude CLI worker
           </Button>
-        )}
+        ) : null}
         <Button
           size='sm'
           variant='outline'
@@ -153,7 +180,7 @@ export function VmOpsTab(props: VmOpsTabProps) {
           刷新凭证
         </Button>
       </div>
-      {gpt ? null : <VmShellCard vm={vm} onChanged={onRefresh} />}
+      {hostKernel ? null : <VmShellCard vm={vm} onChanged={onRefresh} />}
       <Separator />
       <div className='flex flex-wrap gap-2'>
         <Button size='sm' variant='outline' onClick={onReset}>

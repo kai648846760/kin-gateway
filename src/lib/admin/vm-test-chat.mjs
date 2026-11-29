@@ -15,7 +15,9 @@ import { Readable } from 'node:stream'
 import path from 'node:path'
 import { readRoutingConfigFile } from '../core/config.mjs'
 import { getVm, vmHasClaudeCredential } from '../vm/vm-registry.mjs'
-import { isCodexVm } from '../vm/vm-kind.mjs'
+import { isCodexVm, slotAgent } from '../vm/vm-kind.mjs'
+import { agentHasCredential, agentModels } from '../vm/agent-slot.mjs'
+import { agentDriver } from '../vm/slot-engine.mjs'
 import { summarizeCodexSlot, readCodexAccounts, writeCodexAccounts } from '../vm/codex-slot.mjs'
 import { isLocalEgressProxy } from '../vm/egress.mjs'
 import { hostProxyUrlForVm } from '../vm/slot-host.mjs'
@@ -302,6 +304,23 @@ async function refreshCodexCatalogFromSlot({ projectRoot, vm, fetchImpl, catalog
  * Panel test-model dropdown. vm_id wins over platform.
  * refresh=true hops ChatGPT /backend-api/models via the slot SOCKS; 401 does not rotate OAuth.
  */
+const AGENT_DRIVER_LABEL = {
+  'codex:tui': 'Codex TUI 模式（槽内 Codex CLI 交互界面）',
+  'codex:api': 'Codex API 模式（槽内 CLI 的登录）',
+  'agy:tui': 'Antigravity TUI 模式（槽内 agy 交互界面）',
+  'agy:print': 'Antigravity CLI 模式（agy -p）',
+}
+function agentDriverLabel(agent, driver) {
+  return AGENT_DRIVER_LABEL[`${agent}:${driver}`] || `${agent} ${driver}`
+}
+
+/** The model name a caller uses for an agent slot's model (agy's non-Gemini ones are agy/<id>). */
+function agentPublicModel(agent, id) {
+  const s = String(id || '')
+  if (agent === 'agy' && s && !/^gemini-/i.test(s) && !/^agy\//i.test(s)) return `agy/${s}`
+  return s
+}
+
 export async function resolveTestModels({
   projectRoot,
   vmId,
@@ -311,6 +330,22 @@ export async function resolveTestModels({
   catalogClientVersion = 'auto',
 } = {}) {
   const vm = vmId && projectRoot ? getVm(projectRoot, vmId) : null
+  const agent = vm ? slotAgent(vm) : ''
+  if (agent) {
+    // Codex / Antigravity slot: the models its own CLI lists for the signed-in account
+    return {
+      items: agentModels(projectRoot, vm).map((m) => ({
+        id: agentPublicModel(agent, m.id),
+        label: m.name || m.id,
+        family: agent,
+        source: 'slot',
+      })),
+      platform: agent === 'agy' ? 'google' : 'openai',
+      protocol: 'anthropic.messages',
+      inbound_path: '/v1/messages',
+      source: 'slot',
+    }
+  }
   const kind = vm ? (isCodexVm(vm) ? 'openai' : 'anthropic') : normalizeTestPlatform(platform)
   let source = 'policy'
   if (refresh && kind === 'openai' && projectRoot) {
@@ -887,19 +922,34 @@ export async function runVmTestChat(opts = {}) {
   push('info', `开始测试凭证槽 ${vm.name || vmId}`)
   push('info', `状态 running=${vm.status === 'running'} schedulable=${vm.schedulable !== false}`)
   const routing = loadRouting(projectRoot)
-  const codex = isCodexVm(vm)
-  const inferenceEngine = codex ? null : resolveInferenceEngine(vm, routing)
+  // Codex / Antigravity slots on their own CLI go through the same /v1 path as callers
+  const agent = slotAgent(vm) || ''
+  const codex = isCodexVm(vm) && !agent
+  const inferenceEngine = codex || agent ? null : resolveInferenceEngine(vm, routing)
   const dataplane = codex ? null : resolveKernelDataplane(vm, routing) || 'open'
   const kernelRoute = codex ? null : 'kin-worker open driver'
   push(
     'info',
-    codex
-      ? '推理 codex-kernel / ChatGPT'
-      : `推理 ${inferenceEngine} / ${kernelRoute}`,
+    agent
+      ? `推理 ${agentDriverLabel(agent, agentDriver(routing, agent))}`
+      : codex
+        ? '推理 codex-kernel / ChatGPT'
+        : `推理 ${inferenceEngine} / ${kernelRoute}`,
   )
 
   const credMode = testChatCredentialMode(vm)
-  if (codex) {
+  if (agent) {
+    if (!agentHasCredential(projectRoot, vm)) {
+      push('error', '槽位还没有登录：在「账号」页打开登录终端')
+      return done({
+        ok: false,
+        vm_id: vmId,
+        error: { code: 'no_credential', message: 'slot is not signed in' },
+        log,
+        duration_ms: Date.now() - started,
+      })
+    }
+  } else if (codex) {
     const slot = summarizeCodexSlot(projectRoot, vm)
     if (!slot.has_token) {
       push('error', '无 Codex OAuth')
@@ -923,9 +973,11 @@ export async function runVmTestChat(opts = {}) {
   }
   push(
     'info',
-    codex
-      ? '凭证 Codex OAuth · OpenAI Responses 入站'
-      : `凭证 ${credMode} · 原生 Claude Code CLI worker 入站`,
+    agent
+      ? `凭证 槽内 CLI 自己的登录 · Messages 入站`
+      : codex
+        ? '凭证 Codex OAuth · OpenAI Responses 入站'
+        : `凭证 ${credMode} · 原生 Claude Code CLI worker 入站`,
   )
 
   if (!vm.proxy?.url && !vm.proxy?.host) {
@@ -942,13 +994,38 @@ export async function runVmTestChat(opts = {}) {
 
   let model = String(opts.model || '').trim()
   let serviceTier = null
+  const ownModels = agent ? agentModels(projectRoot, vm) : []
+  if (!model && agent) model = agentPublicModel(agent, ownModels[0]?.id || '')
+  if (!model && agent) {
+    push('error', '还不知道这个账号能用哪些模型：先用 API 发一次请求，或重新登录')
+    return done({
+      ok: false,
+      vm_id: vmId,
+      error: { code: 'model_required', message: 'no model known for this slot yet' },
+      log,
+      duration_ms: Date.now() - started,
+    })
+  }
   if (!model) {
     const models = listTestableModels(codex ? 'openai' : 'anthropic')
     model = models[0]?.id || (codex ? 'gpt-5.4' : 'claude-haiku-4-5-20251001')
   }
   push('info', `模型 ${model}`)
 
-  if (codex) {
+  if (agent) {
+    const bare = model.replace(/^agy\//i, '')
+    if (ownModels.length && !ownModels.some((m) => m.id === bare)) {
+      push('error', `模型不在这个账号的列表里: ${model}`)
+      return done({
+        ok: false,
+        vm_id: vmId,
+        model,
+        error: { code: 'model_not_allowed', message: `${model} is not in this slot's model list` },
+        log,
+        duration_ms: Date.now() - started,
+      })
+    }
+  } else if (codex) {
     const fast = resolveGptFastAlias(model)
     if (fast.kind === 'unavailable') {
       push('error', `模型不可用: ${model}`)
@@ -1001,7 +1078,7 @@ export async function runVmTestChat(opts = {}) {
       })
     }
   }
-  if (codex !== isGptTestModel(model)) {
+  if (!agent && codex !== isGptTestModel(model)) {
     const message = codex ? 'Codex slot only accepts GPT models' : 'Claude slot only accepts Claude models'
     push('error', message)
     return done({
@@ -1037,7 +1114,12 @@ export async function runVmTestChat(opts = {}) {
   let inbound
   let headers
   let identitySource = 'slot'
-  if (codex) {
+  if (agent) {
+    inbound = { model, max_tokens: maxTokens, stream: true, messages: [{ role: 'user', content: prompt }] }
+    if (effort) inbound.output_config = { effort }
+    headers = { accept: 'text/event-stream', 'anthropic-version': '2023-06-01' }
+    identitySource = 'slot-cli'
+  } else if (codex) {
     inbound = {
       model,
       input: codexTextInput(prompt),

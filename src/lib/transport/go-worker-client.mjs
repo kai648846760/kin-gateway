@@ -258,6 +258,22 @@ function createHopAbortScope(signal) {
   }
 }
 
+/**
+ * A small JSON call to the slot worker (not inference): { status, body }.
+ * Throws on transport errors (socket missing, worker down, timeout).
+ */
+export async function workerJson(exec, { method = 'POST', requestPath, body = null, timeoutMs = 20000 } = {}) {
+  const res = await workerRequest(exec, { method, requestPath, body, timeoutMs, requireInternalToken: true })
+  const raw = await readAll(res)
+  let parsed = null
+  try {
+    parsed = raw.length ? JSON.parse(raw.toString('utf8')) : null
+  } catch {
+    parsed = { error: { message: raw.toString('utf8').slice(0, 300) } }
+  }
+  return { status: Number(res.statusCode) || 0, body: parsed }
+}
+
 function cancelOnAbort(exec, signal, requestId) {
   if (!signal) return () => {}
   const onAbort = () => {
@@ -578,7 +594,7 @@ export async function workerEnvelope({
     cache_ttl: cacheTtl == null ? null : String(cacheTtl),
     // How the slot's Claude Code runs: -p stream-json or its interactive mode
     // (worker kin-worker claude-tui). Per request, so a switch restarts nothing.
-    cli_mode: resolveCliMode(liveVmRecord(exec), routing) || 'print',
+    cli_mode: resolveCliMode(liveVmRecord(exec), routing) || 'interactive',
   }
   dumpSessionEnvelope(envelope)
   return { envelope, redaction }

@@ -376,7 +376,7 @@ export function SummaryTab({
                 </span>
                 <CliModeTag mode={row.cliMode} />
                 <span className='text-xs text-muted-foreground'>
-                  {row.cliMode === 'interactive' ? '交互模式' : '-p 模式'}
+                  {row.cliMode === 'interactive' ? 'TUI 模式' : row.cliMode === 'api' ? 'API 模式' : 'CLI 模式'}
                 </span>
               </div>
             ) : null}

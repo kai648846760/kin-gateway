@@ -562,23 +562,20 @@ export function CreateVmForm({
               value: 'openai',
               title: <PlatformChip kind='codex' />,
               detail:
-                '槽内运行官方 Codex CLI（交互界面）。终端登录（codex login）或导入 auth.json。只能放在本机。',
+                '槽内运行官方 Codex CLI（交互界面），ChatGPT 账号的 GPT 模型。终端登录或导入 auth.json。只能放在本机容器。',
             },
             {
               value: 'google',
               title: <PlatformChip kind='agy' />,
               detail:
-                '槽内运行 Google Antigravity CLI（agy），Gemini 模型。终端里用 Google 账号登录。只能放在本机。',
+                '槽内运行 Google Antigravity CLI，Gemini 等模型。终端里用 Google 账号登录。只能放在本机容器。',
             },
           ]}
         />
       </Section>
 
       {d.platform === 'anthropic' ? (
-        <Section
-          title='推理驱动'
-          hint='原生claude code 驱动方式'
-        >
+        <Section title='推理驱动' hint='原生claude code 驱动方式'>
           <p className='text-sm font-medium'>{DATAPLANE_LABEL.open}</p>
         </Section>
       ) : null}

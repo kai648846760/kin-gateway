@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
@@ -30,6 +30,8 @@ export type ClaudeCliStatus = {
   bundled: string | null
   latest: string | null
   update_available: boolean
+  /** agy：最新版本只有它自己更新时才知道（「检查并更新」）。 */
+  self_updating?: boolean
   installed_at: string | null
   job: ClaudeCliJob
 }
@@ -41,26 +43,41 @@ const PHASE_TEXT: Record<NonNullable<ClaudeCliJob['phase']>, string> = {
   switching: '切换槽位使用的版本…',
 }
 
-const KEY = ['panel', 'claude-cli'] as const
 
 /**
  * 「推理驱动」页 Claude Code CLI 卡片里的「更新 CLI」：把槽位里的 CLI 升到 npm 最新版。
  * 安装在服务端后台进行，这里轮询进度；正在跑的请求不受影响，新请求用新版本。
  */
 export function ClaudeCliUpdateButton() {
+  return <CliUpdateButton title='Claude Code CLI' endpoint='/api/panel/claude-cli' />
+}
+
+/** Codex / Antigravity：同一套更新流程，接口 /api/panel/agent-cli/:agent。 */
+export function AgentCliUpdateButton({
+  agent,
+  title,
+}: {
+  agent: 'codex' | 'agy'
+  title: string
+}) {
+  return <CliUpdateButton title={title} endpoint={`/api/panel/agent-cli/${agent}`} />
+}
+
+function CliUpdateButton({ title, endpoint }: { title: string; endpoint: string }) {
+  const KEY = useMemo(() => ['panel', endpoint] as const, [endpoint])
   const qc = useQueryClient()
   const [open, setOpen] = useState(false)
   // 打开弹窗才查 npm 最新版本；顶栏只用缓存的结果点亮「有新版本」小圆点。
   const status = useQuery({
-    queryKey: KEY,
-    queryFn: () => api<ClaudeCliStatus>('/api/panel/claude-cli'),
+    queryKey: ['panel', endpoint],
+    queryFn: () => api<ClaudeCliStatus>(endpoint),
     staleTime: 30 * 60_000,
     refetchOnWindowFocus: false,
   })
   const running = Boolean(status.data?.job.running)
   const progress = useQuery({
-    queryKey: [...KEY, 'progress'],
-    queryFn: () => api<ClaudeCliStatus>('/api/panel/claude-cli?latest=0'),
+    queryKey: ['panel', endpoint, 'progress'],
+    queryFn: () => api<ClaudeCliStatus>(`${endpoint}?latest=0`),
     enabled: running,
     refetchInterval: running ? 2000 : false,
   })
@@ -79,18 +96,18 @@ export function ClaudeCliUpdateButton() {
       job.finished_at !== lastFinished.current
     ) {
       lastFinished.current = job.finished_at
-      if (job.error) toast.error(`Claude Code CLI 更新失败：${job.error}`)
+      if (job.error) toast.error(`${title} 更新失败：${job.error}`)
       else if (job.result)
         toast.success(
-          `Claude Code CLI 已${job.action === 'reset' ? '恢复' : '更新'}：${job.result.from || '?'} → ${job.result.to || '?'}`
+          `${title} 已${job.action === 'reset' ? '恢复' : '更新'}：${job.result.from || '?'} → ${job.result.to || '?'}`
         )
       void qc.invalidateQueries({ queryKey: KEY })
     }
-  }, [progress.data, qc])
+  }, [progress.data, qc, KEY, title])
 
   const start = useMutation({
     mutationFn: (body: { version?: string; action?: 'reset' }) =>
-      api<ClaudeCliStatus>('/api/panel/claude-cli/update', {
+      api<ClaudeCliStatus>(`${endpoint}/update`, {
         method: 'POST',
         body: JSON.stringify(body),
       }),
@@ -120,7 +137,7 @@ export function ClaudeCliUpdateButton() {
           void status.refetch()
         }}
         loading={running}
-        title='更新槽位内的 Claude Code CLI'
+        title={`更新槽位内的 ${title}`}
       >
         更新 CLI
         {s?.update_available && !running ? (
@@ -133,7 +150,7 @@ export function ClaudeCliUpdateButton() {
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className='sm:max-w-md'>
           <DialogHeader>
-            <DialogTitle>更新 Claude Code CLI</DialogTitle>
+            <DialogTitle>更新 {title}</DialogTitle>
             <DialogDescription>
               所有本机槽位共用一份
               CLI。更新后正在进行的请求不受影响，新请求立即使用新版本，不用重启槽位。
@@ -149,10 +166,16 @@ export function ClaudeCliUpdateButton() {
                   : '镜像内置'}
               </span>
             </dd>
-            <dt className='text-muted-foreground'>npm 最新</dt>
+            <dt className='text-muted-foreground'>最新版本</dt>
             <dd className='font-mono'>
-              {s?.latest ??
-                (status.isFetching ? '查询中…' : '查不到（registry 不可达）')}
+              {s?.self_updating ? (
+                <span className='font-sans text-muted-foreground'>
+                  更新时由 CLI 自己检查
+                </span>
+              ) : (
+                (s?.latest ??
+                (status.isFetching ? '查询中…' : '查不到（registry 不可达）'))
+              )}
             </dd>
             {s?.source === 'managed' && s.bundled ? (
               <>
@@ -194,17 +217,18 @@ export function ClaudeCliUpdateButton() {
                 disabled={
                   running ||
                   start.isPending ||
-                  !s?.latest ||
-                  !s.update_available
+                  (!s?.self_updating && (!s?.latest || !s.update_available))
                 }
                 loading={running || start.isPending}
                 onClick={() => start.mutate({ version: s?.latest || 'latest' })}
               >
                 {running
                   ? '更新中'
-                  : s?.update_available
-                    ? `更新到 ${s.latest}`
-                    : '已是最新'}
+                  : s?.self_updating
+                    ? '检查并更新'
+                    : s?.update_available
+                      ? `更新到 ${s.latest}`
+                      : '已是最新'}
               </Button>
             </div>
           </DialogFooter>

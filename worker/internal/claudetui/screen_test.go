@@ -101,7 +101,7 @@ func TestLastScreenSaysTheWordsNotTheRules(t *testing.T) {
 	}
 }
 
-// Why the helper ends is said on the lines magpie logs, why first, then
+// Why the helper ends is said on the lines the helper logs, why first, then
 // the screen as it stands, row by row, from its top: the error keeps only
 // its end. The rows are their words, a rule alone left out.
 func TestSayKeepsTheWholeScreen(t *testing.T) {

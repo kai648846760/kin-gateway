@@ -4,6 +4,9 @@
  * agent-identity recovery.
  */
 import crypto from 'node:crypto'
+import path from 'node:path'
+import { workerJson } from '../transport/go-worker-client.mjs'
+import { readCodexCliTokens } from '../vm/agent-slot.mjs'
 import { getVm, syncCodexQuotaSchedule } from '../vm/vm-registry.mjs'
 import { isCodexVm } from '../vm/vm-kind.mjs'
 import { isLocalEgressProxy } from '../vm/egress.mjs'
@@ -261,21 +264,65 @@ async function loadSlot(projectRoot, vmId) {
     return { ok: false, error: 'not_gpt_slot', message: '只有 GPT 槽支持重置券', status: 400 }
   }
   const first = readCodexAccounts(projectRoot, vmId)[0] || {}
-  const access = firstString(first.access_token, vm.codex?.access_token)
-  const refresh = firstString(first.refresh_token, vm.codex?.refresh_token)
+  let access = firstString(first.access_token, vm.codex?.access_token)
+  let refresh = firstString(first.refresh_token, vm.codex?.refresh_token)
+  let accountId = firstString(first.chatgpt_account_id, vm.codex?.chatgpt_account_id)
+  // Signed in by the slot's Codex CLI: its auth.json. Refreshes go through the
+  // slot worker (the only refresher besides the CLI): refresh tokens are single use.
+  let cli = false
   if (!access && !refresh) {
-    return { ok: false, error: 'no_oauth_token', message: 'GPT 槽没有 OAuth 凭证', status: 400 }
+    const tokens = readCodexCliTokens(projectRoot, vmId)
+    if (tokens) {
+      cli = true
+      access = tokens.access_token
+      refresh = tokens.refresh_token ? 'slot-cli' : ''
+      accountId = tokens.account_id || accountId
+    }
+  }
+  if (!access && !refresh) {
+    return { ok: false, error: 'no_oauth_token', message: 'Codex 槽还没有登录', status: 400 }
   }
   const proxyUrl = hostProxyUrlForVm(vm)
-  return {
+  const slot = {
     ok: true,
     vm,
     first,
     access,
     refresh,
-    accountId: firstString(first.chatgpt_account_id, vm.codex?.chatgpt_account_id),
+    accountId,
+    cli,
     proxyUrl,
     direct: isLocalEgressProxy(vm.proxy),
+  }
+  // An expired CLI token is renewed before the first call rather than after a 401.
+  if (cli && refresh && (!access || jwtExpiresWithin(access, 60_000))) {
+    const renewed = await renewThroughSlotWorker(slot, projectRoot, vmId)
+    if (!renewed.rotateError) return renewed
+  }
+  return slot
+}
+
+function jwtExpiresWithin(token, ms) {
+  try {
+    const payload = JSON.parse(Buffer.from(String(token).split('.')[1] || '', 'base64url').toString('utf8'))
+    const exp = Number(payload?.exp) || 0
+    return exp > 0 && exp * 1000 - Date.now() < ms
+  } catch {
+    return false
+  }
+}
+
+/** A fresh token from the slot worker (POST /internal/v1/codex/token). */
+async function renewThroughSlotWorker(slot, projectRoot, vmId) {
+  const exec = { vmId, vm: slot.vm, homeDir: path.join(projectRoot, 'vms', vmId, 'cli-home') }
+  try {
+    const res = await workerJson(exec, { requestPath: '/internal/v1/codex/token', body: { stale: slot.access || '' } })
+    if (res.status === 200 && res.body?.access_token) {
+      return { ...slot, access: res.body.access_token, accountId: res.body.account_id || slot.accountId }
+    }
+    return { ...slot, rotateError: res.status === 401 ? 'refresh_rejected' : res.body?.error?.code || 'refresh_failed' }
+  } catch (e) {
+    return { ...slot, rotateError: e?.code === 'ENOENT' || e?.code === 'ECONNREFUSED' ? 'slot_worker_down' : 'refresh_failed' }
   }
 }
 
@@ -305,6 +352,7 @@ async function quotaFetch(url, { method = 'GET', headers, body, proxyUrl, fetchI
 
 async function rotateIfNeeded(slot, projectRoot, vmId, fetchImpl) {
   if (!slot.refresh) return slot
+  if (slot.cli) return renewThroughSlotWorker(slot, projectRoot, vmId)
   const tok = await refreshCodexAccessToken({
     refreshToken: slot.refresh,
     proxyUrl: slot.proxyUrl,

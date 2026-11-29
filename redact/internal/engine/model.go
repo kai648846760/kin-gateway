@@ -490,7 +490,7 @@ var assistantNames = map[string]bool{
 	"claude": true, "chatgpt": true, "gpt": true, "codex": true, "gemini": true, "copilot": true,
 	"grok": true, "kimi": true, "qwen": true, "deepseek": true, "cursor": true, "devin": true,
 	"kiro": true, "opencode": true, "opus": true, "sonnet": true, "haiku": true, "fable": true,
-	"glm": true, "doubao": true, "magpie": true, "jev": true,
+	"glm": true, "doubao": true, "jev": true,
 }
 
 var (

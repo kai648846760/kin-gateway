@@ -27,8 +27,8 @@ kin-gateway 的 Claude 推理必须进入槽位内的真实官方 `claude` CLI�
   重启进程(`--resume`)。
 
 公开的对照测试(anthropics/claude-code#97074)显示,同样的工作量,`sdk-cli` 入口消耗的 5 小时额度约是 `cli` 入口的
-1.8 倍。交互模式的实现移植自 [yetone/magpie](https://github.com/yetone/magpie) 的 `internal/claudetui`(MIT,见
-`worker/internal/claudetui/LICENSE.magpie`)。
+1.8 倍。交互模式的实现移植自一个 MIT 许可的开源项目(版权声明见
+`worker/internal/claudetui/LICENSE.third-party`)。
 
 ## 槽位隔离
 

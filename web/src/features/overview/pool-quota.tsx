@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { Vm } from '@/types/panel-vm'
 import { statusColorForPct } from '@/lib/quota-time'
 import { fmtCountdown } from '@/lib/format'
-import { poolQuota, type PoolWindow } from '@/lib/pool-quota'
+import { poolQuotaGroups, type PoolWindow } from '@/lib/pool-quota'
 import { useNow } from '@/hooks/use-now'
 import { PanelCard } from '@/features/overview/panel-card'
 
@@ -93,7 +93,7 @@ function WindowCell({
           <>
             {win.remainAccounts.toFixed(1)}
             <small className='ml-1 text-[13px] font-medium text-muted-foreground'>
-              / {win.capacity} {win.key === 'fable' ? '高级席位' : '账号'}
+              / {win.capacity} {win.unit}
             </small>
           </>
         ) : (
@@ -143,14 +143,15 @@ function WindowCell({
 }
 
 /**
- * 号池窗口（5h / 7d）总额度。容量按「有效凭证」全量计
- * （每张 = 1 个满窗口，含调度关 / 冷却 / 限制中——额度真实存在），
- * 消耗逐凭证相加；无效 / 过期 / revoke 不计入。口径与 KPI「可用账号」
- * 同源（都走 accountUsable，凭证有效=可用）。
+ * 号池额度，按槽位类型分组：Claude（5h / 7d / Fable）、Codex（账号有的窗口，
+ * 有的只有每周）、Antigravity（按模型组）。只出现有槽位的类型。
+ * 容量按「有效凭证」全量计（每张 = 1 个满窗口，含调度关 / 冷却 / 限制中——
+ * 额度真实存在），消耗逐凭证相加；无效 / 过期 / revoke 不计入。口径与 KPI
+ * 「可用账号」同源（都走 accountUsable，凭证有效=可用）。
  * 竖条一凭证一段、按已用降序——风险集中在最左侧，值班扫一眼即得。
  */
 export function PoolQuota({ vms }: { vms: Vm[] }) {
-  const { windows, eligible, withToken } = poolQuota(vms)
+  const groups = poolQuotaGroups(vms)
   const now = useNow()
   // 首帧后再放开高度，让分段条从 0 涨到实际用量；数据刷新时同一 transition 平滑跟随。
   const [live, setLive] = useState(false)
@@ -158,20 +159,39 @@ export function PoolQuota({ vms }: { vms: Vm[] }) {
     const id = requestAnimationFrame(() => setLive(true))
     return () => cancelAnimationFrame(id)
   }, [])
+  const eligible = groups.reduce((n, g) => n + g.eligible, 0)
+  const withToken = groups.reduce((n, g) => n + g.withToken, 0)
+  const labelled = groups.length > 1
   return (
     <PanelCard
       title='号池额度'
       meta={`${eligible} 张有效凭证 / 共 ${withToken} · 无效与 revoke 不计`}
     >
-      <div
-        className={
-          windows.length > 2
-            ? 'grid gap-px bg-border/60 sm:grid-cols-2 xl:grid-cols-3'
-            : 'grid gap-px bg-border/60 sm:grid-cols-2'
-        }
-      >
-        {windows.map((w) => (
-          <WindowCell key={w.key} win={w} live={live} now={now} />
+      <div className='divide-y'>
+        {groups.map((g) => (
+          <div key={g.kind}>
+            {labelled ? (
+              <div className='flex items-baseline gap-2 bg-muted/30 px-4 py-1.5'>
+                <span className='text-[12px] font-semibold'>{g.label}</span>
+                <span className='text-[11px] text-muted-foreground'>
+                  {g.eligible} 张有效 / 共 {g.withToken}
+                </span>
+              </div>
+            ) : null}
+            <div
+              className={
+                g.windows.length > 2
+                  ? 'grid gap-px bg-border/60 sm:grid-cols-2 xl:grid-cols-3'
+                  : g.windows.length === 2
+                    ? 'grid gap-px bg-border/60 sm:grid-cols-2'
+                    : 'grid gap-px bg-border/60'
+              }
+            >
+              {g.windows.map((w) => (
+                <WindowCell key={w.key} win={w} live={live} now={now} />
+              ))}
+            </div>
+          </div>
         ))}
       </div>
     </PanelCard>

@@ -14,6 +14,10 @@ import {
 import { openDatabase, closeDatabase } from '../../src/lib/db/database.mjs'
 import { getGptModelPolicy, loadGptModelPolicy, saveGptModelPolicy } from '../../src/lib/protocol/gpt-model-policy.mjs'
 
+// These cover the host-side Codex kernel driver (KIN_CODEX_DRIVER=kernel); the
+// default Codex CLI driver is covered in agent-slots.test.mjs.
+process.env.KIN_CODEX_DRIVER = 'kernel'
+
 function withDb(t) {
   openDatabase({ dbPath: ':memory:' })
   loadGptModelPolicy({ force: true })

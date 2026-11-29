@@ -76,11 +76,13 @@ beforeEach(() => {
 })
 
 describe('openai-credits formatting and state', () => {
-  it('formats decimal balances with thousands separators without losing arbitrary precision', () => {
+  it('formats balances with thousands separators and at most two decimals, any size', () => {
     expect(formatCodexCreditBalance('62408.90')).toBe('62,408.90')
+    expect(formatCodexCreditBalance('12345.6789000')).toBe('12,345.68')
     expect(
       formatCodexCreditBalance('987654321987654321.123456789123456789')
-    ).toBe('987,654,321,987,654,321.123456789123456789')
+    ).toBe('987,654,321,987,654,321.12')
+    expect(formatCodexCreditBalance('9.995')).toBe('10.00')
     expect(formatCodexCreditBalance('0')).toBe('0')
     expect(formatCodexCreditBalance(null)).toBeNull()
   })

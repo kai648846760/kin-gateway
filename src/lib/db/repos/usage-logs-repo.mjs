@@ -33,6 +33,10 @@ import {
 } from './usage-log-preds.mjs'
 import { collapseBlockKeywords, foldInterceptRows } from '../../protocol/intercept-stats.mjs'
 
+// Which slot family served a logged request, from its `via` (agent-tui:agy /
+// agy-api → google, Codex hops → openai). '' = not known (refused before a slot).
+const VIA_PLATFORM_SQL = `CASE WHEN via LIKE '%agy%' THEN 'google' WHEN via LIKE 'codex%' OR via LIKE 'agent-tui:codex%' THEN 'openai' WHEN via IS NULL OR via = '' THEN '' ELSE 'anthropic' END`
+
 // Key self-service rows name the model the client sent; mapping targets stay internal.
 const CLIENT_MODEL_SQL = "COALESCE(NULLIF(model, ''), NULLIF(requested_model, ''), NULLIF(upstream_model, ''))"
 const KEY_SELF_MODELS = 50
@@ -1796,15 +1800,16 @@ export class UsageLogsRepo {
     const byModel = this.db
       .prepare(`
       SELECT COALESCE(NULLIF(upstream_model, ''), NULLIF(model, ''), '—') AS model,
+             ${VIA_PLATFORM_SQL} AS platform,
              COUNT(*) AS requests,
              SUM(CASE WHEN ${SLA_ERROR_PRED} THEN 1 ELSE 0 END) AS errors,
              SUM(CASE WHEN first_token_ms IS NOT NULL THEN 1 ELSE 0 END) AS ttft_samples,
              CAST(AVG(first_token_ms) AS INTEGER) AS avg_first_token_ms,
              CAST(AVG(duration_ms) AS INTEGER) AS avg_duration_ms
       FROM usage_logs ${where}
-      GROUP BY 1
+      GROUP BY 1, 2
       ORDER BY requests DESC
-      LIMIT 12
+      LIMIT 40
     `)
       .all(...allParams)
 
@@ -1843,6 +1848,7 @@ export class UsageLogsRepo {
       ttft: summarizeLatency(ttfts),
       by_model: byModel.map((r) => ({
         model: r.model,
+        platform: r.platform || '',
         requests: Number(r.requests || 0),
         errors: Number(r.errors || 0),
         ttft_samples: Number(r.ttft_samples || 0),

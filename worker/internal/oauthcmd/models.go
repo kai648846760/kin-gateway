@@ -5,8 +5,7 @@ package oauthcmd
 // Claude Code asks Anthropic which models an account may use and keeps the
 // answer beside its config: <config>/cache/model-catalog/
 // <organizationUuid>-<first 12 hex of sha256(accountUuid)>-cc.json (version 2,
-// catalog.config.models, with fetchedAt/staleAt). magpie reads the same file
-// (yetone/magpie, internal/provider/claude_code_catalog.go, MIT). Nothing is
+// catalog.config.models, with fetchedAt/staleAt). An MIT-licensed upstream reads the same file. Nothing is
 // asked of Anthropic here: when the file is missing or stale, the official CLI
 // is run once on its local /usage command, which makes it fetch the catalog.
 

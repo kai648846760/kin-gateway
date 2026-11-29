@@ -369,6 +369,29 @@ export type Vm = {
   reset_5h?: string
   reset_7d?: string
   reset_7d_sonnet?: string
+  /** Codex 槽：重置卡自动使用设置。 */
+  codex_auto_reset?: { week?: boolean; expiring?: boolean; lead_minutes?: number } | null
+  /** Codex 槽：最近用掉的重置卡（why: week / expiring / hand）。 */
+  codex_resets_used?: Array<{ at: string; why?: string; ok?: boolean; code?: string | null }> | null
+  /** Codex / Antigravity：这一类槽位现在的推理驱动（tui / api / print）。 */
+  agent_driver?: 'tui' | 'api' | 'print' | null
+  /** Antigravity 套餐（agy 欢迎界面上写的，如 Antigravity Starter Quota）。 */
+  agy_plan?: string | null
+  /** Antigravity 账号额度（按模型组；来自槽位账号自己的额度读数）。 */
+  agy_quota?: {
+    groups?: Array<{
+      id?: string
+      label?: string
+      used_percent?: number | null
+      reset_at?: string | null
+      window_minutes?: number | null
+      models?: string[]
+    }>
+    tier?: string | null
+    concurrency?: number | null
+    checked_at?: string | null
+    error?: string | null
+  } | null
   codex_usage?: {
     windows?: Array<{
       id?: string
@@ -439,6 +462,12 @@ export type Vm = {
   codex_driver?: 'tui' | 'kernel' | null
   /** agy slot: model ids its own `agy models` listed after sign-in. */
   agy_models?: string[] | null
+  /** 'codex' / 'agy' when the slot runs that vendor's own CLI; null for Claude / host-kernel Codex. */
+  agent?: 'codex' | 'agy' | null
+  /** How the agent CLI signed in: codex-cli, oauth-personal (agy Google OAuth), … */
+  agent_login_method?: string | null
+  /** Models the agent CLI's account can use (Codex's catalog cache, agy's own list). */
+  agent_models?: { id: string; name?: string; efforts?: string[] }[] | null
   inference_engine?: 'go' | 'rust' | null
   resolved_inference_engine?: 'go' | 'rust' | null
   persona_preset?: string | null

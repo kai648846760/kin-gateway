@@ -1,6 +1,6 @@
 // Package claudetui runs Claude Code's interactive mode for the slot worker,
-// as `kin-worker claude-tui`. Ported from yetone/magpie's internal/claudetui
-// (MIT, see LICENSE.magpie); Windows / WSL support dropped, the tool server
+// as `kin-worker claude-tui`. Ported from an MIT-licensed upstream's internal/claudetui
+// (see LICENSE.third-party); Windows / WSL support dropped, the tool server
 // is kin-worker's mcp-helper. The worker talks to
 // it as it talks to `claude -p --input-format stream-json --output-format
 // stream-json`, and it runs the real interactive Claude Code in a
@@ -20,8 +20,8 @@ package claudetui
 
 import (
 	"bufio"
-	"crypto/rand"
 	"bytes"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -100,13 +100,12 @@ type shim struct {
 	images  string
 	nimages int
 
-
 	// tap copies the replies' streams (tap.go), nil with none; env is
 	// what Claude Code is given for it
 	tap *tap
 	env []string
 
-	// listed is the file magpie's tool server writes once Claude Code has
+	// listed is the file the kin tool server writes once Claude Code has
 	// listed its tools (mcpListed), "" for a run without it
 	listed string
 
@@ -207,14 +206,14 @@ func Run(args []string) error {
 	go s.tail(from)
 	if err := s.take(in); err != nil {
 		// a message Claude Code didn't take, or its end mid-turn: said
-		// on the line magpie logs, as fail's are, with the screen whole
+		// on the line the helper logs, as fail's are, with the screen whole
 		s.say(os.Stderr, err.Error())
 		return err
 	}
 	return nil
 }
 
-// say writes, on w (the helper's stderr), why it ends, on the lines magpie
+// say writes, on w (the helper's stderr), why it ends, on the lines the helper
 // logs ("claude-tui: ", the gateway's lockedWriter): why first, where a
 // one-off run's card reads it (oneOffErr), then the screen as it stands,
 // row by row (tuidrive.Term.Rows), as why keeps only its end
@@ -359,7 +358,7 @@ var signIn = lazyre.New(`Select login method|Log in with your Claude account|cla
 // `claude` was never run, #4817), after its text style (theme): the
 // security notes, which Enter goes past as it would for a person, and,
 // in a terminal it knows how to set up (TERM_PROGRAM Apple_Terminal,
-// vscode, …), whether to set it up, which Esc skips: magpie's terminal is
+// vscode, …), whether to set it up, which Esc skips: the helper's terminal is
 // no one's. Once past them, Claude Code records the onboarding done
 // itself (2.1.316: hasCompletedOnboarding, lastOnboardingVersion), and
 // the next run shows none of them. They are matched in the screen's
@@ -377,7 +376,7 @@ const onboardTries = 3
 // ready waits for Claude Code's prompt. Asked whether to trust the folder
 // it runs in, it is told yes, as a person would, when TrustEnv says so,
 // and so is the Bypass Permissions disclaimer, asked where the claude
-// magpie spawns runs with --dangerously-skip-permissions (a wrapper's own
+// the bridge spawns runs with --dangerously-skip-permissions (a wrapper's own
 // flag, or the account's default mode, #5042), when BypassEnv says so;
 // otherwise each is its user's to answer, and the run ends, saying so.
 func (s *shim) ready() error {
@@ -511,7 +510,7 @@ func (s *shim) ready() error {
 				// drawn before Claude Code has its MCP servers' tools: it
 				// connects them as the prompt shows, and a message sent
 				// now is answered without the agent's tools, which
-				// magpie's tool server carries (MinhuWang on X)
+				// the kin tool server carries (MinhuWang on X)
 				prompted = true
 				break
 			}
@@ -527,7 +526,7 @@ func (s *shim) ready() error {
 			return fmt.Errorf(EndedEarly+" (%v): %s", s.Exit(), s.LastScreen())
 		case <-deadline:
 			if prompted {
-				return fmt.Errorf("Claude Code showed its prompt, but hadn't listed the tools of magpie's tool server in %s", readyWait)
+				return fmt.Errorf("Claude Code showed its prompt, but hadn't listed the tools of the kin tool server in %s", readyWait)
 			}
 			doing, _ := s.doing.Load().(string)
 			return fmt.Errorf("Claude Code %s in %s: %s", doing, readyWait, s.LastScreen())
@@ -535,7 +534,7 @@ func (s *shim) ready() error {
 	}
 }
 
-// toolsListed is whether Claude Code has listed magpie's tool server's
+// toolsListed is whether Claude Code has listed the kin tool server's
 // tools, or the run has no such server.
 func (s *shim) toolsListed() bool {
 	if s.listed == "" {
@@ -716,8 +715,8 @@ var (
 // command runs /usage, which Claude Code answers itself, asking no model:
 // it is typed, and what Claude Code shows for it is told as the result -p's
 // /usage gives (usageText), its local_command named. The panel is closed
-// after. It is the one command a line {"type":"command"} runs. magpie's
-// own /usage reads no longer send it (#5582): the interactive Claude Code
+// after. It is the one command a line {"type":"command"} runs. The gateway's
+// own /usage reads no longer send it: the interactive Claude Code
 // (2.1.316) sends a counted model request as it starts, which opened an
 // idle account's five-hour window, so the gateway reads /usage through -p,
 // which prints the plan's windows for a subscription's sign-in.
@@ -1092,7 +1091,7 @@ func (s *shim) dropImages() {
 
 // imagesPrefix names the folders images are written to, the helper's pid
 // after it.
-const imagesPrefix = "magpie-claude-images-"
+const imagesPrefix = "kin-claude-images-"
 
 // imagesLeft is how long an image or tap folder is left before another
 // helper removes it: one killed, as Windows ends a run, can't remove its
@@ -1525,7 +1524,7 @@ func (s *shim) turnOver() {
 // interactiveArgs are `claude -p` arguments made the interactive mode's:
 // the same model, tools, MCP servers, settings, effort, system prompt and
 // session, without what only -p takes; its permission prompts kept, and
-// magpie's MCP tools (and the web search -p was given) allowed without
+// the kin MCP tools (and the web search -p was given) allowed without
 // one, where -p skipped them all.
 func interactiveArgs(pargs []string) []string {
 	var out []string

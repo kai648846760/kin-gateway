@@ -24,7 +24,7 @@ import {
   vmCost,
 } from '@/lib/quota-time'
 import { usedPctOf } from '@/lib/format'
-import { isCodexVm, slotDisplayTitle } from '@/lib/vm-kind'
+import { isAgentCliVm, isAgyVm, isCodexVm, slotDisplayTitle, vmKindOf } from '@/lib/vm-kind'
 import {
   accountStatus,
   claudeTier,
@@ -167,10 +167,15 @@ function VmDetailBody({
   })
   usePoolSeatStream()
 
-  // 桌面依赖槽容器：Codex 槽没有容器，不显示该页签。
-  const tabs = vmDetailTabs(perms).filter(
-    (t) => t !== 'desktop' || (!!detail.data?.vm && !isCodexVm(detail.data.vm))
-  )
+  // 桌面依赖槽容器：只有旧的宿主机 Codex 内核槽没有容器。
+  // 种子是 Claude Code 的槽内设置；Codex / Antigravity 没有对应的一套，不显示。
+  const dvm = detail.data?.vm
+  const tabs = vmDetailTabs(perms).filter((t) => {
+    if (t === 'desktop')
+      return !!dvm && !(isCodexVm(dvm) && dvm.codex_driver === 'kernel')
+    if (t === 'seed') return !!dvm && vmKindOf(dvm) === 'claude'
+    return true
+  })
   const tab = visibleTab(wantedTab, tabs)
 
   const [bindId, setBindId] = useState('')
@@ -249,6 +254,8 @@ function VmDetailBody({
           toast.success('已取消活跃')
         } else if (path === '/activate') {
           toast.success('已设为活跃：优先接新会话')
+        } else if (path.endsWith('-quota/refresh')) {
+          toast.success('已刷新额度')
         } else {
           toast.success('已执行 ' + path)
         }
@@ -501,14 +508,28 @@ function VmDetailBody({
                   <TooltipContent>有凭证时开机会重新开启调度</TooltipContent>
                 </Tooltip>
               )}
-              <Button
-                size='sm'
-                variant='outline'
-                loading={busy('/probe')}
-                onClick={() => act('/probe', {})}
-              >
-                探测
-              </Button>
+              {isAgentCliVm(vm) ? (
+                // Codex / Antigravity: their own quota reading, not Claude's probe
+                <Button
+                  size='sm'
+                  variant='outline'
+                  loading={busy(isAgyVm(vm) ? '/agy-quota/refresh' : '/openai-quota/refresh')}
+                  onClick={() =>
+                    act(isAgyVm(vm) ? '/agy-quota/refresh' : '/openai-quota/refresh', {})
+                  }
+                >
+                  刷新额度
+                </Button>
+              ) : (
+                <Button
+                  size='sm'
+                  variant='outline'
+                  loading={busy('/probe')}
+                  onClick={() => act('/probe', {})}
+                >
+                  探测
+                </Button>
+              )}
             </div>
           ) : null}
         </div>

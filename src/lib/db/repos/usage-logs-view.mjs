@@ -243,7 +243,7 @@ export function toUsageLogRow(row, names, chain = []) {
     context1mApplied: row.long_context == null ? null : row.long_context === 1,
     reasoningEffort: row.reasoning_effort ?? null,
     /** 推理驱动:'interactive' = Tui(交互模式),'print' = Cli(-p);非 Claude 槽为 null。 */
-    cliMode: row.cli_mode === 'interactive' || row.cli_mode === 'print' ? row.cli_mode : null,
+    cliMode: ['interactive', 'print', 'api'].includes(row.cli_mode) ? row.cli_mode : null,
     inboundDeviceId: row.inbound_device_id ?? null,
     upstreamStatus: nullableNum(row.upstream_status),
     upstream400Message: row.upstream_400_message ?? null,

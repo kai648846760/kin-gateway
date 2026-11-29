@@ -46,7 +46,7 @@ func main() {
 		os.Exit(0)
 	case agenttui.GateCommand:
 		// agy's PreToolUse hook in an agy slot's session: denies every tool call.
-		if err := agenttui.RunGate(); err != nil {
+		if err := agenttui.RunGate(os.Args[2:]); err != nil {
 			os.Exit(1)
 		}
 		os.Exit(0)

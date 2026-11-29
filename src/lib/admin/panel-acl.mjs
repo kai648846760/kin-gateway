@@ -176,10 +176,11 @@ function userVmPathAllowed(method, path) {
       rest === 'stop' ||
       rest === 'recover' ||
       rest === 'openai-quota/refresh' ||
-      rest === 'openai-quota/reset'
+      rest === 'openai-quota/reset' ||
+      rest === 'agy-quota/refresh'
     )
   }
-  if (method === 'PUT') return rest === 'test-schedule'
+  if (method === 'PUT') return rest === 'test-schedule' || rest === 'codex-auto-reset'
   if (method === 'DELETE') return rest === 'test-schedule'
   return false
 }

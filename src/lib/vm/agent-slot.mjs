@@ -84,6 +84,18 @@ export function readCodexCliAuth(projectRoot, vmId) {
   }
 }
 
+/** Raw tokens of the slot Codex CLI's auth.json (the control plane only reads them). */
+export function readCodexCliTokens(projectRoot, vmId) {
+  const auth = projectRoot && vmId ? readJsonFile(codexAuthPath(projectRoot, vmId)) : null
+  const t = auth?.tokens && typeof auth.tokens === 'object' ? auth.tokens : null
+  if (!t || (!t.access_token && !t.refresh_token)) return null
+  return {
+    access_token: String(t.access_token || ''),
+    refresh_token: String(t.refresh_token || ''),
+    account_id: String(t.account_id || ''),
+  }
+}
+
 /** agy's own sign-in token file: presence and, when its id token says so, the account's email. */
 export function readAgyAuth(projectRoot, vmId) {
   if (!projectRoot || !vmId) return null
@@ -111,9 +123,46 @@ export function readAgyAuth(projectRoot, vmId) {
   return {
     has_token: true,
     has_refresh: !!(inner.refresh_token || inner.refreshToken || token?.refresh_token),
-    email: claims.email || token?.email || null,
+    // agy 1.5 keeps the account's address beside the token (id_token_email)
+    email: claims.email || token?.id_token_email || token?.email || null,
     expires_at: expiry ? String(expiry) : null,
+    login_method: token?.auth_method || null,
   }
+}
+
+export function codexModelsCachePath(projectRoot, vmId) {
+  return path.join(slotHomeDir(projectRoot, vmId), '.codex', 'models_cache.json')
+}
+
+/**
+ * The models this Codex account can use: the CLI's own catalog cache
+ * (~/.codex/models_cache.json, fetched for the signed-in ChatGPT account on
+ * its first run), the ones it lists in its picker. [] until it has run once.
+ */
+export function readCodexModels(projectRoot, vmId) {
+  const doc = readJsonFile(codexModelsCachePath(projectRoot, vmId))
+  const models = Array.isArray(doc?.models) ? doc.models : []
+  return models
+    .filter((m) => m && (m.slug || m.id) && (m.visibility == null || m.visibility === 'list'))
+    .map((m) => ({
+      id: String(m.slug || m.id),
+      name: String(m.display_name || m.slug || m.id),
+      efforts: Array.isArray(m.supported_reasoning_levels)
+        ? m.supported_reasoning_levels.map((l) => l?.effort).filter(Boolean)
+        : [],
+    }))
+}
+
+/** An agent slot's model list ([{ id, name }]): Codex's catalog cache, agy's `agy models`. */
+export function agentModels(projectRoot, vm) {
+  const agent = slotAgent(vm)
+  if (agent === 'codex') return readCodexModels(projectRoot, vm?.id)
+  if (agent === 'agy') {
+    return (Array.isArray(vm?.agy?.models) ? vm.agy.models : [])
+      .map((m) => (typeof m === 'string' ? { id: m, name: m } : { id: m?.id, name: m?.name || m?.id }))
+      .filter((m) => m.id)
+  }
+  return []
 }
 
 /** Sign-in of an agent slot ({ has_token, email, … }), null when it has none. */

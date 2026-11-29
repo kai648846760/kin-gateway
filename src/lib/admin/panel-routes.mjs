@@ -48,7 +48,7 @@ import { requestDashboardBackfill } from '../db/pg/dashboard-aggregator.mjs'
 import { RefusalSessionBlocksRepo } from '../db/repos/refusal-session-blocks-repo.mjs'
 import { SettingsRepo } from '../db/repos/settings-repo.mjs'
 import { parseCodexImportPayload, upsertCodexAccount, readCodexAccounts, writeCodexAccounts } from '../vm/codex-slot.mjs'
-import { writeCodexCliAuth } from '../vm/agent-slot.mjs'
+import { agentModels, writeCodexCliAuth } from '../vm/agent-slot.mjs'
 import { generateAuthUrl, exchangeAuthCode, normalizeOauthFlavor } from '../oauth/oauth-auth-url.mjs'
 import { sessionKeyToOAuth, panelImportErrorPayload } from '../oauth/cookie-auth.mjs'
 import { enrichOauthIdentity } from '../oauth/oauth-identity.mjs'
@@ -192,7 +192,11 @@ import {
 import { fillVmTimezoneFromExit, syncVmTimezoneFromProxy } from '../vm/proxy-timezone.mjs'
 import { proxyScheme } from '../vm/proxy-pool.mjs'
 import { validTimezone } from '../core/timezone.mjs'
-import { codexDriver, stampVmKind, isClaudeVm, isCodexVm, slotAgent, usesHostCodexKernel } from '../vm/vm-kind.mjs'
+import { codexDriver, stampVmKind, isAgyVm, isClaudeVm, isCodexVm, slotAgent, usesHostCodexKernel } from '../vm/vm-kind.mjs'
+import { refreshAgyQuota } from '../vm/agy-quota.mjs'
+import { readCodexCliTokens } from '../vm/agent-slot.mjs'
+import { workerJson } from '../transport/go-worker-client.mjs'
+import { recordCodexReset, saveCodexAutoReset } from './agent-quota-monitor.mjs'
 import { parseAllowedModelsPatch } from '../pool/slot-model-gate.mjs'
 import { parseScheduleLevelInput, manualScheduleLevelOf } from '../pool/credential-weight.mjs'
 import { parseActiveHoursInput } from '../pool/active-hours.mjs'
@@ -296,6 +300,7 @@ import {
 import { assignComputerFingerprint } from '../identity/slot-computer.mjs'
 import { runFleetUpdate, fleetStatus } from '../vm/fleet-update.mjs'
 import { claudeCliStatus, resetClaudeCli, startClaudeCliUpdate } from '../vm/claude-cli.mjs'
+import { agentCliStatus, resetAgentCli, startAgentCliUpdate } from '../vm/agent-cli.mjs'
 import { corsHeadersForRequest } from '../http/cors.mjs'
 import { restartRustKernel, syncClaudeKernelConfigs, writeKernelConfig } from '../transport/rust-kernel-supervisor.mjs'
 
@@ -1119,7 +1124,9 @@ export function createPanelHandler(ctx) {
       const missing = { reachable: false, status: null, error_code: 'vm_not_found' }
       return { go: missing, rust: missing }
     }
-    if (isCodexVm(vm)) {
+    // only Codex on the old host kernel has its own health; on the Codex CLI the
+    // slot runs kin-worker like every other slot
+    if (usesHostCodexKernel(vm)) {
       const health = await codexKernelHealth(exec, { timeoutMs: 600 })
       return {
         codex: {
@@ -3168,6 +3175,31 @@ export function createPanelHandler(ctx) {
         }
         return json(res, 202, panel.ok(await claudeCliStatus(cfg.paths.project, { withLatest: false })))
       }
+      // GET /api/panel/agent-cli/:agent (codex | agy) — the Codex / Antigravity CLI in the slots.
+      // POST /api/panel/agent-cli/:agent/update {version?, action?: 'reset'} — same flow as claude-cli.
+      {
+        const m = p.match(/^\/api\/panel\/agent-cli\/(codex|agy)(\/update)?$/)
+        if (m && req.method === 'GET' && !m[2]) {
+          const withLatest = url.searchParams.get('latest') !== '0'
+          return json(res, 200, panel.ok(await agentCliStatus(cfg.paths.project, m[1], { withLatest })))
+        }
+        if (m && req.method === 'POST' && m[2]) {
+          const body = await readBody(req, 4 * 1024).catch(() => ({}))
+          const restage = () => refreshSlotGuestBinDir(cfg.paths.project)
+          try {
+            const started =
+              body.action === 'reset'
+                ? await resetAgentCli(cfg.paths.project, m[1], { onInstalled: restage })
+                : startAgentCliUpdate(cfg.paths.project, m[1], { version: body.version || 'latest', onInstalled: restage })
+            if (!started) {
+              return json(res, 409, { ok: false, error: { code: 'cli_update_running', message: '已有一个 CLI 更新任务在进行' } })
+            }
+          } catch (err) {
+            return json(res, 400, { ok: false, error: { code: 'invalid_version', message: String(err?.message || err) } })
+          }
+          return json(res, 202, panel.ok(await agentCliStatus(cfg.paths.project, m[1], { withLatest: false })))
+        }
+      }
       if (req.method === 'POST' && p === '/api/panel/vms/fleet-update') {
         const body = await readBody(req, 32 * 1024).catch(() => ({}))
         const report = await runFleetUpdate(cfg.paths.project, {
@@ -3635,7 +3667,12 @@ export function createPanelHandler(ctx) {
             return
           }
           if (hasModels) {
-            const parsed = parseAllowedModelsPatch(body.allowed_models, { vm: currentVm })
+            const parsed = parseAllowedModelsPatch(body.allowed_models, {
+              vm: currentVm,
+              agentModels: slotAgent(currentVm)
+                ? agentModels(cfg.paths.project, currentVm).map((m) => m.id)
+                : undefined,
+            })
             if (!parsed.ok) return json(res, 400, { ok: false, error: { message: parsed.error } })
           }
           if (hasSlotPolicy) {
@@ -3732,7 +3769,12 @@ export function createPanelHandler(ctx) {
             if (!vm) return json(res, 404, { ok: false, error: { message: 'vm not found' } })
           }
           if (hasModels) {
-            const parsed = parseAllowedModelsPatch(body.allowed_models, { vm: currentVm })
+            const parsed = parseAllowedModelsPatch(body.allowed_models, {
+              vm: currentVm,
+              agentModels: slotAgent(currentVm)
+                ? agentModels(cfg.paths.project, currentVm).map((m) => m.id)
+                : undefined,
+            })
             const vm = persistAllowedModels(cfg.paths.project, id, parsed.value)
             if (!vm) return json(res, 404, { ok: false, error: { message: 'vm not found' } })
           }
@@ -3932,7 +3974,36 @@ export function createPanelHandler(ctx) {
         const id = p.split('/')[4]
         const result = await panel.buildOpenaiQuotaReset({ cfg, id, routingConfig: ctx.routingConfig })
         if (result.status) return json(res, result.status, result.body)
+        if (result.ok !== false) {
+          try {
+            recordCodexReset(cfg.paths.project, id, { why: 'hand', ok: true, code: result.data?.code || result.code || null })
+          } catch {}
+        }
         return json(res, 200, result)
+      }
+      // Codex slot: auto-use of reset cards: { week, expiring, lead_minutes }
+      if (req.method === 'PUT' && /^\/api\/panel\/vms\/[^/]+\/codex-auto-reset$/.test(p)) {
+        const id = p.split('/')[4]
+        const body = await readBody(req, 16 * 1024).catch(() => ({}))
+        try {
+          return json(res, 200, panel.ok({ vm_id: id, codex_auto_reset: saveCodexAutoReset(cfg.paths.project, id, body) }))
+        } catch (err) {
+          const status = err?.status || (err?.code === 'ENOENT' ? 404 : 500)
+          return json(res, status, { ok: false, error: { code: err?.code || 'save_failed', message: String(err?.message || err) } })
+        }
+      }
+      // Antigravity slot: re-read its quota (`agy /usage`)
+      if (req.method === 'POST' && /^\/api\/panel\/vms\/[^/]+\/agy-quota\/refresh$/.test(p)) {
+        const id = p.split('/')[4]
+        const vm = getVm(cfg.paths.project, id)
+        if (!vm || !isAgyVm(vm)) {
+          return json(res, 404, { ok: false, error: { code: 'not_agy_slot', message: '不是 Antigravity 槽位' } })
+        }
+        const result = await refreshAgyQuota(cfg.paths.project, vm)
+        if (!result.ok) {
+          return json(res, 502, { ok: false, error: { code: 'agy_usage_failed', message: result.quota?.error || '读取额度失败' } })
+        }
+        return json(res, 200, panel.ok({ vm_id: id, agy_quota: result.quota }))
       }
       if (req.method === 'POST' && /^\/api\/panel\/vms\/[^/]+\/claude-reset\/query$/.test(p)) {
         const id = p.split('/')[4]
@@ -5953,6 +6024,44 @@ export function createPanelHandler(ctx) {
           return json(res, 404, { ok: false, error: { code: 'vm_not_found', message: 'VM not found' } })
         }
         const vm = getVm(cfg.paths.project, id)
+        // Codex / Antigravity on their own CLI: the CLI renews its sign-in itself;
+        // refreshing it from here would leave the CLI's copy dead.
+        const cliAgent = slotAgent(vm)
+        // Codex: the slot worker renews the CLI's own sign-in (and writes it
+        // back to auth.json), the only safe place: its refresh token is single use
+        if (cliAgent === 'codex' && !readCodexAccounts(cfg.paths.project, id).length) {
+          const tokens = readCodexCliTokens(cfg.paths.project, id)
+          if (!tokens) {
+            return json(res, 400, { ok: false, error: { code: 'no_credential', message: 'Codex 槽还没有登录' } })
+          }
+          try {
+            const r = await workerJson(slotExec(cfg.paths.project, vm), {
+              requestPath: '/internal/v1/codex/token',
+              body: { stale: tokens.access_token || '' },
+            })
+            if (r.status !== 200) {
+              return json(res, r.status === 401 ? 401 : 502, {
+                ok: false,
+                error: { code: r.body?.error?.code || 'refresh_failed', message: r.body?.error?.message || 'Codex 登录续期失败' },
+              })
+            }
+            return json(res, 200, panel.ok({ vm: summarizeVm(getVm(cfg.paths.project, id), cfg.paths.project, ctx.routingConfig), refreshed: true, message: 'Codex 登录已续期（写回槽内 CLI 的 auth.json）' }))
+          } catch (err) {
+            return json(res, 503, { ok: false, error: { code: 'slot_worker_down', message: `槽位 worker 不可达：${err?.message || err}` } })
+          }
+        }
+        if (cliAgent && !(cliAgent === 'codex' && readCodexAccounts(cfg.paths.project, id).length)) {
+          const name = cliAgent === 'agy' ? 'Antigravity' : 'Codex'
+          return json(
+            res,
+            200,
+            panel.ok({
+              vm: summarizeVm(vm, cfg.paths.project, ctx.routingConfig),
+              refreshed: false,
+              message: `${name} 的登录由槽内 CLI 自己续期，无需刷新`,
+            }),
+          )
+        }
         if (isCodexVm(vm)) {
           const first = readCodexAccounts(cfg.paths.project, id)[0] || {}
           const refreshToken = String(first.refresh_token || '').trim()

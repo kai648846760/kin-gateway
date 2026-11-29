@@ -635,6 +635,9 @@ test('test-models is readable by user and super; other routes stay closed', () =
 })
 
 test('tenant test-models: own slot lists models, foreign slot 404s, refresh never goes live', async (t) => {
+  // the host Codex kernel driver's shared catalog refresh (the Codex CLI driver lists the slot's own models)
+  process.env.KIN_CODEX_DRIVER = 'kernel'
+  t.after(() => delete process.env.KIN_CODEX_DRIVER)
   const root = makeProject(t)
   // A listener standing in for the slot SOCKS5: any connection means a live catalog refresh ran.
   let dials = 0
