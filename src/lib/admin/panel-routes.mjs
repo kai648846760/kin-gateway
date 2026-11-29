@@ -321,7 +321,7 @@ import {
   sendNotifyTest,
   validateNotifyRoutingPatch,
 } from './notify.mjs'
-import { UsageLogsView, liveUsageLogRows } from '../db/repos/usage-logs-view.mjs'
+import { UsageLogsView, liveUsageLogRows, overlayLiveSessions } from '../db/repos/usage-logs-view.mjs'
 import {
   applyOnboardingAction,
   buildOnboardingPayload,
@@ -2887,7 +2887,12 @@ export function createPanelHandler(ctx) {
         const u = new URL(req.url, 'http://x')
         const minutes = u.searchParams.get('minutes')
         const limit = u.searchParams.get('limit')
-        const sessions = await readView('activeSessions', { minutes, limit, owner_user_id: tenantId() })
+        let sessions = await readView('activeSessions', { minutes, limit, owner_user_id: tenantId() })
+        // 叠加本进程里进行中的请求：会话标「进行中 ×N」，还没完成过请求的会话也列出来。
+        try {
+          const live = requestLog.liveRows?.({ ownerUserId: tenantId() }) || []
+          if (sessions) sessions = overlayLiveSessions(getDb(), sessions, live, { limit })
+        } catch {}
         return json(res, 200, panel.ok(tenantId() ? redactTenantSessions(sessions) : sessions))
       }
       if (req.method === 'GET' && p === '/api/panel/usage-logs/overview') {

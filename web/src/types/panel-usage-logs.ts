@@ -348,6 +348,10 @@ export type ActiveSession = {
   lastDurationMs: number | null
   totalTokens: number
   totalCost: number
+  /** 该会话现在有请求在进行（网关进程内的实时状态）。 */
+  inProgress?: boolean
+  /** 进行中的请求数。 */
+  inflightCount?: number
 }
 
 /** `GET /api/panel/usage-logs/active-sessions?minutes=5&limit=50` 的 `data`。 */
@@ -357,6 +361,8 @@ export type ActiveSessionsData = {
   total: number
   /** total 中「单次、无工具」的会话数。 */
   oneOffTotal: number
+  /** 有请求进行中的会话数。 */
+  inProgressTotal?: number
   sessions: ActiveSession[]
 }
 

@@ -120,7 +120,7 @@ export function percentChange(
 }
 
 export type SessionDisplay = {
-  label: 'FAIL' | 'LIVE' | 'IDLE'
+  label: 'RUN' | 'FAIL' | 'LIVE' | 'IDLE'
   tooltip: string
   color: string
   pulse: boolean
@@ -129,13 +129,27 @@ export type SessionDisplay = {
 const LIVE_WINDOW_MS = 60_000
 
 /**
- * hub `getSessionDisplayStatus` 的 kin-gateway 版。kin-gateway 只在请求完成时落库，没有「进行中 / 初始化」，
- * 所以按最后一次请求区分：失败 → FAIL；1 分钟内刚完成 → LIVE；其余 IDLE。
+ * hub `getSessionDisplayStatus` 的 kin-gateway 版：有请求进行中 → RUN；否则按最后一次
+ * 完成的请求区分：失败 → FAIL；1 分钟内刚完成 → LIVE；其余 IDLE。
  */
 export function sessionDisplay(
-  session: { lastStatus: number | null; lastAt: string },
+  session: {
+    lastStatus: number | null
+    lastAt: string
+    inProgress?: boolean
+    inflightCount?: number
+  },
   now: number = Date.now()
 ): SessionDisplay {
+  if (session.inProgress === true || (session.inflightCount ?? 0) > 0) {
+    const n = Math.max(1, Math.trunc(session.inflightCount ?? 1))
+    return {
+      label: 'RUN',
+      tooltip: n > 1 ? `${n} 个请求进行中` : '有请求正在进行',
+      color: 'text-sky-500 dark:text-sky-400',
+      pulse: true,
+    }
+  }
   if (session.lastStatus != null && session.lastStatus >= 400) {
     return {
       label: 'FAIL',

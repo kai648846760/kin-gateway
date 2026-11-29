@@ -15,6 +15,10 @@ import type {
   UsageLogsSummary,
 } from '@/types/panel-usage-logs'
 import { api } from '@/lib/api'
+import {
+  ACTIVE_SESSIONS_LIVE_POLL_MS,
+  ACTIVE_SESSIONS_POLL_MS,
+} from './log-display'
 import { usageLogFiltersQuery } from './search'
 
 /** `/request-logs` 链路（错误归集、导出、调试详情）共用前缀。 */
@@ -128,14 +132,23 @@ export function usageLogSessionSuggestionsQueryOptions(q: string) {
   })
 }
 
-export function activeSessionsQueryOptions() {
+/** 跟随日志页的自动刷新开关；有会话进行中时 2 秒一刷。 */
+export function activeSessionsQueryOptions(autoRefreshEnabled = true) {
   return queryOptions({
     queryKey: [...USAGE_LOGS_QUERY_KEY, 'active-sessions'] as const,
     queryFn: () =>
       api<ActiveSessionsData>(
         '/api/panel/usage-logs/active-sessions?minutes=5&limit=50'
       ),
-    refetchInterval: 5000,
+    refetchOnWindowFocus: false,
+    refetchIntervalInBackground: false,
+    refetchInterval: (query) => {
+      if (!autoRefreshEnabled || query.state.fetchStatus !== 'idle')
+        return false
+      return (query.state.data?.inProgressTotal ?? 0) > 0
+        ? ACTIVE_SESSIONS_LIVE_POLL_MS
+        : ACTIVE_SESSIONS_POLL_MS
+    },
   })
 }
 

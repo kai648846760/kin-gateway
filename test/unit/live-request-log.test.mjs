@@ -4,8 +4,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { RequestLogStore } from '../../src/lib/admin/request-log.mjs'
-import { UsageLogsView, liveUsageLogRows } from '../../src/lib/db/repos/usage-logs-view.mjs'
-import { redactTenantLogBatch } from '../../src/lib/admin/tenant-redact.mjs'
+import { UsageLogsView, liveUsageLogRows, overlayLiveSessions } from '../../src/lib/db/repos/usage-logs-view.mjs'
+import { redactTenantLogBatch, redactTenantSessions } from '../../src/lib/admin/tenant-redact.mjs'
 
 function tmpStore(mode = 'normal') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-live-'))
@@ -131,4 +131,87 @@ test('tenant redaction keeps the live marker', () => {
   assert.equal(out.logs[0].inFlight, true)
   assert.equal(out.logs[0].live.phase, 'running')
   assert.equal(out.logs[0].vmId, undefined)
+})
+
+test('active sessions show in-flight requests and list sessions that have none finished yet', () => {
+  const store = tmpStore()
+  // A finished request in session sess-a.
+  const done = begin(store)
+  done.bag.session_id = 'sess-a'
+  store.finish(done.ctx, {
+    status: 200,
+    model: 'claude-sonnet-4-5',
+    api_key_kind: 'managed',
+    api_key_id: 'key_1',
+    session_id: 'sess-a',
+    outbound_session_id: 'out-a',
+  })
+  // Another finished, older-looking one-off session.
+  const other = begin(store)
+  store.finish(other.ctx, {
+    status: 500,
+    model: 'claude-sonnet-4-5',
+    api_key_kind: 'managed',
+    api_key_id: 'key_1',
+    session_id: 'sess-b',
+    outbound_session_id: 'out-b',
+    has_tools: true,
+  })
+  const base = new UsageLogsView(store.db).activeSessions({ minutes: 5 })
+  assert.equal(base.sessions.length, 2)
+
+  // Two in flight in sess-a, one in a brand-new session sess-c, one without any id.
+  for (const sid of ['sess-a', 'sess-a', 'sess-c']) {
+    const live = begin(store, sid === 'sess-c' ? { userId: 'u_2', keyId: 'key_2' } : {})
+    live.bag.session_id = sid
+    live.bag.vm_id = 'vm-07'
+  }
+  begin(store)
+
+  const out = overlayLiveSessions(store.db, base, store.liveRows(), { limit: 50 })
+  assert.equal(out.total, 3)
+  assert.equal(out.inProgressTotal, 2)
+  const byId = Object.fromEntries(out.sessions.map((s) => [s.sessionId, s]))
+  assert.equal(byId['sess-a'].inProgress, true)
+  assert.equal(byId['sess-a'].inflightCount, 2)
+  assert.equal(byId['sess-a'].requests, 1)
+  // One finished request, now more in flight: no longer a one-off.
+  assert.equal(base.sessions.find((x) => x.sessionId === 'sess-a').oneOff, true)
+  assert.equal(byId['sess-a'].oneOff, false)
+  assert.equal(out.oneOffTotal, base.oneOffTotal - 1)
+  assert.equal(byId['sess-b'].inProgress, false)
+  assert.equal(byId['sess-b'].inflightCount, 0)
+  assert.equal(byId['sess-c'].inProgress, true)
+  assert.equal(byId['sess-c'].lastStatus, null)
+  assert.equal(byId['sess-c'].vmId, 'vm-07')
+  // In-progress sessions first.
+  assert.deepEqual(out.sessions.slice(0, 2).map((s) => s.inProgress), [true, true])
+  assert.equal(out.sessions[2].sessionId, 'sess-b')
+
+  // Limit applies after the overlay.
+  assert.equal(overlayLiveSessions(store.db, base, store.liveRows(), { limit: 1 }).sessions.length, 1)
+
+  // Tenant: only their own in-flight requests, operator fields stripped.
+  const tenant = redactTenantSessions(
+    overlayLiveSessions(store.db, { minutes: 5, total: 0, oneOffTotal: 0, sessions: [] }, store.liveRows({ ownerUserId: 'u_2' })),
+  )
+  assert.deepEqual(tenant.sessions.map((s) => s.sessionId), ['sess-c'])
+  assert.equal(tenant.sessions[0].inProgress, true)
+  assert.equal(tenant.sessions[0].vmId, undefined)
+})
+
+test('active sessions match an in-flight request by the outbound id too', () => {
+  const store = tmpStore()
+  const base = {
+    minutes: 5,
+    total: 1,
+    oneOffTotal: 0,
+    sessions: [{ sessionId: 'out-x', clientSessionId: null, oneOff: false, lastAt: '2026-01-01T00:00:00.000Z', requests: 3 }],
+  }
+  const live = begin(store)
+  live.bag.outbound_session_id = 'out-x'
+  const out = overlayLiveSessions(store.db, base, store.liveRows())
+  assert.equal(out.sessions.length, 1)
+  assert.equal(out.sessions[0].inflightCount, 1)
+  assert.ok(out.sessions[0].lastAt > '2026-01-01T00:00:00.000Z')
 })

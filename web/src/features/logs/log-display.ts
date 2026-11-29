@@ -77,6 +77,26 @@ export function statusBadgeTooltip(
 
 // ---------- 进行中的请求 ----------
 
+/** 活跃 Session 现在是否有请求在进行，以及几个。 */
+export function sessionInflightState(session: {
+  inProgress?: boolean
+  inflightCount?: number
+}): { inProgress: boolean; inflightCount: number } {
+  const raw = session.inflightCount
+  const inflightCount =
+    typeof raw === 'number' && Number.isFinite(raw) && raw > 0
+      ? Math.trunc(raw)
+      : 0
+  return {
+    inProgress: session.inProgress === true || inflightCount > 0,
+    inflightCount,
+  }
+}
+
+/** 有会话在进行中时，活跃 Session 刷得勤一点。 */
+export const ACTIVE_SESSIONS_POLL_MS = 5000
+export const ACTIVE_SESSIONS_LIVE_POLL_MS = 2000
+
 /** 进行中（在飞）请求行：后端在第一页顶部插入，`inFlight = true`。 */
 export function isInFlightLog(row: Pick<UsageLogRow, 'inFlight'>): boolean {
   return row.inFlight === true

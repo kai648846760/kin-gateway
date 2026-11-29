@@ -77,7 +77,9 @@ export function activeSessionsQueryOptions(minutes = 5, limit = 12) {
       api<ActiveSessionsData>(
         `/api/panel/usage-logs/active-sessions?minutes=${minutes}&limit=${limit}`
       ),
-    refetchInterval: 5000,
+    // 有会话进行中时 2 秒一刷，完成后尽快变回 LIVE / FAIL。
+    refetchInterval: (query) =>
+      (query.state.data?.inProgressTotal ?? 0) > 0 ? 2000 : 5000,
     refetchOnWindowFocus: false,
   })
 }

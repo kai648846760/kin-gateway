@@ -13,11 +13,13 @@ import { activeSessionsQueryOptions } from './queries'
 import { sessionDisplay } from './stats-format'
 
 const PING_COLOR: Record<string, string> = {
+  RUN: 'bg-sky-500',
   FAIL: 'bg-rose-500',
   LIVE: 'bg-emerald-500',
 }
 
 const NAME_COLOR: Record<string, string> = {
+  RUN: 'text-sky-500 dark:text-sky-400',
   FAIL: 'text-rose-500 dark:text-rose-400',
   LIVE: 'text-blue-500 dark:text-blue-400',
   IDLE: 'text-muted-foreground',
@@ -64,11 +66,18 @@ export function LiveSessionsPanel({ className }: { className?: string }) {
             </p>
           ) : null}
         </div>
-        <div className='flex shrink-0 gap-1.5'>
-          <div className='h-2 w-2 rounded-full bg-rose-400/30 dark:bg-rose-500/20' />
-          <div className='h-2 w-2 rounded-full bg-amber-400/30 dark:bg-amber-500/20' />
-          <div className='h-2 w-2 rounded-full bg-emerald-400/30 dark:bg-emerald-500/20' />
-        </div>
+        {query.data?.inProgressTotal ? (
+          <span className='inline-flex shrink-0 items-center gap-1 rounded-full border border-sky-300 bg-sky-100 px-1.5 py-0.5 font-mono text-[10px] leading-none font-medium whitespace-nowrap text-sky-700 dark:border-sky-700 dark:bg-sky-900/30 dark:text-sky-300'>
+            <span className='h-1.5 w-1.5 animate-pulse rounded-full bg-sky-500' />
+            {query.data.inProgressTotal} 进行中
+          </span>
+        ) : (
+          <div className='flex shrink-0 gap-1.5'>
+            <div className='h-2 w-2 rounded-full bg-rose-400/30 dark:bg-rose-500/20' />
+            <div className='h-2 w-2 rounded-full bg-amber-400/30 dark:bg-amber-500/20' />
+            <div className='h-2 w-2 rounded-full bg-emerald-400/30 dark:bg-emerald-500/20' />
+          </div>
+        )}
       </div>
 
       <div className='flex-1 space-y-0.5 overflow-y-auto p-2 font-mono text-xs'>

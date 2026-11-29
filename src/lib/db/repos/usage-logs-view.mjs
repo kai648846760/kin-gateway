@@ -323,6 +323,103 @@ export function liveUsageLogRows(db, entries, filters = {}, { now = Date.now() }
   }))
 }
 
+/** Same conversation key as CONVERSATION_KEY_SQL: the caller's session, else the outbound one. */
+function liveConversationKey(entry) {
+  const client = entry?.session_id != null ? String(entry.session_id).trim() : ''
+  if (client) return client
+  const outbound = entry?.outbound_session_id != null ? String(entry.outbound_session_id).trim() : ''
+  return outbound || null
+}
+
+/**
+ * 活跃 Session 叠加进行中的请求（RequestLogStore.liveRows，已按租户过滤）：
+ * 已有会话标 inProgress / inflightCount；还没有任何完成行的会话补一条（lastStatus = null）。
+ * 进行中的会话排在前面（单次旁路会话仍在最后），再按最近时间。
+ */
+export function overlayLiveSessions(db, base, entries, { limit = 50, now = Date.now() } = {}) {
+  const sessions = Array.isArray(base?.sessions) ? base.sessions : []
+  const n = clampInt(limit, 1, 200, 50)
+  const live = new Map()
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const key = liveConversationKey(entry)
+    if (!key) continue
+    const group = live.get(key) || []
+    group.push(entry)
+    live.set(key, group)
+  }
+  const startedIso = (e) => {
+    const ms = Number(e.started_at) || Date.parse(e.created_at || '') || now
+    return new Date(ms).toISOString()
+  }
+  const matched = new Set()
+  let promoted = 0
+  const overlaid = sessions.map((s) => {
+    const keys = [s.sessionId, s.clientSessionId].filter(Boolean)
+    const group = []
+    for (const key of keys) {
+      if (matched.has(key) || !live.has(key)) continue
+      matched.add(key)
+      group.push(...live.get(key))
+    }
+    let lastAt = s.lastAt
+    for (const e of group) {
+      const iso = startedIso(e)
+      if (!lastAt || iso > lastAt) lastAt = iso
+    }
+    // 单次旁路会话又来了请求，就不再是单次。
+    const oneOff = s.oneOff === true && group.length === 0
+    if (s.oneOff === true && !oneOff) promoted += 1
+    return { ...s, oneOff, lastAt, inProgress: group.length > 0, inflightCount: group.length }
+  })
+  const liveOnly = [...live].filter(([key]) => !matched.has(key))
+  if (liveOnly.length) {
+    const flat = liveOnly.flatMap(([, group]) => group)
+    const names = lookupNames(db, {
+      userIds: flat.map((e) => e.user_id),
+      keyIds: flat.map((e) => e.api_key_id),
+      vmIds: flat.map((e) => e.vm_id),
+      accountIds: flat.map((e) => e.account_id),
+    })
+    for (const [key, group] of liveOnly) {
+      const ordered = [...group].sort((a, b) => (Number(a.started_at) || 0) - (Number(b.started_at) || 0))
+      const first = ordered[0]
+      const newest = ordered[ordered.length - 1]
+      overlaid.push({
+        sessionId: key,
+        oneOff: false,
+        clientSessionId: newest.session_id ?? null,
+        userName: newest.user_id ? (names.users.get(newest.user_id) ?? null) : null,
+        keyName: newest.api_key_id ? (names.keys.get(newest.api_key_id) ?? null) : null,
+        providerName: newest.account_id ? (names.accounts.get(newest.account_id) ?? newest.account_id) : null,
+        vmId: newest.vm_id ?? null,
+        vmName: newest.vm_id ? (names.vms.get(newest.vm_id) ?? newest.vm_id) : null,
+        model: newest.model ?? newest.requested_model ?? null,
+        firstAt: startedIso(first),
+        lastAt: startedIso(newest),
+        requests: group.length,
+        lastStatus: null,
+        lastDurationMs: null,
+        totalTokens: 0,
+        totalCost: 0,
+        inProgress: true,
+        inflightCount: group.length,
+      })
+    }
+  }
+  overlaid.sort((a, b) => {
+    if (a.oneOff !== b.oneOff) return a.oneOff ? 1 : -1
+    if (a.inProgress !== b.inProgress) return a.inProgress ? -1 : 1
+    return String(b.lastAt || '').localeCompare(String(a.lastAt || ''))
+  })
+  return {
+    ...base,
+    total: num(base?.total) + liveOnly.length,
+    oneOffTotal: Math.max(0, num(base?.oneOffTotal) - promoted),
+    inProgressTotal: overlaid.filter((s) => s.inProgress).length,
+    sessions: overlaid.slice(0, n),
+  }
+}
+
 const ATTEMPT_CLOCK_SLACK_MS = 1000
 
 /**
