@@ -694,3 +694,47 @@ test('升级:按单个账号对齐的旧套餐迁移成该账号的套餐类型'
   assert.equal(s.alignedAccountIds().size, 0)
   assert.equal(s.migrateAlignToTypes(accountsRepo), 0, '只迁一次')
 })
+
+test('迁移结转:迁移时已用比例按当前总额计入,只累加迁移之后的花费,窗口滚动后作废', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-plans-carry-'))
+  const db = createDatabase({ dbPath: path.join(dir, 'plans.db') })
+  t.after(() => db.close?.())
+  const s = new PlanStore({ db })
+  const logs = new UsageLogsRepo(db)
+  const plan = s.create({ name: 'C', mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 200 })
+  const D = 24 * 3600e3
+  const now = Date.now()
+  const start = now - 3 * D
+  const cutover = now - 1 * D
+  const row = (id, cost, at) =>
+    logs.insertSummary({ id, request_id: id, created_at: new Date(at).toISOString(), user_id: 'u1', plan_id: plan.id, model: 'claude-opus-5-5', status: 200, total_cost: cost })
+  row('before-1', 30, start + 60e3) // 迁移前(导入的历史日志),由结转比例代表
+  row('before-2', 20, cutover - 60e3)
+  row('after-1', 8, cutover + 60e3) // 迁移后新产生的花费
+  const deps = { userId: 'u1', usageRepo: logs, plansRepo: s, now }
+
+  // 没有结转:按历史日志累加
+  assert.equal(planWindowStatus(plan, '7d', deps).used, 58)
+
+  // vm2api 官方 7 天已用 75% → 结转 0.75 × $200 = $150,加迁移后的 $8
+  s.setWindowCarry('u1', plan.id, '7d', { startedAt: start + 60e3, ratio: 0.75, from: cutover })
+  const w = planWindowStatus(plan, '7d', deps)
+  assert.equal(w.used, 158)
+  assert.equal(w.used_ratio, 0.79)
+  assert.equal(w.carry_ratio, 0.75)
+  assert.equal(Date.parse(w.reset_at), start + 60e3 + 7 * D, '刷新时间沿用迁移时对齐的起点')
+  // 门控按含结转的剩余判断
+  assert.equal(assertPlanAvailable(plan, 'u1', { model: 'claude-opus-5-5', usageRepo: logs, plansRepo: s, now }).ok, true)
+  s.setWindowCarry('u1', plan.id, '7d', { startedAt: start + 60e3, ratio: 1, from: cutover })
+  assert.equal(assertPlanAvailable(plan, 'u1', { model: 'claude-opus-5-5', usageRepo: logs, plansRepo: s, now }).ok, false, '迁移时已用满:到重置前不可用')
+
+  // 窗口到期:下一笔请求开新窗口,结转清零
+  const later = start + 60e3 + 7 * D + 3600e3
+  row('next', 5, later - 60e3)
+  const next = planWindowStatus(plan, '7d', { ...deps, now: later })
+  assert.equal(next.used, 5)
+  assert.equal(next.carry_ratio, undefined)
+  const left = s.db.prepare('SELECT carry_ratio, carry_from FROM plan_user_windows WHERE user_id = ? AND plan_id = ? AND window_key = ?').get('u1', plan.id, '7d')
+  assert.equal(Number(left.carry_ratio), 0)
+  assert.equal(left.carry_from, null)
+})

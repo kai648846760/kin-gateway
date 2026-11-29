@@ -210,11 +210,38 @@ export class PlanStore {
       this.db
         .prepare(
           `INSERT INTO plan_user_windows (user_id, plan_id, window_key, started_at) VALUES (?, ?, ?, ?)
-           ON CONFLICT (user_id, plan_id, window_key) DO UPDATE SET started_at = excluded.started_at`,
+           ON CONFLICT (user_id, plan_id, window_key) DO UPDATE SET started_at = excluded.started_at, carry_ratio = 0, carry_from = NULL`,
         )
         .run(uid, pid, key, latest)
     }
     return active
+  }
+
+  /**
+   * 迁移结转(从 vm2api 等迁来的用户):窗口 startMs 在迁移时已用的比例 ratio(0..1),
+   * from = 迁移时刻(ms)。只认起点完全一致的那个窗口,窗口滚动后自然失效;没有返回 null。
+   */
+  userWindowCarry(userId, planId, key, startMs) {
+    if (startMs == null) return null
+    const row = this.db
+      .prepare('SELECT started_at, carry_ratio, carry_from FROM plan_user_windows WHERE user_id = ? AND plan_id = ? AND window_key = ?')
+      .get(String(userId || ''), String(planId || ''), String(key || ''))
+    const ratio = Number(row?.carry_ratio) || 0
+    if (!row || Number(row.started_at) !== Number(startMs) || !(ratio > 0)) return null
+    const from = Number(row.carry_from)
+    return { ratio: Math.min(1, ratio), from: Number.isFinite(from) && from > 0 ? from : Number(startMs) }
+  }
+
+  /** 写入迁移结转:把用户这个窗口的起点定为 startedAt,迁移时已用 ratio,之后的花费从 from 起算。 */
+  setWindowCarry(userId, planId, key, { startedAt, ratio, from }) {
+    const r = Math.min(1, Math.max(0, Number(ratio) || 0))
+    this.db
+      .prepare(
+        `INSERT INTO plan_user_windows (user_id, plan_id, window_key, started_at, carry_ratio, carry_from) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (user_id, plan_id, window_key) DO UPDATE SET started_at = excluded.started_at,
+           carry_ratio = excluded.carry_ratio, carry_from = excluded.carry_from`,
+      )
+      .run(String(userId), String(planId), String(key), Math.trunc(Number(startedAt)), r, Math.trunc(Number(from)))
   }
 
   /** 仍按单个账号对齐的旧套餐引用的账号 id。 */
@@ -569,7 +596,7 @@ function userWindow(plan, key, { userId, usageRepo, plansRepo, now, weeklyFable 
   const excludeFable = key !== 'fable' && hasFableWindow(plan)
   const start = plansRepo.userWindowStart(userId, plan?.id, key, { usageRepo, now, excludeFable, weeklyFable })
   if (start == null) return { since: null, reset: null, idle: true }
-  return { since: new Date(start).toISOString(), reset: new Date(start + ms).toISOString(), idle: false }
+  return { since: new Date(start).toISOString(), reset: new Date(start + ms).toISOString(), idle: false, startMs: start }
 }
 
 /** 推算依据(管理员视图):正式/初步、累计跨度、期间花费、参与的窗口数与账号数。 */
@@ -586,7 +613,7 @@ function calibrationView(cal) {
 
 const roundRatio = (n) => Math.round(Math.min(1, Math.max(0, n)) * 1e4) / 1e4
 
-function statusOf({ mode, state, usedUsd = null, cap = null, utilization = null, reset = null, label = '', accountId, alignType = null, members = null, calibration = null, idle = false, accountReset = null, floored = false }) {
+function statusOf({ mode, state, usedUsd = null, cap = null, utilization = null, reset = null, label = '', accountId, alignType = null, members = null, calibration = null, idle = false, accountReset = null, floored = false, carryRatio = 0 }) {
   const limited = cap != null && cap > 0
   const remaining = limited ? roundRatio((cap - (usedUsd || 0)) / cap) : state === 'fresh' || state === 'unset' ? null : 0
   return {
@@ -613,6 +640,8 @@ function statusOf({ mode, state, usedUsd = null, cap = null, utilization = null,
     ...(idle ? { idle: true } : {}),
     ...(accountReset ? { account_reset_at: accountReset } : {}),
     ...(floored ? { floored: true } : {}),
+    // 迁移结转的已用比例(已计入 used / used_ratio)。
+    ...(carryRatio > 0 ? { carry_ratio: carryRatio } : {}),
   }
 }
 
@@ -642,25 +671,33 @@ export function planWindowStatus(plan, windowKey, { userId, usageRepo, accountsR
   const weeklyFable = key === 'fable' && (members ? members.some(hasWeeklyFable) : hasWeeklyFable(fableAccount))
   const win = userWindow(plan, key, { userId, usageRepo, plansRepo, now, weeklyFable })
   const spendOpts = { planId: plan?.id || null, fableOnly: key === 'fable', excludeFable: key !== 'fable' && hasFableWindow(plan) }
-  const usedUsd = win.idle || !win.since ? 0 : Number(usageRepo?.sumUserCost?.(userId, win.since, spendOpts)) || 0
-  const own = { usedUsd, reset: win.reset, idle: win.idle && !!userId }
+  // 迁移结转:迁移前的花费由结转比例代表,只累加迁移之后的花费。
+  const carry = win.idle || !win.since ? null : plansRepo?.userWindowCarry?.(userId, plan?.id, key, win.startMs) || null
+  const spendSince = carry ? new Date(Math.max(Date.parse(win.since), carry.from)).toISOString() : win.since
+  const spentUsd = win.idle || !win.since ? 0 : Number(usageRepo?.sumUserCost?.(userId, spendSince, spendOpts)) || 0
+  const ownFor = (cap) => {
+    const carried = carry && cap > 0 ? carry.ratio * cap : 0
+    return { usedUsd: spentUsd + carried, reset: win.reset, idle: win.idle && !!userId, carryRatio: carry && cap > 0 ? carry.ratio : 0 }
+  }
   if (mode !== 'auto') {
-    return statusOf({ mode, state: 'ok', cap: Number(plan[`limit_${key}`]) || 0, ...own })
+    const cap = Number(plan[`limit_${key}`]) || 0
+    return statusOf({ mode, state: 'ok', cap, ...ownFor(cap) })
   }
   if (target?.type) {
     const base = { mode, label: planTypeLabel(target.type), alignType: target.type, members: members.length }
     // 这一类账号一个都没有了 = 没有可依据的额度。
     if (!members.length) return statusOf({ ...base, state: 'missing' })
-    if (key === 'fable' && !weeklyFable) return statusOf({ ...base, ...own, state: 'fable_disabled', utilization: 0 })
+    if (key === 'fable' && !weeklyFable) return statusOf({ ...base, ...ownFor(0), state: 'fable_disabled', utilization: 0 })
     const live = (key === 'fable' ? members.filter(hasWeeklyFable) : members).map((a) => accountWindowNow(a, key, now))
     const cal = plansRepo?.getCalibration?.(`${PLAN_TYPE_PREFIX}${target.type}`, key) || null
     const estimated = cal?.cap_usd > 0 ? cal.cap_usd : 0
+    const cap = withAutoFloor(estimated)
     return statusOf({
       ...base,
-      ...own,
+      ...ownFor(cap),
       state: 'ok',
       floored: estimated < PLAN_AUTO_MIN_USD,
-      cap: withAutoFloor(estimated),
+      cap,
       // 同类账号当前已用比例的平均值(仅展示)。
       utilization: live.length ? live.reduce((n, w) => n + w.utilization, 0) / live.length : null,
       calibration: cal ? calibrationView(cal) : null,
@@ -679,7 +716,7 @@ export function planWindowStatus(plan, windowKey, { userId, usageRepo, accountsR
     const estimated = fableCapUsd(fable)
     const cap = exact ? fable.monthly_limit_usd : withAutoFloor(estimated)
     const floored = !exact && estimated < PLAN_AUTO_MIN_USD
-    return statusOf({ ...base, ...own, state: 'ok', cap, utilization: fable.utilization, accountReset: fable.reset, floored })
+    return statusOf({ ...base, ...ownFor(cap), state: 'ok', cap, utilization: fable.utilization, accountReset: fable.reset, floored })
   }
   const w = accountWindowNow(account, key, now)
   const cal = plansRepo?.getCalibration?.(account.account_id, key) || null
@@ -689,7 +726,7 @@ export function planWindowStatus(plan, windowKey, { userId, usageRepo, accountsR
   const cap = withAutoFloor(estimated)
   return statusOf({
     ...base,
-    ...own,
+    ...ownFor(cap),
     state: 'ok',
     floored: estimated < PLAN_AUTO_MIN_USD,
     cap,
