@@ -36,8 +36,14 @@ const RESET_TOLERANCE_MS = 10 * 60_000
 const DAY_MS = 24 * 3600_000
 /** 读数保留多久(推算用这段时间里的所有窗口)。 */
 const RETENTION_MS = { '5h': 7 * DAY_MS, '7d': 28 * DAY_MS, fable: 28 * DAY_MS }
-/** 多窗口汇总取的分位数(上四分位)。 */
-export const POOL_QUANTILE = 0.75
+/** 同一个号多个窗口的汇总取的分位数(中位数);同类账号之间再取最低。 */
+export const ACCOUNT_QUANTILE = 0.5
+/**
+ * 同类 ≥ 3 个号时,推算低于中位数这个比例的号不参与取最低:那不是额度真的小,而是这个号
+ * 有网关看不到的用量(号主直接用、或另一套系统也在用),比例涨了花费没记上。真实差异
+ * (同类号 $1000 vs $1700)远在这条线以上。
+ */
+export const ACCOUNT_OUTLIER_RATIO = 0.5
 
 function windowMs(key) {
   return key === '5h' ? WINDOW_5H_MS : WINDOW_7D_MS
@@ -132,19 +138,28 @@ export function weightedQuantile(pairs, q) {
 /**
  * 一个窗口的百分比跨越点:[{ u, s, t }](u 0..1,s = 那一刻已完成请求的累计花费)。
  * points: [{ u, first }](同一窗口的读数);rows: [{ start, end, cost }]。
- * 窗口起点(0%,花费 0)只有在网关从窗口开头就在看这个账号时才算一个点:第一次读数
- * 本身接近 0,或来得足够早。账号中途接入(第一次读数已是 47%)时 0%→47% 几乎全是
- * 接入前的用量,当成网关花费换来的会把总额算低几十倍。
+ * 窗口起点(0%,花费 0)只有在网关从窗口开头就掌握这个号的全部花费时才算一个点。
+ * coveredFrom = 这个号最早一条日志的时间(ms):
+ *   - 已知时按日志覆盖判断:窗口开始前就有日志 → 窗口内的花费是完整的,起点算 0%
+ *     (导入的历史日志、或网关一直在用这个号);日志开始之前的读数不参与(花费不全,
+ *     包括日志按保留期清理掉的那一段,用它会把总额算低)。
+ *   - 未知时按读数判断:第一次读数本身接近 0,或来得足够早。账号中途接入(第一次读数
+ *     已是 47%)时 0%→47% 几乎全是接入前的用量,当成网关花费换来的会把总额算低几十倍。
  */
-export function windowCrossings(points, rows, { windowStart, windowMs: spanMs = null } = {}) {
-  const seen = points.filter((p) => Number.isFinite(p.first) && p.first >= windowStart).sort((a, b) => a.first - b.first)
+export function windowCrossings(points, rows, { windowStart, windowMs: spanMs = null, coveredFrom = null } = {}) {
+  const covered = Number.isFinite(coveredFrom) && coveredFrom > 0 ? coveredFrom : null
+  const seen = points
+    .filter((p) => Number.isFinite(p.first) && p.first >= windowStart && (covered == null || p.first >= covered))
+    .sort((a, b) => a.first - b.first)
   if (!seen.length) return []
   const earliest = seen[0]
   const watchedFromStart =
-    earliest.u <= ANCHOR_MAX_FIRST_UTIL + 1e-9 ||
-    (Number.isFinite(spanMs) &&
-      spanMs > 0 &&
-      earliest.first - windowStart <= Math.max(spanMs * ANCHOR_MAX_FIRST_DELAY, ANCHOR_MIN_DELAY_MS))
+    covered != null
+      ? covered <= windowStart
+      : earliest.u <= ANCHOR_MAX_FIRST_UTIL + 1e-9 ||
+        (Number.isFinite(spanMs) &&
+          spanMs > 0 &&
+          earliest.first - windowStart <= Math.max(spanMs * ANCHOR_MAX_FIRST_DELAY, ANCHOR_MIN_DELAY_MS))
   const own = rows.filter((r) => r.start >= windowStart)
   const doneBy = (t) => own.reduce((n, r) => (r.end <= t ? n + r.cost : n), 0)
   const out = watchedFromStart && earliest.u > 1e-9 ? [{ u: 0, s: 0, t: windowStart }] : []
@@ -181,26 +196,48 @@ export function seriesCap(crossings, { minDu = CALIBRATION_MIN_DU } = {}) {
 }
 
 /**
- * 多个窗口汇总:有正式推算(跨度 ≥ 5 个百分点)就只用正式的;否则用初步推算并打折。
- * series: [{ cap, span, spend, account_id? }]。返回 { cap, quality, series, accounts, span, spend } 或 null。
+ * 多个窗口汇总,以额度低的号为准(不是所有号都能跑到高额度):
+ *   1. 有正式推算(跨度 ≥ 5 个百分点)就只用正式的;否则用初步推算并打折。
+ *   2. 每个号自己的多个窗口取(按跨度加权的)中位数 —— 单个窗口有取整误差(±20%),
+ *      中位数避免被一个偶然偏低 / 偏高的窗口带偏。
+ *   3. 同类账号之间取最低:五个号分别 $1000 / $1200 / $1100 / $1500 / $1700 → $1000。
+ *      同类 ≥ 3 个号时,低于中位数一半的号视为数据被污染,不参与(见 ACCOUNT_OUTLIER_RATIO)。
+ * series: [{ cap, span, spend, account_id? }]。
+ * 返回 { cap, quality, series, accounts, span, spend, low_account, by_account, excluded } 或 null。
  */
-export function pooledCap(series, { quantile = POOL_QUANTILE, eps = CALIBRATION_EPS, solidDu = CALIBRATION_SOLID_DU } = {}) {
+export function pooledCap(series, { eps = CALIBRATION_EPS, solidDu = CALIBRATION_SOLID_DU, outlierRatio = ACCOUNT_OUTLIER_RATIO } = {}) {
   const valid = (series || []).filter((x) => x && x.cap > 0 && x.span > 0)
   if (!valid.length) return null
   const solid = valid.filter((x) => x.span >= solidDu - 1e-9)
   const use = solid.length ? solid : valid
-  const cap = weightedQuantile(
-    use.map((x) => [solid.length ? x.cap : (x.cap * x.span) / (x.span + eps), x.span]),
-    quantile,
-  )
-  if (!(cap > 0)) return null
+  const groups = new Map()
+  for (const x of use) {
+    const id = x.account_id || ''
+    if (!groups.has(id)) groups.set(id, [])
+    groups.get(id).push([solid.length ? x.cap : (x.cap * x.span) / (x.span + eps), x.span])
+  }
+  const byAccount = []
+  for (const [id, pairs] of groups) {
+    const cap = weightedQuantile(pairs, ACCOUNT_QUANTILE)
+    if (cap > 0) byAccount.push({ account_id: id, cap, windows: pairs.length })
+  }
+  if (!byAccount.length) return null
+  byAccount.sort((a, b) => a.cap - b.cap)
+  let kept = byAccount
+  if (byAccount.length >= 3) {
+    const median = weightedQuantile(byAccount.map((x) => [x.cap, 1]), 0.5)
+    kept = byAccount.filter((x) => x.cap >= median * outlierRatio - 1e-9)
+  }
   return {
-    cap,
+    cap: kept[0].cap,
     quality: solid.length ? 'solid' : 'provisional',
     series: use.length,
-    accounts: new Set(use.map((x) => x.account_id || '')).size,
+    accounts: byAccount.length,
     span: use.reduce((n, x) => n + x.span, 0),
     spend: use.reduce((n, x) => n + x.spend, 0),
+    low_account: kept[0].account_id || null,
+    by_account: byAccount,
+    excluded: byAccount.filter((x) => !kept.includes(x)).map((x) => x.account_id || null),
   }
 }
 
@@ -363,9 +400,11 @@ export class PlanCalibration {
     const fable = windowKey === 'fable' ? 'only' : hasWeeklyFable(account) ? 'include' : 'exclude'
     const spend =
       usageRepo?.listVmSpendRows?.(account.vm_id, new Date(Math.min(...starts)).toISOString(), { fable }) || []
+    // 这个号最早一条日志:判断哪些窗口的花费是完整的。
+    const coveredFrom = Number(usageRepo?.firstVmActivityMs?.(account.vm_id)) || null
     const out = []
     resets.forEach((reset, i) => {
-      const est = seriesCap(windowCrossings(groups.get(reset), spend, { windowStart: starts[i], windowMs: ms }))
+      const est = seriesCap(windowCrossings(groups.get(reset), spend, { windowStart: starts[i], windowMs: ms, coveredFrom }))
       if (est) out.push(est)
     })
     return out

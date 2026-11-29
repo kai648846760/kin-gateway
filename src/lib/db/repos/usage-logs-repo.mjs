@@ -470,6 +470,14 @@ export class UsageLogsRepo {
       .filter((r) => Number.isFinite(r.start))
   }
 
+  /** 某 VM 最早一条日志的时间(ms);没有返回 0。套餐推算用它判断窗口花费是否完整。 */
+  firstVmActivityMs(vmId) {
+    if (!vmId) return 0
+    const row = this.db.prepare('SELECT MIN(created_at) AS t FROM usage_logs WHERE vm_id = ?').get(String(vmId))
+    const t = Date.parse(row?.t || '')
+    return Number.isFinite(t) ? t : 0
+  }
+
   /** 某 VM 最近一笔请求的开始时间(ms);没有返回 0。 */
   lastVmActivityMs(vmId) {
     if (!vmId) return 0

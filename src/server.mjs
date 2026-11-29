@@ -1202,8 +1202,11 @@ function accountReadingMs(account) {
 // Estimator rule revisions: rebuild every total from stored readings once per
 // revision (v2: no 0% window-start anchor for an account first seen mid-window;
 // v3: crossing-point weighted Theil–Sen + upper quartile, plans align to account
-// plan types instead of single accounts).
-const PLAN_CALIBRATION_RULE = 3
+// plan types instead of single accounts; v4: per-account median, then the lowest
+// account of the type — not every account reaches the high totals; v5: the
+// window start counts as 0% when the slot's logs cover it, readings before the
+// first log are dropped).
+const PLAN_CALIBRATION_RULE = 5
 const PLAN_CALIBRATION_RULE_KEY = 'plan_calibration_rule'
 let planCalibrationRuleChecked = false
 function rebuildPlanCalibrationsOnce() {

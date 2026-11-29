@@ -569,7 +569,7 @@ test('rebuildCalibration 用已存读数按当前规则重算并替换(不取最
   assert.equal(s.getCalibration('acc-1', '5h'), null, '只有一个窗口中途读数:不出推算')
 })
 
-test('本人直接用的一段:单个窗口会被拉低,多个窗口取上四分位后回到真实总额', () => {
+test('本人直接用的一段:单个窗口会被拉低;同一个号只有两个窗口时以低的为准(保守)', () => {
   const ws = 1_000_000_000_000
   // 真实总额 $100(每 1% 花 $1)。窗口 A 里 3%→6% 是本人直接用的,网关没花钱;窗口 B 干净。
   const window = (start, external) => {
@@ -588,7 +588,10 @@ test('本人直接用的一段:单个窗口会被拉低,多个窗口取上四分
   assert.ok(a.cap < 80, `被自用拉低:${a.cap}`)
   assert.ok(Math.abs(b.cap - 100) < 1e-6)
   const pooled = pooledCap([a, b])
-  assert.ok(Math.abs(pooled.cap - 100) < 1e-6, JSON.stringify(pooled))
+  assert.ok(Math.abs(pooled.cap - a.cap) < 1e-6, JSON.stringify(pooled))
+  // 同一个号窗口多了,中位数不再被单个偏低的窗口带走
+  const c = window(ws + 10 * H, false)
+  assert.ok(Math.abs(pooledCap([a, b, c]).cap - 100) < 1e-6)
 })
 
 test('跨越点估计:用「首次出现」的时刻,不把同一比例停留期间的花费算进上一段', () => {
@@ -608,23 +611,35 @@ test('跨越点估计:用「首次出现」的时刻,不把同一比例停留期
   assert.ok(Math.abs(pooled.cap - 100) < 1e-6, JSON.stringify(pooled))
 })
 
-test('多窗口汇总:有正式推算只用正式的,按跨度加权取上四分位;初步推算打折', () => {
-  assert.equal(weightedQuantile([[1, 1], [2, 1], [3, 1], [4, 1]], 0.75), 3)
+test('多窗口汇总:以额度低的号为准(五个高级号 1000/1200/1100/1500/1700 → 1000)', () => {
+  const five = pooledCap(
+    [1000, 1200, 1100, 1500, 1700].map((cap, i) => ({ cap, span: 0.2, spend: cap * 0.2, account_id: `acc-${i}` })),
+  )
+  assert.equal(five.quality, 'solid')
+  assert.equal(five.cap, 1000)
+  assert.equal(five.low_account, 'acc-0')
+  assert.equal(five.accounts, 5)
+  assert.deepEqual(five.by_account.map((x) => x.cap), [1000, 1100, 1200, 1500, 1700])
+})
+
+test('多窗口汇总:每个号先取自己窗口的中位数,再在号之间取最低;跨度不够的不参与;初步推算打折', () => {
   const solid = pooledCap([
-    { cap: 90, span: 0.1, spend: 9, account_id: 'a' },
-    { cap: 100, span: 0.1, spend: 10, account_id: 'b' },
-    { cap: 110, span: 0.1, spend: 11, account_id: 'b' },
-    { cap: 40, span: 0.1, spend: 4, account_id: 'c' }, // 被本人大量直接使用的号
-    { cap: 500, span: 0.02, spend: 10, account_id: 'd' }, // 跨度不够,不参与
+    { cap: 1300, span: 0.1, spend: 130, account_id: 'a' },
+    { cap: 1000, span: 0.1, spend: 100, account_id: 'b' }, // b 的偶然偏低窗口
+    { cap: 1250, span: 0.1, spend: 125, account_id: 'b' },
+    { cap: 1200, span: 0.1, spend: 120, account_id: 'b' },
+    { cap: 500, span: 0.02, spend: 10, account_id: 'c' }, // 跨度不够,不参与
   ])
   assert.equal(solid.quality, 'solid')
-  assert.equal(solid.cap, 100)
+  assert.equal(solid.cap, 1200, 'b 的中位数 1200 < a 的 1300')
+  assert.equal(solid.low_account, 'b')
   assert.equal(solid.series, 4)
-  assert.equal(solid.accounts, 3)
+  assert.equal(solid.accounts, 2)
   const prov = pooledCap([{ cap: 120, span: 0.03, spend: 3.6 }])
   assert.equal(prov.quality, 'provisional')
   assert.ok(Math.abs(prov.cap - 90) < 1e-9, '120 × 3/(3+1)')
   assert.equal(pooledCap([]), null)
+  assert.equal(weightedQuantile([[1, 1], [2, 1], [3, 1], [4, 1]], 0.75), 3)
 })
 
 function typeFixture(t) {
@@ -661,17 +676,17 @@ test('按套餐类型对齐:同类账号的读数一起推算,套餐状态带类
   assert.ok(s.rebuildTypeCalibration('team_premium', { accountsRepo, usageRepo, now }))
   const cal = s.getCalibration('tier:team_premium', '5h')
   assert.equal(cal.quality, 'solid')
-  assert.equal(cal.cap_usd, 120, '两个窗口 $100 / $120,上四分位取 $120')
+  assert.equal(cal.cap_usd, 100, '两个号 $100 / $120,以低的为准取 $100')
   assert.equal(cal.series, 2)
   assert.equal(cal.accounts, 2)
   const plan = s.create({ name: '高级', mode_5h: 'auto', account_id_5h: 'tier:team_premium', mode_7d: 'fixed', limit_7d: 1000 })
   const st = planWindowStatus(plan, '5h', { userId: 'u1', accountsRepo, usageRepo: { sumUserCost: () => 60 }, plansRepo: s, now })
   assert.equal(st.state, 'ok')
-  assert.equal(st.limit, 120)
+  assert.equal(st.limit, 100)
   assert.equal(st.align_type, 'team_premium')
   assert.equal(st.members, 2)
   assert.equal(st.label, 'Team 高级')
-  assert.ok(Math.abs(st.remaining - 0.5) < 1e-9)
+  assert.ok(Math.abs(st.remaining - 0.4) < 1e-9, "$60 of $100")
   assert.equal(st.calibration.accounts, 2)
   // 没有 Fable 周额度的类型:Fable 按「未开通」处理
   const fable = s.create({ name: '标准F', mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 10, mode_fable: 'auto', account_id_fable: 'tier:team_standard' })
@@ -737,4 +752,46 @@ test('迁移结转:迁移时已用比例按当前总额计入,只累加迁移之
   const left = s.db.prepare('SELECT carry_ratio, carry_from FROM plan_user_windows WHERE user_id = ? AND plan_id = ? AND window_key = ?').get('u1', plan.id, '7d')
   assert.equal(Number(left.carry_ratio), 0)
   assert.equal(left.carry_from, null)
+})
+
+test('日志覆盖:窗口开始前就有这个号的日志时,起点按 0% 算;日志开始前的读数不参与', () => {
+  const D = 24 * H
+  const ws = 1_000_000_000_000
+  // 真实总额 $1200(每 1% $12)。网关 5 天后才开始记读数:第一次读到已是 60%。
+  const rows = []
+  for (let pp = 1; pp <= 75; pp++) rows.push({ start: ws + pp * 1.5 * H, end: ws + pp * 1.5 * H + MIN, cost: 12 })
+  const points = [
+    { u: 0.6, first: ws + 5 * D },
+    { u: 0.75, first: ws + 6 * D },
+  ]
+  // 不知道日志从哪开始:中途接入,不把起点当 0%,只有 60%→75% 一段
+  const blind = windowCrossings(points, rows, { windowStart: ws, windowMs: 7 * D })
+  assert.equal(blind[0].u, 0.6)
+  // 日志在窗口开始前就有(导入的历史 / 一直在用):起点算 0%,得到整窗的推算
+  const full = windowCrossings(points, rows, { windowStart: ws, windowMs: 7 * D, coveredFrom: ws - D })
+  assert.equal(full[0].u, 0)
+  const est = seriesCap(full)
+  assert.ok(Math.abs(est.cap - 1200) < 1e-6, JSON.stringify(est))
+  assert.ok(est.span >= 0.75 - 1e-9)
+  // 日志从窗口中途才有(前面的被保留期清理掉了):起点不算,日志之前的读数也不用
+  const pruned = windowCrossings(points, rows.filter((r) => r.start >= ws + 5.5 * D), { windowStart: ws, windowMs: 7 * D, coveredFrom: ws + 5.5 * D })
+  assert.deepEqual(pruned.map((p) => p.u), [0.75])
+  assert.equal(seriesCap(pruned), null, '只剩一个点:不出推算,而不是算出一个偏低的总额')
+})
+
+test('多窗口汇总:同类 ≥ 3 个号时,低于中位数一半的号视为数据被污染,不参与取最低', () => {
+  // 测试服务器上标准号 5 小时:两个号有网关看不到的用量,比例涨了花费没记上
+  const std = pooledCap(
+    [3.96, 9.35, 28.09, 29.01, 50.79].map((cap, i) => ({ cap, span: 0.3, spend: cap * 0.3, account_id: `vm-${i}` })),
+  )
+  assert.equal(std.cap, 28.09)
+  assert.equal(std.low_account, 'vm-2')
+  assert.deepEqual(std.excluded, ['vm-0', 'vm-1'])
+  assert.equal(std.accounts, 5)
+  // 真实差异照样以低的为准
+  const real = pooledCap([1000, 1700, 1200].map((cap, i) => ({ cap, span: 0.3, spend: cap * 0.3, account_id: `p${i}` })))
+  assert.equal(real.cap, 1000)
+  assert.deepEqual(real.excluded, [])
+  // 只有两个号:无从判断哪个被污染,保守取低
+  assert.equal(pooledCap([{ cap: 10, span: 0.3, spend: 3, account_id: 'a' }, { cap: 100, span: 0.3, spend: 30, account_id: 'b' }]).cap, 10)
 })
