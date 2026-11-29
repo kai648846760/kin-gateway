@@ -3,7 +3,8 @@
  *
  * SQLite mode: VACUUM INTO online-consistent snapshot + tar.gz.
  * PostgreSQL mode: `pg_dump --format=custom` (preferred) with a streaming
- * pure-JS NDJSON.gz logical snapshot fallback when `pg_dump` is not installed.
+ * pure-JS NDJSON.gz logical snapshot fallback when no installed `pg_dump` is at
+ * least as new as the server (see pickPgTool).
  *
  * Always runs in `backup-worker.mjs` off the main event loop.
  */
@@ -80,6 +81,53 @@ export function pgRestoreAvailable() {
     return r.status === 0
   } catch {
     return false
+  }
+}
+
+/** Major version of a PostgreSQL client binary (`pg_dump (PostgreSQL) 15.20 …` → 15); 0 when unknown. */
+export function pgToolMajor(bin) {
+  try {
+    const r = spawnSync(bin, ['--version'], { encoding: 'utf8' })
+    if (r.status !== 0) return 0
+    const m = String(r.stdout || '').match(/\)\s*(\d+)/)
+    return m ? Number(m[1]) : 0
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * pg_dump refuses a server newer than itself ("aborting because of server version
+ * mismatch"): a fresh install runs Postgres 18 while the image's Debian client is 15,
+ * so every scheduled backup failed. Pick a client at least as new as the server —
+ * a versioned install under /usr/lib/postgresql first (the server's own major, else
+ * the closest newer one), then whatever is on PATH. null: nothing fits (the caller
+ * falls back to the logical dump). Server major unknown: the newest client.
+ */
+export function pickPgTool(tool, serverMajor, { libDir = '/usr/lib/postgresql', probe = pgToolMajor } = {}) {
+  const versioned = []
+  try {
+    for (const d of fs.readdirSync(libDir)) {
+      const n = Number(d)
+      const bin = path.join(libDir, d, 'bin', tool)
+      if (Number.isInteger(n) && n > 0 && fs.existsSync(bin)) versioned.push({ n, bin })
+    }
+  } catch {}
+  versioned.sort((a, b) => a.n - b.n)
+  if (!serverMajor) return versioned.at(-1)?.bin || (probe(tool) ? tool : null)
+  const fit = versioned.find((v) => v.n >= serverMajor)
+  if (fit) return fit.bin
+  return probe(tool) >= serverMajor ? tool : null
+}
+
+/** Server major version (`SHOW server_version_num` 180001 → 18); 0 when unknown. */
+export async function pgServerMajor(pool) {
+  if (!pool) return 0
+  try {
+    const r = await pool.query('SHOW server_version_num')
+    return Math.floor(Number(r.rows[0]?.server_version_num) / 10000) || 0
+  } catch {
+    return 0
   }
 }
 
@@ -319,7 +367,8 @@ export async function restorePgSnapshotJob({ pool, connectionString, dbFile }) {
       } catch {}
     }
     restoreArgs.push(`--dbname=${uri}`, dbFile)
-    const r = spawnSync('pg_restore', restoreArgs, { stdio: 'pipe', env })
+    const restoreBin = pickPgTool('pg_restore', await pgServerMajor(pool)) || 'pg_restore'
+    const r = spawnSync(restoreBin, restoreArgs, { stdio: 'pipe', env })
     if (r.status !== 0) {
       throw new Error(`pg_restore failed: ${String(r.stderr || '').slice(0, 300)}`)
     }
@@ -444,8 +493,9 @@ export async function runPgBackupJob(ctx, { id, createdAt, kind = 'manual', note
     let dbRelPath
     let pgFormat
     const dsn = buildPgConnectionString(pgConfig)
+    const dumpBin = dsn && pgDumpAvailable() ? pickPgTool('pg_dump', await pgServerMajor(pool)) : null
 
-    if (pgDumpAvailable() && dsn) {
+    if (dumpBin) {
       dbSnap = path.join(dbDir, 'kin.pgdump')
       dbRelPath = 'db/kin.pgdump'
       pgFormat = 'pg_dump_custom'
@@ -461,7 +511,7 @@ export async function runPgBackupJob(ctx, { id, createdAt, kind = 'manual', note
         } catch {}
       }
       dumpArgs.push(`--file=${dbSnap}`, uri)
-      const r = spawnSync('pg_dump', dumpArgs, { stdio: 'pipe', env })
+      const r = spawnSync(dumpBin, dumpArgs, { stdio: 'pipe', env })
       if (r.status !== 0) {
         throw new Error(`pg_dump failed: ${String(r.stderr || '').slice(0, 300)}`)
       }

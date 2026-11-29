@@ -195,7 +195,7 @@ ensure_env_update() {
 }
 
 # Slot OS images are built on this host from the in-repo Dockerfiles (local
-# names, never pulled). Rebuild the ones already present (+ ubuntu, the
+# names, never pulled). Rebuild the ones already present (+ ubuntu-24.04, the
 # default) so slot fixes ship with the update; Docker's cache keeps an
 # unchanged image a no-op.
 build_slot_images() {
@@ -204,7 +204,8 @@ build_slot_images() {
     "import('./src/lib/vm/os-catalog.mjs').then(m=>{for(const e of Object.values(m.OS_CATALOG))console.log(e.dir+' '+e.image)})" 2>/dev/null || true)"
   while read -r dir tag; do
     [ -n "$dir" ] && [ -f "$INSTALL_DIR/docker/kin-os/$dir/Dockerfile" ] || continue
-    if [ "$dir" = ubuntu ] || docker image inspect "$tag" >/dev/null 2>&1; then
+    # ubuntu-24.04 is the default OS: always built, so the first slot does not wait on it.
+    if [ "${dir#ubuntu}" != "$dir" ] || docker image inspect "$tag" >/dev/null 2>&1; then
       info "构建槽镜像 $tag"
       docker build -q -t "$tag" "$INSTALL_DIR/docker/kin-os/$dir" >/dev/null
       built=$((built + 1))
