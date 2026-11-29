@@ -582,18 +582,32 @@ function fableCapUsd(fable) {
  * 用户自己的窗口:{ since, reset, idle }。有 plansRepo 时按用户在本套餐的使用计时
  * (idle = 没有进行中的窗口,已用按 0);没有时(单测/旧调用)退回滚动窗口。
  */
-/** 套餐配了 Fable 窗口:fable 请求只走 Fable 窗口,5h/7d 不计它的花费,也不由它开启计时。 */
-function hasFableWindow(plan) {
-  return fableModeOf(plan?.mode_fable) !== 'off'
+/**
+ * Fable 是不是独立预算(不占 5h/7d)。官方的 5 小时 / 7 天额度是全模型额度,Team 高级的
+ * Fable 周额度是 7 天里的子额度:用 Fable 同时消耗 Fable 和 5h/7d。只有 Fable 走额外用量
+ * (usage credits,按月计)的账号,Fable 不占 5h/7d —— 套餐的 Fable 窗口对齐到这种账号
+ * (或这种账号类型)时才算独立。未配置 / 固定额度的 Fable 窗口都按子额度处理。
+ * 推算总额时同一口径(plan-calibration:有 Fable 周额度的号 5h/7d 计入 fable 花费)。
+ */
+function fableSeparateBudget(plan, { plansRepo = null, accountsRepo = null } = {}) {
+  if (fableModeOf(plan?.mode_fable) !== 'auto') return false
+  const target = alignTargetOf(plan?.account_id_fable)
+  if (target?.type) {
+    const members = plansRepo?.typeMembers?.(target.type, accountsRepo) || []
+    return members.length > 0 && !members.some(hasWeeklyFable)
+  }
+  const account = target?.account ? accountsRepo?.get?.(target.account) || null : null
+  return !!account && !hasWeeklyFable(account)
 }
 
-function userWindow(plan, key, { userId, usageRepo, plansRepo, now, weeklyFable = false }) {
+function userWindow(plan, key, { userId, usageRepo, plansRepo, now, weeklyFable = false, fableSeparate = false }) {
   const ms = windowMs(key, { weeklyFable })
   if (!userId) return { since: null, reset: null, idle: true }
   if (typeof plansRepo?.userWindowStart !== 'function' || typeof usageRepo?.firstUserPlanCostMs !== 'function') {
     return { since: new Date(now - ms).toISOString(), reset: null, idle: false }
   }
-  const excludeFable = key !== 'fable' && hasFableWindow(plan)
+  // Fable 是 5h/7d 的子额度时,Fable 请求也开启 5h/7d 计时。
+  const excludeFable = key !== 'fable' && fableSeparate
   const start = plansRepo.userWindowStart(userId, plan?.id, key, { usageRepo, now, excludeFable, weeklyFable })
   if (start == null) return { since: null, reset: null, idle: true }
   return { since: new Date(start).toISOString(), reset: new Date(start + ms).toISOString(), idle: false, startMs: start }
@@ -669,8 +683,10 @@ export function planWindowStatus(plan, windowKey, { userId, usageRepo, accountsR
   // Team 高级席位:有 Fable 7 天窗口 → 套餐的 Fable 窗口也按 7 天、按该窗口推算。
   const fableAccount = key === 'fable' && target?.account ? accountsRepo?.get?.(target.account) || null : null
   const weeklyFable = key === 'fable' && (members ? members.some(hasWeeklyFable) : hasWeeklyFable(fableAccount))
-  const win = userWindow(plan, key, { userId, usageRepo, plansRepo, now, weeklyFable })
-  const spendOpts = { planId: plan?.id || null, fableOnly: key === 'fable', excludeFable: key !== 'fable' && hasFableWindow(plan) }
+  const fableSeparate = key !== 'fable' && fableSeparateBudget(plan, { plansRepo, accountsRepo })
+  const win = userWindow(plan, key, { userId, usageRepo, plansRepo, now, weeklyFable, fableSeparate })
+  // 5h/7d 是全模型额度:Fable 花费照常计入(Fable 走额外用量的独立预算除外)。
+  const spendOpts = { planId: plan?.id || null, fableOnly: key === 'fable', excludeFable: fableSeparate }
   // 迁移结转:迁移前的花费由结转比例代表,只累加迁移之后的花费。
   const carry = win.idle || !win.since ? null : plansRepo?.userWindowCarry?.(userId, plan?.id, key, win.startMs) || null
   const spendSince = carry ? new Date(Math.max(Date.parse(win.since), carry.from)).toISOString() : win.since
@@ -750,8 +766,9 @@ export function plansForKey(userPlans, keyPlanIds) {
 
 /**
  * 多套餐排队门控:按绑定顺序找到第一个所有适用窗口剩余 ≥1% 的套餐并归属它;
- * 全部套餐打满才拒绝(报第一个套餐的拒绝原因)。fable 模型只过 Fable 窗口
- * (套餐未配置 fable 时回退 5h/7d)。没有套餐不限。
+ * 全部套餐打满才拒绝(报第一个套餐的拒绝原因)。fable 模型要过 Fable 窗口和 5h/7d
+ * (Fable 是全模型额度的子额度;套餐未配置 fable 时只看 5h/7d;Fable 走额外用量的独立
+ * 预算只看 Fable 窗口)。没有套餐不限。
  */
 export function assertPlanAvailable(plans, userId, { model, usageRepo, accountsRepo, plansRepo = null, now = Date.now() } = {}) {
   const list = (Array.isArray(plans) ? plans : [plans]).filter(Boolean)
@@ -759,7 +776,14 @@ export function assertPlanAvailable(plans, userId, { model, usageRepo, accountsR
   const fableModel = isFableModel(model)
   let firstDeny = null
   for (const plan of list) {
-    const windows = fableModel && plan.mode_fable && plan.mode_fable !== 'off' ? ['fable'] : ['5h', '7d']
+    // Fable 请求:先过 Fable 窗口(套餐不含 Fable 时报「不含」),再过 5h/7d —— Fable 用的是
+    // 全模型额度的一部分,7 天用满了 Fable 也不能用。Fable 走额外用量的独立预算只过 Fable。
+    const hasFable = fableModel && plan.mode_fable && plan.mode_fable !== 'off'
+    const windows = !hasFable
+      ? ['5h', '7d']
+      : fableSeparateBudget(plan, { plansRepo, accountsRepo })
+        ? ['fable']
+        : ['fable', '5h', '7d']
     let deny = null
     for (const key of windows) {
       const st = planWindowStatus(plan, key, { userId, usageRepo, accountsRepo, plansRepo, now })

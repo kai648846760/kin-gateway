@@ -778,8 +778,10 @@ function PlanForm({
                     </p>
                   ) : key === 'fable' && mode !== 'off' ? (
                     <p className='text-xs text-muted-foreground'>
-                      Fable 模型的请求只扣 Fable 额度,不占 5 小时 / 7
-                      天额度;不含 Fable 的套餐填 0
+                      Fable 额度是 5 小时 / 7 天全模型额度里的子额度:Fable
+                      请求同时计入 Fable 和 5 小时 / 7 天,任一用满都不能再用
+                      Fable(对齐到 Fable 走额外用量的号时只扣 Fable);不含 Fable
+                      的套餐填 0
                     </p>
                   ) : null}
                 </div>
