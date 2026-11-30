@@ -133,6 +133,12 @@ func saveAttachment(b map[string]any, dir string, n *int) (attachment, error) {
 func agentInstructions(agent, system string, tools bool) string {
 	base := "You are answering through an API. Answer the user's message directly. " +
 		"Your own tools are turned off in this session: do not run commands, edit files, browse or search the web."
+	if agent == AgentAgy {
+		// agy's view_file is not one of the tools this session turns off: its
+		// gate lets it read the files the caller attached (images, documents),
+		// which is how a message's attachment reaches the model at all.
+		base += " The one exception is view_file: a file the user attached is readable with it, so open the attachment when the message names one."
+	}
 	if tools {
 		switch agent {
 		case AgentAgy:
@@ -142,6 +148,8 @@ func agentInstructions(agent, system string, tools bool) string {
 			base += " The caller's tools are available to you as the tools of the MCP server \"" + mcpbridge.ServerName + "\": call them when the request needs them."
 		}
 		base += " A tool runs on the caller's side and its result comes back to you."
+	} else if agent == AgentAgy {
+		base += " There are no caller tools in this session: open an attachment with view_file, then answer in text."
 	} else {
 		base += " There are no tools in this session: answer in text."
 	}

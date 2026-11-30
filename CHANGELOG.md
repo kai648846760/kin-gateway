@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.33 — 2026-12-01 · Codex 超长 system 提示词、Antigravity 附件读取、密钥门控日志归属
+
+- **Codex 槽位在调用方 system 提示词过长时启动失败**:这是 2.1.30 修过的 Claude 同类问题(E2BIG)。Codex CLI 的开发者指令走命令行参数,单个参数上限 128 KiB,超过时 `fork/exec` 直接报「argument list too long」,请求返回 502(实测 151 KB 的 system)。现在超过上限时把调用方的 system 提示词写进会话工作目录的 `AGENTS.md`,Codex 作为项目指令读取;基础指令(这是 API 轮次、自带工具关闭)仍走命令行。实测 151 KB 的 system 正常回答,并读到了指令里的标记内容。
+- **Antigravity 槽位读不了调用方发来的图片和文档**:驱动给模型的指令里写着「本会话没有工具」,模型因此拒绝用 `view_file` 打开附件(TUI 与 CLI 模式都复现),而 agy 的工具有钩子,本来就放行附件目录的读取。现在指令明确 `view_file` 是例外;实测 TUI 和 CLI(`print`)模式下都能读出图片颜色和 PDF 的页数与内容。
+- **被密钥门控拒绝的请求在用量日志里丢了 key 和用户归属**:`requireAuth` 先执行配额 / 并发 / RPM 门控、后把 key 记录挂到请求上,被门控拒绝的请求日志里 `api_key_kind` / `api_key_id` / `user_id` 全为空(生产上 191 条 `user_concurrency_limit` 都成了匿名行,看起来像来源不明的流量)。现在先挂 key 记录再执行门控,拒绝行照常记录 key 和用户;用 1 并发的测试用户实测 429 行已带归属。
+
 ## 2.1.32 — 2026-11-30 · 带 PDF 等 document 内容块的请求不再 400
 
 - **调用方读 PDF 后发来的 `document` 内容块被一律拒绝**:Claude Code 客户端用 Read 读 PDF 时,会把文件按官方格式作为 `document` 内容块(base64 + `application/pdf`)放进当前用户消息;worker 的内容校验只认 text / image / tool_result / tool_use / thinking,直接返回 400「native Claude Code does not support content block type "document"」(实测一个 key 一天 7 次,客户端反复重试)。现在 `document` 块保留 `source` / `title` / `context` 交给官方 CLI(`claude -p` 会把块原样转给 Anthropic)。

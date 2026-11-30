@@ -1113,12 +1113,15 @@ function requireAuth(req, res, { keyGate = true } = {}) {
       }),
     )
   }
+  // The key is on the request before its gate runs: a request the gate turns
+  // away (quota, RPM, concurrency) is still the key's, and its usage log row
+  // must name the key and its owner, not look like anonymous traffic.
+  req.apiKeyKind = 'managed'
+  req.apiKeyRecord = managed.record
   const gate = keyGate ? apiKeyStore.canAccept(managed.record) : { ok: true }
   if (!gate.ok) {
     return rejectAuth(req, res, makeApiKeyGateError(gate))
   }
-  req.apiKeyKind = 'managed'
-  req.apiKeyRecord = managed.record
   return true
 }
 

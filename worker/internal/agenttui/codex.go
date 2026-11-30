@@ -30,7 +30,18 @@ type codex struct {
 	file string
 	// atStart are the rollouts there before the session's first turn.
 	atStart map[string]bool
+	// callerInstructions: the caller's system prompt did not fit in one argv
+	// element and was written to AGENTS.md in the session's workdir instead.
+	callerInstructions bool
 }
+
+// codexInlineLimit is the largest developer-instruction argument Codex is
+// started with: execve caps one argv element at 128 KiB (MAX_ARG_STRLEN),
+// and the TOML escaping of the value adds to its size. Past this the caller's
+// system prompt is written to AGENTS.md in the session's workdir, which Codex
+// reads as its project instructions; the base instruction (an API turn, its
+// own tools off) stays a developer instruction in argv.
+const codexInlineLimit = 120 << 10
 
 // codexOff are Codex's own tools, turned off: an API turn runs nothing in the
 // slot.
@@ -47,6 +58,20 @@ func (c *codex) glob() string {
 
 func (c *codex) prepare(spec Spec) error {
 	c.atStart = setOf(c.glob())
+	instructions := agentInstructions(AgentCodex, spec.System, spec.MCPSpec != "")
+	if len(tomlString(instructions)) <= codexInlineLimit {
+		return nil
+	}
+	if err := os.MkdirAll(spec.Workdir, 0o700); err != nil {
+		return err
+	}
+	// Codex reads the workdir's AGENTS.md as its project instructions (the
+	// workdir is the session's own, trusted in args); project_doc_max_bytes
+	// in args is raised to take it.
+	if err := os.WriteFile(filepath.Join(spec.Workdir, "AGENTS.md"), []byte(spec.System+"\n"), 0o600); err != nil {
+		return err
+	}
+	c.callerInstructions = true
 	return nil
 }
 
@@ -69,17 +94,22 @@ func codexEffort(e string) string {
 }
 
 func (c *codex) args(spec Spec) []string {
+	system, projectDocs := spec.System, "project_doc_max_bytes=0"
+	if c.callerInstructions {
+		system = ""
+		projectDocs = fmt.Sprintf("project_doc_max_bytes=%d", len(spec.System)+(64<<10))
+	}
 	args := []string{
 		"-c", `sandbox_mode="read-only"`,
 		"-c", `approval_policy="never"`,
 		"-c", `web_search="disabled"`,
-		"-c", "project_doc_max_bytes=0",
+		"-c", projectDocs,
 		"-c", "check_for_update_on_startup=false",
 		// the sign-in `codex login` in the slot's terminal wrote: a file, never a keyring
 		"-c", `cli_auth_credentials_store="file"`,
 		"-c", `history.persistence="none"`,
 		"-c", "projects." + tomlString(spec.Workdir) + `.trust_level="trusted"`,
-		"-c", "developer_instructions=" + tomlString(agentInstructions(AgentCodex, spec.System, spec.MCPSpec != "")),
+		"-c", "developer_instructions=" + tomlString(agentInstructions(AgentCodex, system, spec.MCPSpec != "")),
 		// notices that would sit over the prompt
 		"-c", "notice.hide_rate_limit_model_nudge=true",
 		"-c", "notice.hide_full_access_warning=true",

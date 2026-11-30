@@ -128,6 +128,75 @@ func TestCodexRunsWithItsOwnToolsOff(t *testing.T) {
 	}
 }
 
+// A caller's system prompt can be larger than one argv element: execve caps
+// one at 128 KiB, and Codex takes its instructions in argv. Past the limit they
+// go to the workdir's AGENTS.md, which Codex reads as project instructions;
+// the base instruction stays in argv.
+func TestCodexKeepsALargeSystemPromptOutOfArgv(t *testing.T) {
+	dir := t.TempDir()
+	large := strings.Repeat("the caller's instructions. ", 8000) // ~210 KB
+	workdir := filepath.Join(dir, "work")
+	c := &codex{home: dir}
+	if err := c.prepare(Spec{Workdir: workdir, System: large}); err != nil {
+		t.Fatal(err)
+	}
+	if !c.callerInstructions {
+		t.Fatal("a system prompt past the argv limit goes to AGENTS.md")
+	}
+	written, err := os.ReadFile(filepath.Join(workdir, "AGENTS.md"))
+	if err != nil || string(written) != large+"\n" {
+		t.Fatalf("AGENTS.md = %d bytes, err %v", len(written), err)
+	}
+	args := c.args(Spec{Workdir: workdir, System: large})
+	for _, arg := range args {
+		if len(arg) > codexInlineLimit {
+			t.Fatalf("argv element of %d bytes: %.80s…", len(arg), arg)
+		}
+		if strings.Contains(arg, large[:200]) {
+			t.Fatal("the system prompt must not be in argv")
+		}
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "project_doc_max_bytes=") || strings.Contains(joined, "project_doc_max_bytes=0") {
+		t.Fatalf("Codex must be allowed to read the AGENTS.md: %s", joined)
+	}
+	if !strings.Contains(joined, "You are answering through an API") {
+		t.Fatal("the base instruction stays a developer instruction")
+	}
+
+	// A system prompt that fits stays in argv, and no AGENTS.md is written.
+	small := &codex{home: dir}
+	xdir := filepath.Join(dir, "small")
+	if err := small.prepare(Spec{Workdir: xdir, System: "be brief"}); err != nil {
+		t.Fatal(err)
+	}
+	if small.callerInstructions {
+		t.Fatal("a small system prompt needs no file")
+	}
+	if _, err := os.Stat(filepath.Join(xdir, "AGENTS.md")); err == nil {
+		t.Fatal("no AGENTS.md for a small system prompt")
+	}
+	if !strings.Contains(strings.Join(small.args(Spec{Workdir: xdir, System: "be brief"}), " "), "be brief") {
+		t.Fatal("a small system prompt is a developer instruction in argv")
+	}
+}
+
+// agy's view_file is how an attached file reaches the model; the instructions
+// must not tell it that no tools at all are left.
+func TestAgyKeepsViewFileForAttachments(t *testing.T) {
+	plain := agentInstructions(AgentAgy, "", false)
+	if !strings.Contains(plain, "view_file") || !strings.Contains(plain, "no caller tools") {
+		t.Fatalf("agy's instructions: %s", plain)
+	}
+	if withTools := agentInstructions(AgentAgy, "", true); !strings.Contains(withTools, "view_file") {
+		t.Fatalf("agy with tools: %s", withTools)
+	}
+	codex := agentInstructions(AgentCodex, "", false)
+	if strings.Contains(codex, "view_file") {
+		t.Fatalf("Codex cannot open attachments and must not be told it can: %s", codex)
+	}
+}
+
 func TestACodexTurnThatEndsWithAnErrorSaysWhy(t *testing.T) {
 	lines := `{"type":"event_msg","payload":{"type":"task_started"}}
 {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}
