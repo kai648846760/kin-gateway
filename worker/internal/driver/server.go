@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -39,12 +40,53 @@ const (
 	defaultMaxBody = 32 << 20
 	driverVersion  = "native-cli-driver/1"
 	maxCLILine     = 64 << 20
+	// maxRememberedCallerCwd bounds the conversations whose declared working
+	// directory the worker keeps for a later turn that does not repeat it.
+	maxRememberedCallerCwd = 512
 	// maxCLIDiagnostics bounds the CLI output kept for error reporting. The CLI
 	// writes its own failures ("Session ID … is already in use", model errors) as
 	// plain text beside the JSON stream, and without them a non-zero exit is
 	// undiagnosable from the panel.
 	maxCLIDiagnostics = 8 << 10
+	// argvLimit is the largest single argument execve takes: Linux's
+	// MAX_ARG_STRLEN (128 KiB) counts the terminator, and a value past it fails
+	// the start with E2BIG ("argument list too long"). Values near it go to a
+	// file the CLI reads instead.
+	argvLimit = 128<<10 - 4096
 )
+
+// sweepPromptDirs removes prompt directories an earlier worker left behind
+// (it was killed before its sessions stopped). An hour is far longer than a
+// start takes.
+func sweepPromptDirs(configDir string) {
+	entries, err := os.ReadDir(configDir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-time.Hour)
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), ".kin-prompt-") {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(configDir, entry.Name()))
+	}
+}
+
+// isArgTooLong reports the exec failure of an argument over MAX_ARG_STRLEN,
+// on Linux as E2BIG and on macOS as E2BIG/ENAMETOOLONG's message.
+func isArgTooLong(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.E2BIG) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "argument list too long")
+}
 
 type cliRecord struct {
 	value map[string]any
@@ -85,12 +127,47 @@ type cliSession struct {
 	diagnostics []byte
 	// tools is the caller's tool bridge; awaitingTools marks a turn handed
 	// back to the caller at a tool call, whose next request goes on from it.
+	// parkedAt is when that happened (UnixNano, atomic): a caller that never
+	// returns its results must not hold the slot's seat forever.
 	tools         *toolBridge
 	awaitingTools bool
+	parkedAt      int64
 	lastUsed      time.Time
+	// promptDir holds the system prompt / MCP config files this process was
+	// started from when they were too large for argv; it lives as long as the
+	// process (the interactive mode's helper reads them after the start).
+	promptDir string
 	// rateHeaders: the last rate_limit_event, as Anthropic rate-limit headers.
 	rateMu      sync.Mutex
 	rateHeaders map[string]string
+}
+
+// parkWaiting records a turn handed back to the caller at its tool calls. The
+// time is kept so a caller that never returns them cannot hold the seat.
+func (s *cliSession) parkWaiting() {
+	atomic.StoreInt64(&s.parkedAt, time.Now().UnixNano())
+	s.awaitingTools = true
+}
+
+// resumeTurn clears the parked state: the caller's results came back and the
+// turn goes on.
+func (s *cliSession) resumeTurn() {
+	s.awaitingTools = false
+	atomic.StoreInt64(&s.parkedAt, 0)
+}
+
+// parkedFor is how long the turn has waited on the caller (0 when not parked).
+// A process killed mid-turn (a slot restart, an out-of-memory kill) leaves
+// awaitingTools set on a session nobody resumes, so a session with no live
+// process counts as parked since it was last used.
+func (s *cliSession) parkedFor(now time.Time) time.Duration {
+	if !s.awaitingTools {
+		return 0
+	}
+	if since := atomic.LoadInt64(&s.parkedAt); since > 0 {
+		return now.Sub(time.Unix(0, since))
+	}
+	return now.Sub(s.lastUsed)
 }
 
 func (s *cliSession) setRateHeaders(h map[string]string) {
@@ -167,6 +244,9 @@ func (s *cliSession) err() error {
 func (s *cliSession) stop() {
 	s.close.Do(func() {
 		defer s.tools.close()
+		if s.promptDir != "" {
+			defer os.RemoveAll(s.promptDir)
+		}
 		close(s.stopSignal)
 		if s.err() == nil {
 			s.setErr(errSessionStopped)
@@ -221,6 +301,13 @@ type Server struct {
 	// run side by side. Session markers on disk keep the native transcript id
 	// of conversations whose process was let go.
 	sessions map[string]*cliSession
+
+	// callerCwd remembers the working directory a conversation's caller declared
+	// for itself. Claude Code states it on the first turn and not on every one,
+	// so the conversation keeps the one it was started with; a different
+	// directory on a later turn moves the conversation there.
+	callerCwdMu sync.Mutex
+	callerCwd   map[string]string
 
 	// policy is the part of worker.json re-read while running (maintain).
 	policyMu    sync.RWMutex
@@ -305,8 +392,15 @@ func (s *Server) reloadPolicy() {
 	s.policyMu.Unlock()
 }
 
+// parkedLimit bounds how long a turn handed back at a tool call holds its
+// process without the caller returning the results. Claude Code's own MCP call
+// waits 30 minutes (mcpbridge.WaitTimeout); a caller that walked away must not
+// keep the seat past that.
+var parkedLimit = mcpbridge.WaitTimeout + 5*time.Minute
+
 // reapIdle stops Claude Code processes nobody used for the idle TTL. One in a
-// turn or waiting on its caller's tools is never cut; a later request for the
+// turn is never cut; one waiting on its caller's tools is cut only after
+// parkedLimit (a caller that never returns them). A later request for the
 // conversation starts it again (resuming its transcript).
 func (s *Server) reapIdle(now time.Time) {
 	ttl := s.currentPolicy().idleTTL
@@ -316,7 +410,14 @@ func (s *Server) reapIdle(now time.Time) {
 	var idle []*cliSession
 	s.mu.Lock()
 	for key, session := range s.sessions {
-		if session.busy() || session.awaitingTools || now.Sub(session.lastUsed) < ttl {
+		if session.busy() {
+			continue
+		}
+		if session.awaitingTools {
+			if session.parkedFor(now) < parkedLimit {
+				continue
+			}
+		} else if now.Sub(session.lastUsed) < ttl {
 			continue
 		}
 		delete(s.sessions, key)
@@ -347,7 +448,7 @@ func New(cfg config.Config) (*Server, error) {
 	if strings.TrimSpace(cfg.ClaudeExecutable) == "" {
 		return nil, errors.New("claude executable is required")
 	}
-	s := &Server{cfg: cfg, store: credential.NewStore(cfg.CredentialPath), started: time.Now(), active: make(map[string]context.CancelFunc), sessions: make(map[string]*cliSession), policy: policyOf(cfg)}
+	s := &Server{cfg: cfg, store: credential.NewStore(cfg.CredentialPath), started: time.Now(), active: make(map[string]context.CancelFunc), sessions: make(map[string]*cliSession), callerCwd: make(map[string]string), policy: policyOf(cfg)}
 	if info, err := os.Stat(strings.TrimSpace(cfg.ConfigPath)); err == nil && cfg.ConfigPath != "" {
 		s.policyStamp = info.ModTime()
 	}
@@ -533,6 +634,10 @@ type messageEnvelope struct {
 	// OpenAI's Codex CLI, "agy" Google's Antigravity CLI. The last two run in
 	// their interactive mode (kin-worker agent-tui), text only.
 	Agent string `json:"agent"`
+	// CallerCwd is the working directory the caller declared for itself. Tools
+	// run on the caller's machine, so this is the directory the model is told
+	// about; the CLI also runs there when the slot has the path.
+	CallerCwd string `json:"caller_cwd"`
 }
 
 func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
@@ -560,6 +665,9 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := sessionKey(envelope.SessionID, payload, envelope.RequestID) + "#" + conversationFingerprint(payload)
+	// The caller states its working directory on the first turn, not on every
+	// one; the conversation keeps it until the caller declares another.
+	callerCwd := s.callerCwdFor(key, envelope.CallerCwd)
 	maxTokens, err := maxTokensFromPayload(payload)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -580,7 +688,7 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	if cacheTTL == "" {
 		cacheTTL = policy.cacheTTL
 	}
-	options := sessionOptions{model: stringValue(payload["model"]), system: systemPrompt(payload["system"]), maxTokens: maxTokens, tools: tools, names: names, choice: toolChoice(payload), effort: effort, thinkOff: thinkOff, cacheTTL: cacheTTL, display: thinkingDisplayFor(policy.thinkingDisplay, payload), interactive: envelope.CLIMode == cliModeInteractive || agent != "", agent: agent}
+	options := sessionOptions{model: stringValue(payload["model"]), system: requestSystem(payload, callerCwd), maxTokens: maxTokens, tools: tools, names: names, choice: toolChoice(payload), effort: effort, thinkOff: thinkOff, cacheTTL: cacheTTL, display: thinkingDisplayFor(policy.thinkingDisplay, payload), interactive: envelope.CLIMode == cliModeInteractive || agent != "", agent: agent, callerCwd: callerCwd}
 	if agentPrint {
 		options.agentMode = agenttui.ModePrint
 	}
@@ -612,6 +720,9 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	// added beside them are in Claude Code's queue (turn).
 	var deliver func()
 	if answering {
+		// the caller came back for its turn: the seat is in use again, not
+		// abandoned, so its parked clock starts over
+		session.parkWaiting()
 		deliver = func() { session.tools.deliver(results) }
 		if len(rest) > 0 {
 			// words the user added beside the results arrive as a user message
@@ -759,6 +870,9 @@ type sessionOptions struct {
 	agent string
 	// agentMode is the agent's driver: "" its interactive screen, "print" agy's print mode.
 	agentMode string
+	// callerCwd is the conversation's working directory as its caller declared
+	// it. Not part of matches(): it is already in system, which is compared.
+	callerCwd string
 }
 
 // cliModeInteractive is the envelope's cli_mode for Claude Code's interactive mode.
@@ -812,15 +926,28 @@ func (s *Server) sessionFor(key string, options sessionOptions, continuing bool)
 		s.mu.Lock()
 	}
 	// Make room: let go of the least recently used idle conversation. One in a
-	// turn or waiting on its caller's tools is never cut.
+	// turn is never cut. One waiting on its caller's tools is only the second
+	// choice — every process of the slot can be parked at once (each
+	// conversation ends its turn at a tool call), and treating those as
+	// untouchable refused every new request while they sat there (529
+	// slot_busy). A parked conversation's caller that comes back after its
+	// process was let go replays its history in a new one, so cutting the
+	// longest-parked seat costs a resume, not the turn.
 	for len(s.sessions) >= s.maxLive() {
 		victimKey, victim := "", (*cliSession)(nil)
+		victimParked := true
 		for candidateKey, candidate := range s.sessions {
-			if candidate.busy() || candidate.awaitingTools {
+			if candidate.busy() {
 				continue
 			}
-			if victim == nil || candidate.lastUsed.Before(victim.lastUsed) {
-				victimKey, victim = candidateKey, candidate
+			parked := candidate.awaitingTools
+			if victim != nil && parked != victimParked && !parked {
+				// an idle conversation is always the better victim
+				victimKey, victim, victimParked = candidateKey, candidate, false
+				continue
+			}
+			if victim == nil || (parked == victimParked && candidate.lastUsed.Before(victim.lastUsed)) {
+				victimKey, victim, victimParked = candidateKey, candidate, parked
 			}
 		}
 		if victim == nil {
@@ -917,11 +1044,42 @@ func startSession(cfg config.Config, key string, options sessionOptions) (*cliSe
 	// Claude Code's own tools (the caller's arrive over MCP), no MCP servers but
 	// the bridge, no settings, hooks or CLAUDE.md from the slot. As a Claude Subscription bridge runs
 	// it.
+	//
+	// The caller's system prompt and the bridge's MCP config can each be far
+	// larger than one argv element may be (Linux MAX_ARG_STRLEN is 128 KiB, and
+	// fork/exec fails with E2BIG past it: a large agent system prompt is
+	// routine). Claude Code reads both from a file, so past argvLimit they go
+	// to one; the directory goes with the process.
+	sweepPromptDirs(cfg.ClaudeConfigDir)
+	promptDir, err := os.MkdirTemp(cfg.ClaudeConfigDir, ".kin-prompt-")
+	if err != nil {
+		bridge.close()
+		return nil, fmt.Errorf("create the session's prompt directory: %w", err)
+	}
+	fail := func(err error) (*cliSession, error) {
+		bridge.close()
+		_ = os.RemoveAll(promptDir)
+		return nil, err
+	}
 	mcpConfig := `{"mcpServers":{}}`
 	allowed := ""
 	if bridge != nil {
 		mcpConfig = bridge.mcpConfig
 		allowed = "mcp__" + mcpbridge.ServerName
+	}
+	argvFile := func(name, content string) (string, error) {
+		path := filepath.Join(promptDir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			return "", err
+		}
+		return path, nil
+	}
+	if len(mcpConfig) > argvLimit {
+		path, err := argvFile("mcp.json", mcpConfig)
+		if err != nil {
+			return fail(fmt.Errorf("write the MCP config: %w", err))
+		}
+		mcpConfig = path
 	}
 	args := []string{"--print", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
 		"--tools", "", "--strict-mcp-config", "--mcp-config", mcpConfig, "--setting-sources", "", "--permission-mode", "dontAsk"}
@@ -937,7 +1095,21 @@ func startSession(cfg config.Config, key string, options sessionOptions) (*cliSe
 		args = append(args, "--model", model)
 	}
 	if system != "" {
-		args = append(args, "--append-system-prompt", system)
+		flag, value := "--append-system-prompt", system
+		if len(system) > argvLimit {
+			path, err := argvFile("system-prompt.txt", system)
+			if err != nil {
+				return fail(fmt.Errorf("write the system prompt: %w", err))
+			}
+			flag, value = "--append-system-prompt-file", path
+		}
+		args = append(args, flag, value)
+	}
+	// The prompt is rendered on every request, not recorded on the first one and
+	// replayed verbatim on --resume: a caller that changes its system text
+	// between turns must be answered with the text it just sent.
+	if cliAccepts(executable, "--system-prompt-snapshot") {
+		args = append(args, "--system-prompt-snapshot", "off")
 	}
 	args = append(args, thinkingArgs(options.effort, options.thinkOff, options.display)...)
 	// API-key credentials are an official Claude Code configuration mode.  Keep
@@ -946,10 +1118,6 @@ func startSession(cfg config.Config, key string, options sessionOptions) (*cliSe
 	var childCredential credential.Credential
 	if loaded, loadErr := credential.NewStore(cfg.CredentialPath).Status(); loadErr == nil {
 		childCredential = loaded
-	}
-	fail := func(err error) (*cliSession, error) {
-		bridge.close()
-		return nil, err
 	}
 	env := cliEnvironment(cfg, childCredential, options.cacheTTL)
 	cmd := exec.Command(executable, args...)
@@ -963,7 +1131,10 @@ func startSession(cfg config.Config, key string, options sessionOptions) (*cliSe
 		env = append(env, tuiEnv...)
 		cmd = exec.Command(helper, append([]string{claudetui.Command, executable}, args...)...)
 	}
-	cmd.Dir = filepath.Dir(cfg.ClaudeConfigDir)
+	// The CLI runs in the caller's own directory when the slot has that path, so
+	// what it reports as its working directory is the caller's; otherwise in the
+	// slot home. Its system prompt always says which one the caller is in.
+	cmd.Dir = callerWorkdir(options.callerCwd, filepath.Dir(cfg.ClaudeConfigDir))
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
@@ -979,9 +1150,13 @@ func startSession(cfg config.Config, key string, options sessionOptions) (*cliSe
 		return fail(fmt.Errorf("open claude stdin: %w", err))
 	}
 	if err := cmd.Start(); err != nil {
-		return fail(fmt.Errorf("start claude CLI: %w", err))
+		startErr := fmt.Errorf("start claude CLI: %w", err)
+		if isArgTooLong(startErr) {
+			return fail(&requestError{message: "this request's model configuration exceeds what one Claude Code process can be started with: " + startErr.Error()})
+		}
+		return fail(startErr)
 	}
-	session := &cliSession{key: key, nativeID: nativeID, model: model, system: system, maxTokens: maxTokens, effort: options.effort, thinkOff: options.thinkOff, display: options.display, interactive: options.interactive, markerPath: markerPath, resumed: resumed, cmd: cmd, stdin: stdin, events: make(chan cliRecord, 128), done: make(chan struct{}), stopSignal: make(chan struct{}), tools: bridge}
+	session := &cliSession{key: key, nativeID: nativeID, model: model, system: system, maxTokens: maxTokens, effort: options.effort, thinkOff: options.thinkOff, display: options.display, interactive: options.interactive, markerPath: markerPath, resumed: resumed, cmd: cmd, stdin: stdin, events: make(chan cliRecord, 128), done: make(chan struct{}), stopSignal: make(chan struct{}), tools: bridge, promptDir: promptDir}
 	go readStdout(session, stdout)
 	go readStderr(session, stderr)
 	return session, nil
@@ -1088,11 +1263,47 @@ func (s *cliSession) isReady() bool {
 	return s.ready
 }
 
+// callerCwdFor is the working directory a conversation runs in: the one the
+// caller declares now, else the one it declared before. An empty declaration
+// on a later turn does not move the conversation back to the slot home.
+func (s *Server) callerCwdFor(key, declared string) string {
+	declared = strings.TrimSpace(declared)
+	s.callerCwdMu.Lock()
+	defer s.callerCwdMu.Unlock()
+	if s.callerCwd == nil {
+		s.callerCwd = make(map[string]string)
+	}
+	if declared != "" {
+		s.callerCwd[key] = declared
+		// A conversation that never comes back must not grow the map forever.
+		for len(s.callerCwd) > maxRememberedCallerCwd {
+			for candidate := range s.callerCwd {
+				if candidate != key {
+					delete(s.callerCwd, candidate)
+					break
+				}
+			}
+			break
+		}
+		return declared
+	}
+	return s.callerCwd[key]
+}
+
+// forgetCallerCwd drops what a conversation declared once the conversation is
+// gone, so the map does not grow with every conversation the slot has served.
+func (s *Server) forgetCallerCwd(key string) {
+	s.callerCwdMu.Lock()
+	delete(s.callerCwd, key)
+	s.callerCwdMu.Unlock()
+}
+
 func (s *Server) dropSession(session *cliSession) {
 	s.mu.Lock()
 	for key, current := range s.sessions {
 		if current == session {
 			delete(s.sessions, key)
+			s.forgetCallerCwd(key)
 			break
 		}
 	}
@@ -1307,7 +1518,17 @@ func cliInput(payload map[string]any, includeHistory ...bool) (any, error) {
 	lastUser := -1
 	for index := len(messages) - 1; index >= 0; index-- {
 		message, ok := messages[index].(map[string]any)
-		if ok && stringValue(message["role"]) == "user" {
+		if !ok {
+			continue
+		}
+		role := stringValue(message["role"])
+		// A system turn after the caller's user turn is its own environment or a
+		// turn control: it is not a user turn, and it goes into the history as a
+		// note (or nowhere), never into the user turn as words the caller said.
+		if role == "system" || role == "developer" {
+			continue
+		}
+		if role == "user" {
 			lastUser = index
 			break
 		}
@@ -1345,6 +1566,10 @@ func cliInput(payload map[string]any, includeHistory ...bool) (any, error) {
 		role := strings.TrimSpace(stringValue(message["role"]))
 		if role == "" {
 			return nil, &capabilityError{message: fmt.Sprintf("messages[%d] has no role", index)}
+		}
+		// The caller's environment turns are in the system prompt already.
+		if role == "system" || role == "developer" {
+			continue
 		}
 		text, renderErr := renderHistoryContent(message["content"])
 		if renderErr != nil {
@@ -1463,6 +1688,42 @@ func normalizeContent(content any) (any, error) {
 	}
 	return result, nil
 }
+
+// requestSystem is the instructions the CLI starts with: the caller's top-level
+// system, any system turn of its own that is not just its repeated environment
+// report, and the note saying the sandbox is not the caller's machine.
+//
+// Claude Code repeats its environment turn on every request, and an
+// "# Environment update" turn when the directory changes. Those are a report
+// about the caller's machine, not its instructions: they are not put in the
+// system prompt (a prompt that changes every turn would restart the session
+// and lose the conversation), and the request's own system field stays the
+// system prompt of the conversation.
+func requestSystem(payload map[string]any, callerCwd string) string {
+	parts := make([]string, 0, 3)
+	if text := strings.TrimSpace(systemPrompt(payload["system"])); text != "" {
+		parts = append(parts, text)
+	}
+	if messages, ok := payload["messages"].([]any); ok {
+		for _, item := range messages {
+			message, ok := item.(map[string]any)
+			if !ok || isCallerEnvironmentTurn(message) {
+				continue
+			}
+			role := strings.TrimSpace(stringValue(message["role"]))
+			if role != "system" && role != "developer" {
+				continue
+			}
+			// A trailing system turn that carries only the turn's controls is not
+			// instructions; its effort is read by thinkingOptions.
+			if text := strings.TrimSpace(renderSystemTurn(message["content"])); text != "" {
+				parts = append(parts, text)
+			}
+		}
+	}
+	return systemWithCallerEnvironment(strings.Join(parts, "\n\n"), callerCwd)
+}
+
 func systemPrompt(value any) string {
 	if text, ok := value.(string); ok {
 		return text

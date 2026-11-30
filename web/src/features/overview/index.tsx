@@ -235,7 +235,7 @@ export function OverviewPage() {
             />
           </div>
 
-          <TrafficOps ops={ops} showModels kinds={kinds} />
+          <TrafficOps ops={ops} showModels kinds={kinds} vms={vms} />
 
           <ErrorCollectionSummary
             collection={ops?.error_collection}

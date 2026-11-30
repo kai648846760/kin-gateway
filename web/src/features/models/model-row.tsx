@@ -100,6 +100,9 @@ export function ModelRow({
   const priceSource = pricing?.source ?? null
   const claude = platform === 'anthropic'
   const openai = platform === 'openai'
+  // Antigravity: the account's own models. No Claude thinking / max_tokens knobs,
+  // no Codex catalog facts — only the switch, the family and the price.
+  const agy = platform === 'agy'
   const facts = openai ? catalogFacts(model) : null
   const fast =
     !openai || /-fast$/i.test(model.id) ? null : fastAliasState(model)
@@ -173,7 +176,9 @@ export function ModelRow({
             <span
               className='min-w-0 truncate font-mono text-xs tabular-nums'
               title={
-                claude ? 'input / output / cache read，每 1M token' : undefined
+                claude || agy
+                  ? 'input / output / cache read，每 1M token'
+                  : undefined
               }
             >
               {openai ? fmtOpenaiRates(price) : fmtBaseRates(price)}
@@ -195,6 +200,20 @@ export function ModelRow({
 
           {facts ? (
             <OpenaiCardMetrics facts={facts} />
+          ) : agy ? (
+            <div className='grid grid-cols-2 gap-1.5 text-xs'>
+              <Metric label='系列' value={String(model.family || '—')} />
+              <Metric
+                label='上下文'
+                value={
+                  Number(caps.context_window || 0)
+                    ? win.native1m
+                      ? `${win.text} 能力`
+                      : win.text
+                    : '账号目录未给出'
+                }
+              />
+            </div>
           ) : (
             <div className='grid grid-cols-2 gap-1.5 text-xs'>
               <Metric
@@ -284,7 +303,7 @@ export function ModelRow({
         <div className='grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]'>
           <section className='space-y-4'>
             <Panel
-              title={claude ? '模型覆写' : '目录'}
+              title={claude ? '模型覆写' : agy ? '模型' : '目录'}
               icon={<SlidersHorizontal className='size-4' />}
             >
               <EditorRow label='对外启用'>
@@ -331,6 +350,15 @@ export function ModelRow({
                     />
                   </div>
                 </>
+              ) : agy ? (
+                <div className='space-y-3'>
+                  <p className='text-xs leading-5 text-muted-foreground'>
+                    模型列表来自槽位账号自己的{' '}
+                    <span className='font-mono'>agy models</span>
+                    ，随账号变化；这里只控制网关是否对外列出它。请求由 agy
+                    自己发出，不经过 Claude 的 thinking / max_tokens 整流。
+                  </p>
+                </div>
               ) : (
                 <div className='space-y-3'>
                   <p className='text-xs leading-5 text-muted-foreground'>
@@ -506,7 +534,7 @@ export function ModelRow({
               icon={<BadgeDollarSign className='size-4' />}
               compact
             >
-              {claude ? (
+              {claude || agy ? (
                 <>
                   <Fact label='来源' value={priceSourceLabel(priceSource)} />
                   <Fact
@@ -528,7 +556,15 @@ export function ModelRow({
             </Panel>
 
             <Panel title='能力' icon={<Gauge className='size-4' />} compact>
-              {facts ? (
+              {agy ? (
+                <>
+                  <Fact label='系列' value={String(model.family || '—')} />
+                  <Fact
+                    label='目录状态'
+                    value={live ? '对外可见' : '未进入目录'}
+                  />
+                </>
+              ) : facts ? (
                 <OpenaiCapabilityFacts facts={facts} live={live} />
               ) : (
                 <>

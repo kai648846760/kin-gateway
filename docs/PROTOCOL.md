@@ -28,7 +28,7 @@ worker 只接受带 `X-Kin-Internal-Token`（或兼容的 `X-Internal-Token`）�
 | `POST` | `/internal/v1/messages/count_tokens` | 当前返回 `unsupported_capability` |
 | `GET` | `/internal/oauth/usage`、`/internal/oauth/profile` | 当前返回 `unsupported_capability`；额度只被动记录已完成响应 |
 
-请求 body 是内部 envelope：`{ body, request_id, session_id, stream }`。`body` 保存控制面完成的 Anthropic 结构。worker 不把工具调用拼成 prompt；遇到尚未桥接的外部工具能力时返回明确错误。
+请求 body 是内部 envelope：`{ body, request_id, session_id, stream, caller_cwd? }`。`body` 保存控制面完成的 Anthropic 结构；`caller_cwd` 是调用方声明的、它自己机器上的工作目录（见下文「调用方的工作目录」）。worker 不把工具调用拼成 prompt；遇到尚未桥接的外部工具能力时返回明确错误。
 
 ## 原生会话
 
@@ -40,10 +40,24 @@ CLI 启动参数固定为官方公开选项：
 --print --input-format stream-json --output-format stream-json
 --include-partial-messages --verbose
 --permission-mode dontAsk
---setting-sources user,project,local
+--setting-sources ""
 ```
 
 模型和调用方明确提供的 system 文本可作为 `--model`、`--append-system-prompt` 传入；网关不会添加“你是 Claude Code”、billing、CCH、Stainless/UA 或其它身份文本。
+
+`--system-prompt-snapshot off` 在 CLI 支持该参数时总会传入（启动前用 `claude --help` 探测一次并缓存）。默认的 `on` 会在 `--resume` 时原样重放第一次请求记录下的 system，调用方之后改动的 system 就静默不生效；`off` 让每次请求都按当次内容渲染，同一会话里改 system 才真的改得动。
+
+## 调用方的工作目录
+
+调用方的工具跑在调用方自己的机器上，槽位只是执行 CLI 进程的沙箱，它看到的 `/home/kincli` 之类路径不是调用方的目录。控制面从请求里提取调用方自己声明的工作目录，作为 envelope 的 `caller_cwd` 传给 worker：
+
+- 来源按顺序：顶层 `system` 文本、随后各条 `role: "system"`/`"developer"` 消息（Claude Code 会在用户轮之后发一条 `# Environment` / `# Environment update` 报告），支持 `<cwd>…</cwd>`、`Primary working directory:`、`Working directory:` 三种写法；第一个通过校验的值生效。
+- 只接受绝对路径（POSIX、盘符、UNC），拒绝控制字符、标记文本、HTML 实体和超过 512 字节的值；脱敏后重新校验，脱敏改坏的路径直接丢弃。
+- worker 在 system 末尾追加一段说明：工具跑在调用方的机器上，槽位里的目录、系统、shell 都不是调用方的，并写出调用方的工作目录。调用方没声明时不追加。
+- CLI 进程的 `cmd.Dir` 用调用方的目录——仅当槽位里恰好存在这个绝对路径目录时；不存在就用槽位 home，绝不创建该目录。
+- 会话记住第一次声明过的目录，后续没重复声明的轮次沿用（有上限，会话释放时清除）；只有重新声明另一个目录才移动。
+
+Claude Code 每轮重复发送的那条环境报告不进入 system：它是调用方的状态描述，不是指令，而且每轮变化会重启会话、打断缓存。
 
 ## 凭据与环境
 

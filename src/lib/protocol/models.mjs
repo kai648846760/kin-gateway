@@ -16,6 +16,7 @@ import {
 import { hasClaudeCode1mSuffix, stripClaudeCode1mSuffix } from './context-1m.mjs'
 import { isGptSeriesId } from './gpt-ids.mjs'
 import { listGptFastAliases, listGptPolicyModels, listImageToolModels } from './gpt-model-policy.mjs'
+import { agyPublicId, isAgyModelEnabled } from './agy-model-policy.mjs'
 
 const FAMILY_ALIASES = new Map([
   ['sonnet', 'sonnet'],
@@ -109,11 +110,7 @@ function listImagePublicModels() {
 export const DEFAULT_AGY_MODELS = Object.freeze(['gemini-3.1-pro-low'])
 
 /** Public id of an agy model: Gemini as is; agy's Claude / GPT-OSS models as agy/<id> (those names route elsewhere). */
-export function agyPublicModelId(id) {
-  const s = String(id || '').trim()
-  if (!s) return ''
-  return /^gemini-/i.test(s) ? s : `agy/${s}`
-}
+export const agyPublicModelId = agyPublicId
 
 function listAgyPublicModels(ids = []) {
   const seen = new Set()
@@ -122,6 +119,8 @@ function listAgyPublicModels(ids = []) {
     const id = agyPublicModelId(raw)
     if (!id || seen.has(id)) continue
     seen.add(id)
+    // The admin can hide a model the account still lists (模型页的 Antigravity 页).
+    if (!isAgyModelEnabled(id)) continue
     out.push({ id, object: 'model', type: 'model', display_name: id, owned_by: 'google', created: 0 })
   }
   return out

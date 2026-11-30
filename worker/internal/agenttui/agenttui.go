@@ -173,13 +173,23 @@ type shim struct {
 	accountInfo map[string]string
 }
 
-// Run is the subcommand.
+// Run is the subcommand. Its one argument is the spec as JSON, or as @path to
+// a file holding it: a caller's system prompt can make the JSON far larger
+// than one argv element may be (Linux MAX_ARG_STRLEN is 128 KiB).
 func Run(args []string) error {
 	if len(args) != 1 {
 		return errors.New("usage: kin-worker " + Command + " <spec json>")
 	}
+	raw := args[0]
+	if path, ok := strings.CutPrefix(raw, "@"); ok && path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("agent-tui spec: %w", err)
+		}
+		raw = string(data)
+	}
 	var spec Spec
-	if err := json.Unmarshal([]byte(args[0]), &spec); err != nil {
+	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
 		return fmt.Errorf("agent-tui spec: %w", err)
 	}
 	return run(spec, os.Stdin, os.Stdout, true)

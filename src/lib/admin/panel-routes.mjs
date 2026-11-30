@@ -91,6 +91,14 @@ import {
 } from '../protocol/gpt-model-policy.mjs'
 import { refreshCodexAccessToken } from '../protocol/codex-models.mjs'
 import {
+  agyPolicyView,
+  agyPublicId,
+  isAgyModelEnabled,
+  listAgyPolicyModels,
+  resetAgyModelPolicy,
+  saveAgyModelPolicy,
+} from '../protocol/agy-model-policy.mjs'
+import {
   defaultSeedPolicy,
   isTelemetryEnabled,
   seedTelemetryContract,
@@ -6177,6 +6185,30 @@ export function createPanelHandler(ctx) {
       if (req.method === 'GET' && p === '/api/panel/usage') {
         return json(res, 200, panel.buildUsage({ accountQuota, cfg, requestLog }))
       }
+      // An agy slot's model list is its account's (`agy models` inside the slot);
+      // the policy store only keeps the admin's switches for those ids.
+      const agyLiveModels = () => {
+        const ids = new Map()
+        for (const vm of listVms(cfg.paths.project)) {
+          if (!isAgyVm(vm) || !vm.has_token) continue
+          for (const model of vm.agent_models || []) {
+            if (model?.id && !ids.has(model.id)) ids.set(model.id, model)
+          }
+        }
+        return [...ids.values()]
+      }
+      const agyPayload = () => {
+        const live = agyLiveModels()
+        const names = new Map(live.map((m) => [agyPublicId(m.id), m.name]))
+        const models = live.length
+          ? listAgyPolicyModels(live.map((m) => m.id)).map((m) => ({
+              ...m,
+              display_name: names.get(m.id) || m.display_name || m.id,
+            }))
+          : listAgyPolicyModels()
+        return { policy: agyPolicyView(live), models, effective: models.filter((m) => isAgyModelEnabled(m.id)), platform: 'agy' }
+      }
+
       // GET /api/panel/models
       if (req.method === 'GET' && p === '/api/panel/models') {
         return json(res, 200, panel.ok(await fetchWorkerModels()))
@@ -6198,6 +6230,9 @@ export function createPanelHandler(ctx) {
               platform: 'openai',
             }),
           )
+        }
+        if (platform === 'agy' || platform === 'google' || platform === 'antigravity' || platform === 'gemini') {
+          return json(res, 200, panel.ok(agyPayload()))
         }
         const pol = getModelPolicy()
         return json(
@@ -6228,6 +6263,10 @@ export function createPanelHandler(ctx) {
               platform: 'openai',
             }),
           )
+        }
+        if (platform === 'agy' || platform === 'google' || platform === 'antigravity' || platform === 'gemini') {
+          saveAgyModelPolicy(body.policy || body)
+          return json(res, 200, panel.ok(agyPayload()))
         }
         const saved = saveModelPolicy(body.policy || body)
         seedModelCatalog()
@@ -6261,6 +6300,10 @@ export function createPanelHandler(ctx) {
               platform: 'openai',
             }),
           )
+        }
+        if (platform === 'agy' || platform === 'google' || platform === 'antigravity' || platform === 'gemini') {
+          resetAgyModelPolicy()
+          return json(res, 200, panel.ok(agyPayload()))
         }
         const saved = resetModelPolicy()
         seedModelCatalog()
@@ -6302,7 +6345,11 @@ export function createPanelHandler(ctx) {
       // POST /api/panel/model-policy/sync-codex — ChatGPT GPT catalog via a Codex OAuth slot
       // GET /api/panel/pricing — effective price catalog for the pricing tab
       if (req.method === 'GET' && p === '/api/panel/pricing') {
-        return json(res, 200, panel.ok(buildPricing({ requestLog })))
+        // agy 模型来自账号，不在 Claude / GPT 策略里：把它们的 id 带上才能定价
+        const agyIds = listVms(cfg.paths.project)
+          .filter((vm) => isAgyVm(vm))
+          .flatMap((vm) => (vm.agent_models || []).map((m) => m.id))
+        return json(res, 200, panel.ok(buildPricing({ requestLog, agyIds })))
       }
       // PUT /api/panel/pricing/overrides { key, price|null }
       if (req.method === 'PUT' && p === '/api/panel/pricing/overrides') {

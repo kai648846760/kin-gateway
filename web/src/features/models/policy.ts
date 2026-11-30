@@ -1,4 +1,4 @@
-export type ModelPlatform = 'anthropic' | 'openai'
+export type ModelPlatform = 'anthropic' | 'openai' | 'agy'
 export type Pass1mMode = 'true' | 'false' | 'inherit'
 export type BetaFilter = 'all' | 'pass' | 'strip' | 'inherit'
 export type CatalogMode =

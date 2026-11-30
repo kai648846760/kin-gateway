@@ -14,6 +14,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { EmptyState } from '@/components/empty-state'
 import { PageHeader } from '@/components/page-header'
 import { QueryGate } from '@/components/query-gate'
+import { modelsQueryOptions } from '@/features/models/queries'
+import { vmsListQueryOptions } from '@/features/vm/queries'
+import { platformLabelOf, vmKindOf } from '@/lib/vm-kind'
 import {
   modelPolicyQueryOptions,
   pricingQueryOptions,
@@ -57,6 +60,23 @@ export function ModelsPage() {
     useState<ModelPlatform>('anthropic')
   const q = useQuery(modelPolicyQueryOptions(catalogPlatform))
   const pricingQ = useQuery(pricingQueryOptions())
+  // 有哪种槽位就出哪一页：Claude 恒有，Codex / Antigravity 只在装了这类槽位时出现。
+  const vmsQ = useQuery(vmsListQueryOptions())
+  const platforms = useMemo<ModelPlatform[]>(() => {
+    const kinds = new Set((vmsQ.data?.items || []).map(vmKindOf))
+    kinds.add('claude')
+    return (['claude', 'codex', 'agy'] as const)
+      .filter((kind) => kinds.has(kind))
+      .map((kind) =>
+        kind === 'codex' ? 'openai' : kind === 'agy' ? 'agy' : 'anthropic'
+      )
+  }, [vmsQ.data?.items])
+  // 槽位删光后要能退出已选中的页（platforms 由 useMemo 稳定，依赖它不会每帧触发）
+  useEffect(() => {
+    if (platforms.length && !platforms.includes(catalogPlatform)) {
+      setCatalogPlatform(platforms[0])
+    }
+  }, [platforms, catalogPlatform])
   const [draft, setDraft] = useState<ModelPolicy>(() => hydratePolicy(null))
   const [savedSnap, setSavedSnap] = useState('')
   const [qtext, setQtext] = useState('')
@@ -109,16 +129,21 @@ export function ModelsPage() {
   })
 
   const save = useMutation({
-    mutationFn: () =>
+    mutationFn: (body?: { policy: ModelPolicy; platform: ModelPlatform }) =>
       api('/api/panel/model-policy', {
         method: 'PUT',
-        body: JSON.stringify({ policy: draft, platform: catalogPlatform }),
+        body: JSON.stringify(body || { policy: draft, platform: catalogPlatform }),
       }),
-    onSuccess: async () => {
+    onSuccess: async (_data, body) => {
       toast.success('模型策略已保存')
-      await qc.invalidateQueries({
-        queryKey: modelPolicyQueryOptions(catalogPlatform).queryKey,
-      })
+      await Promise.all([
+        qc.invalidateQueries({
+          queryKey: modelPolicyQueryOptions(catalogPlatform).queryKey,
+        }),
+        // /v1/models 与接入条跟着开关变
+        qc.invalidateQueries({ queryKey: modelsQueryOptions().queryKey }),
+      ])
+      if (body?.platform === 'agy') setSavedSnap(JSON.stringify(body.policy))
     },
     onError: (error: Error) => toast.error(error.message),
   })
@@ -206,6 +231,15 @@ export function ModelsPage() {
     })
   }
 
+  // Antigravity 页的开关直接落库：账号的模型列表随时会变，不攒草稿。
+  function toggleAgyModel(id: string, on: boolean) {
+    const next = cloneJson(draft)
+    next.models = next.models || {}
+    next.models[id] = { ...(next.models[id] || {}), enabled: on }
+    setDraft(next)
+    save.mutate({ policy: next, platform: 'agy' })
+  }
+
   function requestExpand(id: string) {
     if (expanded && expanded !== id && dirty) {
       const ok = window.confirm(
@@ -261,13 +295,18 @@ export function ModelsPage() {
 
   const claudePool = catalogPlatform === 'anthropic'
   const openaiPool = catalogPlatform === 'openai'
+  const agyPool = catalogPlatform === 'agy'
   const imageTools = q.data?.image_tools || []
   const poolTitle = claudePool
     ? 'Claude 官方模型矩阵'
-    : 'GPT / Codex 官方模型矩阵'
+    : openaiPool
+      ? 'GPT / Codex 官方模型矩阵'
+      : 'Antigravity 账号模型'
   const poolHint = claudePool
     ? 'Claude 号池。同一会话只占一个 VM session 窗口。'
-    : 'GPT 号池。粘性独立，不占用 Claude 原生 session 槽。'
+    : openaiPool
+      ? 'GPT 号池。粘性独立，不占用 Claude 原生 session 槽。'
+      : 'gemini-* 与其他 agy 模型（写成 agy/<模型名>）。列表来自槽位账号自己的 agy models，这里只决定是否对外列出。'
 
   return (
     <PageHeader
@@ -352,18 +391,29 @@ export function ModelsPage() {
                     <Tabs
                       value={catalogPlatform}
                       onValueChange={(value) => {
-                        if (value === 'anthropic' || value === 'openai') {
+                        if (
+                          value === 'anthropic' ||
+                          value === 'openai' ||
+                          value === 'agy'
+                        ) {
                           switchPlatform(value)
                         }
                       }}
                     >
                       <TabsList aria-label='模型平台'>
-                        <TabsTrigger
-                          value='anthropic'
-                          className='cursor-pointer px-4'
-                        >
-                          Anthropic
-                        </TabsTrigger>
+                        {platforms.map((platform) => (
+                          <TabsTrigger
+                            key={platform}
+                            value={platform}
+                            className='cursor-pointer px-4'
+                          >
+                            {platform === 'anthropic'
+                              ? 'Anthropic'
+                              : platformLabelOf(
+                                  platform === 'openai' ? 'codex' : 'agy'
+                                )}
+                          </TabsTrigger>
+                        ))}
                       </TabsList>
                     </Tabs>
                     <div className='max-w-3xl space-y-1'>
@@ -391,6 +441,12 @@ export function ModelsPage() {
                           : all.filter((m) => !effectiveIds.has(m.id)).length
                       }
                     />
+                    {agyPool ? (
+                      <p className='col-span-2 text-[11px] leading-5 text-muted-foreground sm:col-span-4'>
+                        账号模型 {all.length} 个 · 对外 {effectiveIds.size}{' '}
+                        个。列表为空时先在 Antigravity 槽位的「账号」页登录。
+                      </p>
+                    ) : null}
                   </div>
                 </div>
               </section>
@@ -502,7 +558,9 @@ export function ModelsPage() {
                       ? '无匹配模型。改搜索或筛选条件。'
                       : claudePool
                         ? '暂无模型配置。可先同步 Worker 目录。'
-                        : '暂无 GPT 模型。可先同步 GPT 目录。'
+                        : openaiPool
+                          ? '暂无 GPT 模型。可先同步 GPT 目录。'
+                          : '暂无 Antigravity 模型。先在 Antigravity 槽位的「账号」页登录，槽位会列出账号自己的模型。'
                   }
                 />
               ) : (
@@ -518,9 +576,11 @@ export function ModelsPage() {
                       platform={catalogPlatform}
                       onToggleOpen={() => requestExpand(m.id)}
                       onToggleEnabled={(on) =>
-                        patchModel(m.id, (rec) => {
-                          rec.enabled = on
-                        })
+                        agyPool
+                          ? toggleAgyModel(m.id, on)
+                          : patchModel(m.id, (rec) => {
+                              rec.enabled = on
+                            })
                       }
                       onModel={(fn) => patchModel(m.id, fn)}
                       onParam={(key, value) => setParam(m.id, key, value)}

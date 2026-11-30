@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased
+## 2.1.30 — 2026-11-30 · 调用方的工作目录与 system 提示词真正生效；Codex / Antigravity 槽位
 
-Codex 与 Antigravity 槽位（开发机验证中）。
+- **API 调用时模型看到的是槽内目录、改 system 不生效**:调用方自己的工作目录以前在控制面就被丢掉了,worker 一律在槽内 home(`/home/kincli`)启动官方 CLI,调用方每轮发的 `# Environment … Primary working directory: …` 也被当成闲聊历史忽略,所以模型回答「我的工作目录是 /home/kincli」。现在控制面从请求里提取调用方自己声明的工作目录(Claude Code 的环境报告、`<cwd>` 标记、`Working directory:` 三种写法,只接受绝对路径,拒绝控制字符、标记文本、HTML 实体和超 512 字节的值,脱敏后重新校验),作为 `caller_cwd` 传给槽内 worker;worker 在 system 末尾追加一段说明——工具跑在调用方机器上、槽位里的目录/系统/shell 都不是调用方的,并写出调用方的工作目录。槽位里恰好存在该目录时 CLI 也在那里启动(不会凭空创建目录),会话记住首轮声明的目录,后续没重复声明的轮次沿用。
+- **同一会话里改 system 不生效**:`--append-system-prompt` 只是追加,而且 CLI 的 `--system-prompt-snapshot` 默认 `on`,`--resume` 时会把第一次请求记录下的 system 原样重放。现在启动前探测 `claude --help`,支持就传 `--system-prompt-snapshot off`,每次请求都按当次内容渲染(不支持的旧版 CLI 不会收到未知参数)。
+- **超长 system 提示词会让整个号池失败**:超过 Linux 单个参数上限(128 KiB)的 system 以前整段放进命令行,`fork/exec` 直接报「argument list too long」,被当成上游故障在号池里重试,把其它账号一起拖下水。现在超过 124 KiB 的 system 走 `--append-system-prompt-file`(超大的 `--mcp-config` 同样落文件),真正的 E2BIG 返回 400 而不是重试。
+- **卡在工具调用上的会话会把槽位占死**:等调用方回传工具结果的会话以前不受空闲回收,5 个这样的会话就把槽位占满,新请求一律 529。现在这类会话也计入回收(等待上限之后释放,调用方回来时重放历史),槽位满时先腾出空闲会话。
+- 系统页「一次请求里的 system 从哪来」新增「调用方的工作目录」一节,并说明 system 快照已关闭、大 system 会改走 `--append-system-prompt-file`。
 
 - **推理驱动统一命名，TUI 模式是所有槽位的默认**：交互模式统一叫「TUI 模式」，-p 模式统一叫「CLI 模式」，直连接口叫「API 模式」，推理驱动页、日志、虚拟机页标签都用同样的名字（TUI / CLI / API）。Claude Code：TUI / CLI；Codex：TUI（默认）/ API；Antigravity：TUI（默认）/ CLI。
 - **TUI 模式能用工具和图片了**：调用方的工具经 MCP 交给槽内的 Codex CLI / agy，模型发起调用时交还给调用方（tool_use），调用方回传结果后同一轮接着回答；图片在 Codex 里作为附件贴入（模型直接看到图片），agy 存到会话目录让它查看；对话历史里的工具调用和结果也能重放。agy 自带的执行命令、改文件、浏览器等工具仍由钩子拒绝，Codex 自带的工具仍关闭。

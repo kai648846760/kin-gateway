@@ -136,7 +136,26 @@ func startAgentSession(cfg config.Config, key string, options sessionOptions) (*
 	if err != nil {
 		return fail(err)
 	}
-	cmd := exec.Command(helper, agenttui.Command, string(encoded))
+	// The caller's system prompt is part of the spec, and one argv element may
+	// not exceed 128 KiB (MAX_ARG_STRLEN): past argvLimit the spec goes to a
+	// file the subcommand reads. It is removed once the agent has it.
+	specArg, specDir := string(encoded), ""
+	if len(encoded) > argvLimit {
+		dir, dirErr := os.MkdirTemp(agentHome(cfg), ".kin-spec-")
+		if dirErr != nil {
+			return fail(fmt.Errorf("create the %s spec directory: %w", options.agent, dirErr))
+		}
+		path := filepath.Join(dir, "spec.json")
+		if err := os.WriteFile(path, encoded, 0o600); err != nil {
+			_ = os.RemoveAll(dir)
+			return fail(fmt.Errorf("write the %s spec: %w", options.agent, err))
+		}
+		specArg, specDir = "@"+path, dir
+	}
+	cmd := exec.Command(helper, agenttui.Command, specArg)
+	// The agent's own screen stays in the slot (its scratch folder is where it
+	// writes its instructions and skills); the caller's directory is named in
+	// the instructions it is given, never mounted.
 	cmd.Dir = home
 	cmd.Env = agentEnvironment(cfg, home)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -153,11 +172,16 @@ func startAgentSession(cfg config.Config, key string, options sessionOptions) (*
 		return fail(fmt.Errorf("open %s stdin: %w", options.agent, err))
 	}
 	if err := cmd.Start(); err != nil {
-		return fail(fmt.Errorf("start %s: %w", options.agent, err))
+		_ = os.RemoveAll(specDir)
+		startErr := fmt.Errorf("start %s: %w", options.agent, err)
+		if isArgTooLong(startErr) {
+			return fail(&requestError{message: "this request's model configuration exceeds what one agent process can be started with: " + startErr.Error()})
+		}
+		return fail(startErr)
 	}
 	session := &cliSession{key: key, nativeID: nativeID, model: options.model, system: options.system, maxTokens: options.maxTokens,
 		effort: options.effort, interactive: true, agent: options.agent, agentMode: options.agentMode, tools: bridge, cmd: cmd, stdin: stdin,
-		events: make(chan cliRecord, 128), done: make(chan struct{}), stopSignal: make(chan struct{})}
+		events: make(chan cliRecord, 128), done: make(chan struct{}), stopSignal: make(chan struct{}), promptDir: specDir}
 	go readStdout(session, stdout)
 	go readStderr(session, stderr)
 	return session, nil

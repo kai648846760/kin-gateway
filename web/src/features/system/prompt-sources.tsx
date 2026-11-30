@@ -37,7 +37,19 @@ const LAYERS: Layer[] = [
         请求里的 <code className='font-mono text-xs'>system</code>{' '}
         文本块按顺序拼成一段，通过官方参数{' '}
         <code className='font-mono text-xs'>--append-system-prompt</code>{' '}
-        追加在官方提示词之后。
+        追加在官方提示词之后；超过命令行长度上限时改走
+        <code className='font-mono text-xs'>--append-system-prompt-file</code>
+        。之后还会追加一段固定说明：工具跑在调用方自己的机器上，槽位里的工作目录和系统不是调用方的。
+      </>
+    ),
+  },
+  {
+    title: '调用方的工作目录',
+    body: (
+      <>
+        客户端自己声明的工作目录（Claude Code 的 <code className='font-mono text-xs'># Environment</code>{' '}
+        报告或 <code className='font-mono text-xs'>&lt;cwd&gt;</code>{' '}
+        标记）会写进上面那段说明；槽位里恰好有这个目录时，CLI 进程也在那里启动。调用方没声明时不写，也不会凭空造目录。
       </>
     ),
   },
@@ -105,7 +117,8 @@ export function PromptSourcesCard() {
             <Info className='mt-0.5 size-3.5 shrink-0' aria-hidden />
             <span>
               如果客户端本身就是 Claude Code，它自带的系统提示词也会当作客户端
-              system 追加进来，相当于官方提示词带了两份。可以把它粘到右边测一下实际多出多少。
+              system 追加进来，相当于官方提示词带了两份。可以把它粘到右边测一下实际多出多少。同一会话里改 system
+              会真的生效：CLI 的 system 快照已关掉，不会再用第一次请求的旧版本。
             </span>
           </p>
           <p className='flex gap-2'>

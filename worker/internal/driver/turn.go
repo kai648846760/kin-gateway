@@ -377,7 +377,7 @@ func (s *cliSession) turn(ctx context.Context, input any, deliver func(), effort
 			// Code calls MCP tools one at a time, so waiting for all of them to
 			// park would wait forever (deliver answers the rest later).
 			if len(s.tools.waiting()) > 0 && state.stopReason == "tool_use" && len(state.openBlocks) == 0 && len(state.toolOrder) > 0 {
-				s.awaitingTools = true
+				s.parkWaiting()
 				return state.finish("tool_use")
 			}
 			// An agent's interactive screen streams no tool_use: its calls
@@ -386,7 +386,7 @@ func (s *cliSession) turn(ctx context.Context, input any, deliver func(), effort
 				if err := state.parkedToolUse(waiting); err != nil {
 					return nil, err
 				}
-				s.awaitingTools = true
+				s.parkWaiting()
 				return state.finish("tool_use")
 			}
 			settle = time.After(150 * time.Millisecond)
@@ -442,7 +442,7 @@ func (s *cliSession) turn(ctx context.Context, input any, deliver func(), effort
 					return nil, s.cliResultError(value)
 				}
 				s.markReady()
-				s.awaitingTools = false
+				s.resumeTurn()
 				if len(state.blocks) == 0 && state.lastAssistant != nil {
 					// The CLI printed the reply without partial events (an old
 					// binary): fall back to the whole message.

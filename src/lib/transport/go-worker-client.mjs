@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { prepareCliNodeRequest } from '../protocol/kernel-request.mjs'
+import { extractCallerCwd, validateCallerCwd } from '../protocol/caller-cwd.mjs'
 import { officialMessagesBody } from '../protocol/anthropic-messages.mjs'
 import { canRefreshCredential, credentialModeFromOauth, isApiKeyMode } from '../oauth/credential-mode.mjs'
 import {
@@ -576,13 +577,22 @@ export async function workerEnvelope({
     repaired,
     dropSampling,
   })
+  const callerCwd = extractCallerCwd(body) || extractCallerCwd(prepared.gated)
   const redaction = await redactionContext({ routing, exec, redactionPrincipal, redactionSession })
+  // The caller's own working directory (tools run on its machine, not in the
+  // slot). It travels beside the body so the worker can quote it and, when the
+  // slot has that path, run the CLI there. It is masked like the system text it
+  // was read from: a path can carry a user name.
+  //
   // Mask the separated path with the same policy as the original system text.
-  const masked = redaction ? await maskJson({ body: prepared.gated }, redaction) : null
+  const separated = callerCwd ? { body: prepared.gated, caller_cwd: callerCwd } : { body: prepared.gated }
+  const masked = redaction ? await maskJson(separated, redaction) : null
   const gated = redaction ? masked.body : prepared.gated
+  const outgoingCwd = redaction ? validateCallerCwd(masked.caller_cwd) : callerCwd
   const finalized = sealPreparedPayload(prepared, gated)
   const envelope = {
     ...(requestContext ? { request_context: requestContext } : {}),
+    ...(outgoingCwd ? { caller_cwd: outgoingCwd } : {}),
     body: finalized.body,
     ...(String(sessionId || nativeSessionIdFromBody(finalized.body)).trim()
       ? { session_id: String(sessionId || nativeSessionIdFromBody(finalized.body)).trim() }
@@ -617,8 +627,11 @@ async function redactionContext({ routing, exec, redactionPrincipal, redactionSe
 }
 
 async function preparePrebuiltEnvelope(envelope, redaction, messages) {
-  // A prebuilt (e.g. Codex) envelope has no trusted Messages-side cwd source.
-  const { caller_cwd: _callerCwd, ...out } = envelope
+  // A prebuilt (e.g. Codex) envelope has no trusted Messages-side cwd source
+  // beyond the caller's own text: a caller_cwd field is read only after the
+  // same validation the Messages path applies, and never taken from the body.
+  const { caller_cwd: rawCwd, ...out } = envelope
+  const callerCwd = validateCallerCwd(rawCwd) || extractCallerCwd(out.body) || null
   if (messages) {
     out.body = prepareCliNodeRequest(out.body, { requestContext: out.request_context || null })
     if (out.headers && typeof out.headers === 'object') {
@@ -631,7 +644,13 @@ async function preparePrebuiltEnvelope(envelope, redaction, messages) {
     const { caller_cwd: _bodyCwd, ...body } = out.body
     out.body = body
   }
-  if (redaction && out.body) out.body = await maskJson(out.body, redaction)
+  // Mask the separated path with the same policy as the original system text.
+  const separated = callerCwd ? { body: out.body, caller_cwd: callerCwd } : { body: out.body }
+  const masked = redaction ? await maskJson(separated, redaction) : null
+  if (masked) out.body = masked.body
+  const cwd = callerCwd ? validateCallerCwd(masked?.caller_cwd ?? callerCwd) : null
+  if (cwd) out.caller_cwd = cwd
+  else delete out.caller_cwd
   return out
 }
 

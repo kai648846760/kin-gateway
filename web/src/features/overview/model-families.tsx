@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { OpsModelRow } from '@/types/panel-overview'
-import type { VmKind } from '@/lib/vm-kind'
+import type { Vm } from '@/types/panel-vm'
+import { vmKindOf, type VmKind } from '@/lib/vm-kind'
 import { fmtMs, fmtNum } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -33,6 +34,42 @@ export type FamilyRow = {
   errors: number
   avg_first_token_ms: number | null
   avg_duration_ms: number | null
+}
+
+/** 公开模型名：agy 槽账号自己的 Claude / GPT-OSS 模型写成 agy/<id>。 */
+function publicModelId(kind: VmKind, id: string): string {
+  const s = String(id || '')
+  if (kind !== 'agy' || !s || /^gemini-/i.test(s) || /^agy\//i.test(s)) return s
+  return `agy/${s}`
+}
+
+/**
+ * 窗口内还没有请求时，列出这类槽位账号自己的模型（请求 / 错误留空）。
+ * 只列 Codex / Antigravity：它们的模型名由账号决定，光看空表看不出能调什么；
+ * Claude 的家族是固定的，空表就是空表。
+ */
+function accountRows(vms: Vm[], kind: VmKind): FamilyRow[] {
+  if (kind === 'claude') return []
+  const seen = new Set<string>()
+  const out: FamilyRow[] = []
+  for (const vm of vms) {
+    if (vmKindOf(vm) !== kind) continue
+    for (const model of vm.agent_models || []) {
+      const name = publicModelId(kind, model?.id || '')
+      if (!name || seen.has(name)) continue
+      seen.add(name)
+      out.push({
+        id: name,
+        model: name,
+        icon: name.replace(/^agy\//i, ''),
+        requests: 0,
+        errors: 0,
+        avg_first_token_ms: null,
+        avg_duration_ms: null,
+      })
+    }
+  }
+  return out.sort((a, b) => a.model.localeCompare(b.model))
 }
 
 /**
@@ -141,9 +178,12 @@ export function familyRows(byModel: OpsModelRow[], kind: VmKind): FamilyRow[] {
 export function ModelFamilies({
   byModel,
   kinds,
+  vms = [],
 }: {
   byModel: OpsModelRow[]
   kinds: VmKind[]
+  /** 槽位列表：窗口内没有请求时，Codex / Antigravity 页列出账号自己的模型。 */
+  vms?: Vm[]
 }) {
   const present = new Set<VmKind>(kinds)
   for (const row of byModel || []) {
@@ -157,6 +197,9 @@ export function ModelFamilies({
   const tab = tabs.includes(picked) ? picked : tabs[0]
   const models = familyRows(byModel, tab)
   const total = models.reduce((n, m) => n + m.requests, 0)
+  // 没有请求、但有这类槽位：把账号的模型列出来，而不是一句「没有请求」。
+  const idle = useMemo(() => accountRows(vms, tab), [vms, tab])
+  const rows = models.length ? models : idle
 
   return (
     <PanelCard
@@ -183,15 +226,17 @@ export function ModelFamilies({
         )}
       >
         <div>{tab === 'claude' ? '模型家族' : '模型'}</div>
-        <div>请求占比</div>
+        <div>{models.length ? '请求占比' : '来源'}</div>
         <div className='text-right'>请求</div>
         <div className='text-right'>错误</div>
         <div className='text-right'>首字 avg</div>
         <div className='text-right'>耗时 avg</div>
       </div>
-      {models.length ? (
-        models.map((m) => {
+      {rows.length ? (
+        rows.map((m) => {
           const share = total ? (m.requests / total) * 100 : 0
+          // 账号模型（窗口内还没有请求）：只列名字，不画 0% 的条
+          const idleRow = !models.length
           return (
             <div
               key={m.id}
@@ -208,22 +253,32 @@ export function ModelFamilies({
                 </span>
               </div>
               <div className='flex min-w-0 items-center gap-2'>
-                <span className='relative h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-muted'>
-                  <i
-                    className='absolute inset-y-0 left-0 rounded-full bg-primary/70'
-                    style={{ width: `${share}%` }}
-                  />
-                </span>
-                <span className='w-9 shrink-0 text-right text-[11px] text-muted-foreground tabular-nums'>
-                  {m.requests ? `${share.toFixed(0)}%` : '—'}
-                </span>
+                {idleRow ? (
+                  <span className='text-[11px] text-muted-foreground'>
+                    账号模型
+                  </span>
+                ) : (
+                  <>
+                    <span className='relative h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-muted'>
+                      <i
+                        className='absolute inset-y-0 left-0 rounded-full bg-primary/70'
+                        style={{ width: `${share}%` }}
+                      />
+                    </span>
+                    <span className='w-9 shrink-0 text-right text-[11px] text-muted-foreground tabular-nums'>
+                      {m.requests ? `${share.toFixed(0)}%` : '—'}
+                    </span>
+                  </>
+                )}
               </div>
-              <div className='text-right tabular-nums'>{fmtNum(m.requests)}</div>
+              <div className='text-right tabular-nums'>
+                {idleRow ? '—' : fmtNum(m.requests)}
+              </div>
               <div
                 className='text-right tabular-nums'
                 style={m.errors ? { color: 'var(--status-bad)' } : undefined}
               >
-                {fmtNum(m.errors)}
+                {idleRow ? '—' : fmtNum(m.errors)}
               </div>
               <div className='text-right tabular-nums'>
                 {fmtMs(m.avg_first_token_ms)}
@@ -237,6 +292,9 @@ export function ModelFamilies({
       ) : (
         <div className='border-t px-4 py-5 text-center text-xs text-muted-foreground'>
           近 1 小时没有 {TAB_LABEL[tab]} 请求
+          {tab === 'claude'
+            ? ''
+            : '，也没有已登录的槽位能列出账号模型'}
         </div>
       )}
     </PanelCard>

@@ -1,4 +1,5 @@
 import type { OpsWindow } from '@/types/panel-overview'
+import type { Vm } from '@/types/panel-vm'
 import type { VmKind } from '@/lib/vm-kind'
 import { fmtMs, fmtNum, fmtRate } from '@/lib/format'
 import { cacheHitPct, fmtHitPct } from '@/lib/vm-usage'
@@ -42,11 +43,14 @@ export function TrafficOps({
   ops,
   showModels = false,
   kinds = [],
+  vms = [],
 }: {
   ops: OpsWindow | undefined
   showModels?: boolean
   /** 现有槽位的类型：决定「模型家族」出哪几页。 */
   kinds?: VmKind[]
+  /** 槽位列表：「模型家族」在没有请求时列出账号自己的模型。 */
+  vms?: Vm[]
 }) {
   const o = ops && !ops.error ? ops : {}
   const sla = o.sla != null ? o.sla * 100 : null
@@ -164,7 +168,7 @@ export function TrafficOps({
         </div>
       </PanelCard>
       {showModels ? (
-        <ModelFamilies byModel={o.by_model || []} kinds={kinds} />
+        <ModelFamilies byModel={o.by_model || []} kinds={kinds} vms={vms} />
       ) : null}
     </div>
   )

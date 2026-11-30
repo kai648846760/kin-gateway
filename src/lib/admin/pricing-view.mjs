@@ -1,6 +1,7 @@
 /** Panel pricing tab payload: effective prices, sources, overrides and catalog health. */
 import { getPolicyCatalogIds } from '../protocol/model-policy.mjs'
 import { getGptPolicyCatalogIds, listImageToolModels } from '../protocol/gpt-model-policy.mjs'
+import { agyPublicId } from '../protocol/agy-model-policy.mjs'
 import { readCatalogSync } from './catalog-monitor.mjs'
 import {
   getModelsDevStatus,
@@ -10,26 +11,33 @@ import {
   setSupportedModelIds,
 } from './price-catalog.mjs'
 
-/** Every model id the gateway serves: what a price sync keeps. */
-export function supportedModelIds() {
-  return [...getPolicyCatalogIds(), ...getGptPolicyCatalogIds(), ...listImageToolModels().map((m) => m.id)].filter(
-    (id) => id && id !== 'auto',
-  )
+/**
+ * Every model id the gateway serves: what a price sync keeps. agy models come
+ * from the accounts (`agy models`), so their public ids ride along — a Gemini
+ * variant priced in the catalog is otherwise invisible to the pricing tab.
+ */
+export function supportedModelIds({ agyIds = [] } = {}) {
+  return [
+    ...getPolicyCatalogIds(),
+    ...getGptPolicyCatalogIds(),
+    ...listImageToolModels().map((m) => m.id),
+    ...agyIds.map((id) => agyPublicId(id)),
+  ].filter((id) => id && id !== 'auto')
 }
 
-setSupportedModelIds(supportedModelIds)
+setSupportedModelIds(() => supportedModelIds())
 
-function policyPrices() {
+function policyPrices(agyIds = []) {
   const out = {}
-  for (const id of supportedModelIds()) {
+  for (const id of supportedModelIds({ agyIds })) {
     const hit = resolvePrice(id)
     out[id] = hit ? { id: hit.id, source: hit.source, effective: hit.price } : null
   }
   return out
 }
 
-export function buildPricing({ requestLog = null } = {}) {
-  const policy = policyPrices()
+export function buildPricing({ requestLog = null, agyIds = [] } = {}) {
+  const policy = policyPrices(agyIds)
   const inPolicy = new Set([...Object.keys(policy), ...Object.values(policy).flatMap((row) => (row ? [row.id] : []))])
   let unpriced = []
   try {
