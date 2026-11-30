@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.32 — 2026-11-30 · 带 PDF 等 document 内容块的请求不再 400
+
+- **调用方读 PDF 后发来的 `document` 内容块被一律拒绝**:Claude Code 客户端用 Read 读 PDF 时,会把文件按官方格式作为 `document` 内容块(base64 + `application/pdf`)放进当前用户消息;worker 的内容校验只认 text / image / tool_result / tool_use / thinking,直接返回 400「native Claude Code does not support content block type "document"」(实测一个 key 一天 7 次,客户端反复重试)。现在 `document` 块保留 `source` / `title` / `context` 交给官方 CLI(`claude -p` 会把块原样转给 Anthropic)。
+- **TUI 模式带不了文档**:交互模式只能粘贴文字和图片,槽内 CLI 又关闭了自带工具,PDF 无法走粘贴。现在 TUI 槽上「当前轮带 document」的那一轮自动按 `-p` 运行,同一会话记录用 `--resume` 续上;这一轮在等工具结果时结果仍交给同一个进程,下一轮普通文字自动回到 TUI。两个方向的跨入口续接都用官方 2.1.332 实测通过;代价只有带文档的那一轮按 sdk-cli 入口计。
+- 单测覆盖:带文档的轮确实走 -p、document 块确实到达 CLI、历史里的文档不触发降级、`title` / `context` 保留;`docs/INFERENCE.md` 同步说明。
+
 ## 2.1.31 — 2026-11-30 · TUI 模式：调用方消息里带粘贴标签时不再整轮失败
 
 - **TUI 模式下调用方消息里带 Claude Code 的粘贴标签时,这一轮会永远失败**:调用方(本身是 Claude Code)把用户粘贴的大段内容包在 `<pasted_content id="…">…</pasted_content>` 里发过来时,槽内 Claude Code 会把整条消息再包一层自己的粘贴标签,并把内层标签转义成 `<\pasted_content` / `<\/pasted_content`。整段校验只认未转义的标签,转义后的字符被当成正文参与对比,于是判定「记录的和粘贴的不一样」,回合在产生任何回复前中止,网关反复重试同一请求(实测一个 key 连续失败 40+ 次)。现在两种转义写法都按粘贴标签跳过;用生产上真实失败请求的 transcript 做了回归,并补了「同样转义但中间丢词仍判不完整」的反例测试。

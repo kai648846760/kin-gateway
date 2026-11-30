@@ -688,7 +688,18 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	if cacheTTL == "" {
 		cacheTTL = policy.cacheTTL
 	}
-	options := sessionOptions{model: stringValue(payload["model"]), system: requestSystem(payload, callerCwd), maxTokens: maxTokens, tools: tools, names: names, choice: toolChoice(payload), effort: effort, thinkOff: thinkOff, cacheTTL: cacheTTL, display: thinkingDisplayFor(policy.thinkingDisplay, payload), interactive: envelope.CLIMode == cliModeInteractive || agent != "", agent: agent, callerCwd: callerCwd}
+	interactive := envelope.CLIMode == cliModeInteractive || agent != ""
+	// Claude Code's interactive mode is handed a message by pasting it in:
+	// words and images it takes, a document it has no way to take. A turn
+	// carrying one runs as claude -p instead, which is sent the block
+	// itself; the conversation goes on in the same transcript (--resume),
+	// and a tool result it is waiting on is delivered to that same process
+	// (sessionFor keeps a process parked at its tools).
+	if interactive && agent == "" && turnCarriesDocument(payload) {
+		log.Printf("conversation #%s: the turn carries a document; running it as claude -p, the interactive mode cannot paste one", key[strings.LastIndex(key, "#")+1:])
+		interactive = false
+	}
+	options := sessionOptions{model: stringValue(payload["model"]), system: requestSystem(payload, callerCwd), maxTokens: maxTokens, tools: tools, names: names, choice: toolChoice(payload), effort: effort, thinkOff: thinkOff, cacheTTL: cacheTTL, display: thinkingDisplayFor(policy.thinkingDisplay, payload), interactive: interactive, agent: agent, callerCwd: callerCwd}
 	if agentPrint {
 		options.agentMode = agenttui.ModePrint
 	}
@@ -1510,29 +1521,61 @@ func normalizeMessage(message, terminal map[string]any) map[string]any {
 	return out
 }
 
-func cliInput(payload map[string]any, includeHistory ...bool) (any, error) {
-	messages, ok := payload["messages"].([]any)
-	if !ok || len(messages) == 0 {
-		return nil, errors.New("messages must be a non-empty array")
-	}
-	lastUser := -1
+// lastUserIndex is the index of the user turn the caller is taking now: its
+// last user message, with a system or developer turn after it (the caller's
+// environment report or a turn control) not hiding it.
+func lastUserIndex(messages []any) int {
 	for index := len(messages) - 1; index >= 0; index-- {
 		message, ok := messages[index].(map[string]any)
 		if !ok {
 			continue
 		}
 		role := stringValue(message["role"])
-		// A system turn after the caller's user turn is its own environment or a
-		// turn control: it is not a user turn, and it goes into the history as a
-		// note (or nowhere), never into the user turn as words the caller said.
 		if role == "system" || role == "developer" {
 			continue
 		}
 		if role == "user" {
-			lastUser = index
-			break
+			return index
 		}
 	}
+	return -1
+}
+
+// turnCarriesDocument is whether the user turn the caller is taking now
+// holds a document block: Claude Code's interactive mode is handed a message
+// by pasting it in, and takes words and images, not a document. Such a turn
+// runs as claude -p instead (messages).
+func turnCarriesDocument(payload map[string]any) bool {
+	messages, ok := payload["messages"].([]any)
+	if !ok {
+		return false
+	}
+	index := lastUserIndex(messages)
+	if index < 0 {
+		return false
+	}
+	message, ok := messages[index].(map[string]any)
+	if !ok {
+		return false
+	}
+	blocks, ok := message["content"].([]any)
+	if !ok {
+		return false
+	}
+	for _, block := range blocks {
+		if record, ok := block.(map[string]any); ok && stringValue(record["type"]) == "document" {
+			return true
+		}
+	}
+	return false
+}
+
+func cliInput(payload map[string]any, includeHistory ...bool) (any, error) {
+	messages, ok := payload["messages"].([]any)
+	if !ok || len(messages) == 0 {
+		return nil, errors.New("messages must be a non-empty array")
+	}
+	lastUser := lastUserIndex(messages)
 	if lastUser < 0 {
 		return nil, errors.New("messages contain no user turn")
 	}
@@ -1666,6 +1709,22 @@ func normalizeContent(content any) (any, error) {
 				return nil, &capabilityError{message: "native Claude Code received an image block without a source"}
 			}
 			result = append(result, map[string]any{"type": "image", "source": source})
+		case "document":
+			// A document the caller attached (Claude Code sends a PDF its
+			// Read tool read as a base64 document block). claude -p is sent
+			// the block itself; the interactive mode cannot paste one, so a
+			// turn carrying one runs as -p (messages).
+			source, sourceOK := record["source"].(map[string]any)
+			if !sourceOK {
+				return nil, &capabilityError{message: "native Claude Code received a document block without a source"}
+			}
+			document := map[string]any{"type": "document", "source": source}
+			for _, field := range []string{"title", "context"} {
+				if value, ok := record[field]; ok && value != nil {
+					document[field] = value
+				}
+			}
+			result = append(result, document)
 		case "tool_result":
 			// A result whose call this process never made (a fresh process
 			// replaying the history): it is context, given as text.

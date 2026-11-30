@@ -24,7 +24,8 @@ kin-gateway 的 Claude 推理必须进入槽位内的真实官方 `claude` CLI�
 - **交互模式**:`kin-worker claude-tui` 在槽内的伪终端里运行官方交互界面(不带 `--print`),消息像真人一样粘贴进输入框,
   回答从会话记录和 Claude Code 自己的响应流(Bun `--preload` 的只读旁路)读出,再转成同样的 stream-json,所以工具桥、
   计费、续聊都不变。官方把这类请求记为 `cli` 入口。新会话启动多几秒;每轮的推理强度是启动参数,强度变了会在同一会话上
-  重启进程(`--resume`)。
+  重启进程(`--resume`)。交互模式只能粘贴文字和图片,带 `document` 内容块(如调用方 Read 读到的 PDF)的一轮自动改走
+  `-p`,把块本身交给 CLI;同一会话记录通过 `--resume` 续上,这一轮在等工具结果时结果仍交给同一个进程,下一轮再回到交互模式。
 
 公开的对照测试(anthropics/claude-code#97074)显示,同样的工作量,`sdk-cli` 入口消耗的 5 小时额度约是 `cli` 入口的
 1.8 倍。交互模式的实现移植自一个 MIT 许可的开源项目(版权声明见
@@ -42,7 +43,7 @@ worker 为每个槽位只启动一个长驻的原生 CLI 连接器，使用 `--s
 
 ## 支持与不支持
 
-支持流式和非流式文本、图片、Anthropic/OpenAI 协议转换、取消、模型策略和池级故障转移。当前未桥接的 `count_tokens`、外部 tools、MCP/ACP、主动 OAuth usage/profile 探测会返回 `unsupported_capability`；不得通过 prompt 拼接或 HTTP 直连绕过这一边界。
+支持流式和非流式文本、图片、文档(`document` 内容块;交互模式槽位上带文档的轮次自动走 `-p`)、Anthropic/OpenAI 协议转换、取消、模型策略和池级故障转移。当前未桥接的 `count_tokens`、外部 tools、MCP/ACP、主动 OAuth usage/profile 探测会返回 `unsupported_capability`；不得通过 prompt 拼接或 HTTP 直连绕过这一边界。
 
 API key 渠道（`category=api`）仍可按管理员配置直接转发到明确授权的第三方 Anthropic/OpenAI 兼容端点；这与 Claude OAuth 槽位是两条独立路径，不能混用凭据。
 
