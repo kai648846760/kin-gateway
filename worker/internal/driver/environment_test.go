@@ -121,7 +121,7 @@ func TestTheEnvironmentTurnIsNotTheUsersWords(t *testing.T) {
 		map[string]any{"role": "user", "content": "write a test"},
 		map[string]any{"role": "system", "content": "# Environment\n - Primary working directory: /tmp"},
 	}}
-	input, err := cliInput(payload)
+	input, err := cliInput(payload, "Claude Code")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestTheEnvironmentTurnIsNotTheUsersWords(t *testing.T) {
 		map[string]any{"role": "assistant", "content": "done"},
 		map[string]any{"role": "user", "content": "second"},
 	}
-	input, err = cliInput(payload, true)
+	input, err = cliInput(payload, "Claude Code", true)
 	if err != nil {
 		t.Fatal(err)
 	}

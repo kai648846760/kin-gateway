@@ -242,12 +242,22 @@ func (t *turnState) finish(stopReason string) (map[string]any, error) {
 // input, ahead of the results.
 var queuedWait = 2 * time.Second
 
-// errStaleTurn: Claude Code is putting out a turn no caller asked for — words
-// a caller sent beside tool results went in as a turn of their own after the
-// reply ended. Read by the next turn, that output would answer the wrong
+// errStaleTurn: the slot's CLI is putting out a turn no caller asked for —
+// words a caller sent beside tool results went in as a turn of their own after
+// the reply ended. Read by the next turn, that output would answer the wrong
 // request, and every reply after it one behind. The caller's request starts
 // over in a new process from its whole history instead.
-var errStaleTurn = errors.New("Claude Code is answering a message of an earlier request")
+var errStaleTurn = errors.New("stale turn")
+
+// staleTurnError names the CLI in the error a caller sees; errors.Is still
+// finds errStaleTurn.
+type staleTurnError struct{ cli string }
+
+func (e *staleTurnError) Error() string {
+	return e.cli + " is answering a message of an earlier request"
+}
+
+func (e *staleTurnError) Is(target error) bool { return target == errStaleTurn }
 
 // turnTalk is the part of a turn's stream that belongs to a turn's answer.
 func turnTalk(kind string) bool {
@@ -266,7 +276,7 @@ func (s *cliSession) stale() error {
 			}
 			kind := stringValue(record.value["type"])
 			if turnTalk(kind) {
-				return errStaleTurn
+				return &staleTurnError{cli: s.cliName()}
 			}
 			if kind == "rate_limit_event" {
 				if headers := rateLimitHeaders(record.value["rate_limit_info"]); len(headers) > 0 {
@@ -323,7 +333,7 @@ func (s *cliSession) turn(ctx context.Context, input any, deliver func(), effort
 			return nil, err
 		}
 		if _, err = s.stdin.Write(append(line, '\n')); err != nil {
-			return nil, fmt.Errorf("write Claude CLI input: %w", err)
+			return nil, fmt.Errorf("write %s input: %w", s.cliName(), err)
 		}
 	}
 	handOver := func() {
@@ -364,7 +374,7 @@ func (s *cliSession) turn(ctx context.Context, input any, deliver func(), effort
 			s.stop()
 			return nil, ctx.Err()
 		case <-queuedBy:
-			log.Printf("Claude Code did not say it queued the words sent beside tool results within %s; the results go on", queuedWait)
+			log.Printf("%s did not say it queued the words sent beside tool results within %s; the results go on", s.cliName(), queuedWait)
 			queuedBy = nil
 			handOver()
 		case <-notify:
@@ -452,7 +462,7 @@ func (s *cliSession) turn(ctx context.Context, input any, deliver func(), effort
 					if message := messageFromResult(value); message != nil {
 						return message, nil
 					}
-					return nil, errors.New("Claude CLI returned no assistant message")
+					return nil, fmt.Errorf("%s returned no assistant message", s.cliName())
 				}
 				reason := state.stopReason
 				if reason == "" || reason == "tool_use" {
@@ -474,7 +484,7 @@ func (s *cliSession) setEffort(effort string) error {
 		return err
 	}
 	if _, err := s.stdin.Write(append(line, '\n')); err != nil {
-		return fmt.Errorf("tell Claude CLI the effort: %w", err)
+		return fmt.Errorf("tell %s the effort: %w", s.cliName(), err)
 	}
 	s.effort = effort
 	return nil

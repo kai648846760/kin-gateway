@@ -103,7 +103,7 @@ func TestNormalizeContentTakesADocument(t *testing.T) {
 	source := map[string]any{"type": "text", "media_type": "text/plain", "data": "the file's words"}
 	normalized, err := normalizeContent([]any{
 		map[string]any{"type": "document", "source": source, "title": "notes.txt", "context": "the caller's notes"},
-	})
+	}, "Claude Code")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestNormalizeContentTakesADocument(t *testing.T) {
 		t.Fatalf("the block must keep its source: %#v", document)
 	}
 
-	if _, err := normalizeContent([]any{map[string]any{"type": "document"}}); err == nil {
+	if _, err := normalizeContent([]any{map[string]any{"type": "document"}}, "Claude Code"); err == nil {
 		t.Fatal("a document without a source is not one the CLI can take")
 	}
 }

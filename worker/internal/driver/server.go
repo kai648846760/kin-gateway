@@ -184,12 +184,12 @@ func (s *cliSession) takeRateHeaders() map[string]string {
 	return h
 }
 
-var errSessionStopped = errors.New("Claude CLI session stopped")
+var errSessionStopped = errors.New("session stopped")
 
 type capabilityError struct{ message string }
 
-// busyError: the slot has no Claude Code process free right now; another slot
-// can take the request.
+// busyError: the slot has no CLI process free right now; another slot can
+// take the request.
 type busyError struct{ message string }
 
 func (e *busyError) Error() string { return e.message }
@@ -249,7 +249,7 @@ func (s *cliSession) stop() {
 		}
 		close(s.stopSignal)
 		if s.err() == nil {
-			s.setErr(errSessionStopped)
+			s.setErr(fmt.Errorf("%s %w", s.cliName(), errSessionStopped))
 		}
 		if s.stdin != nil {
 			_ = s.stdin.Close()
@@ -484,7 +484,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		_ = s.server.Shutdown(shutdown)
 	}()
 	go s.maintain(ctx)
-	log.Printf("native Claude CLI driver listening on %s", s.cfg.SocketPath)
+	log.Printf("native CLI driver listening on %s", s.cfg.SocketPath)
 	err = s.server.Serve(listener)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
@@ -515,7 +515,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == mcpbridge.CallbackPath:
 		s.mcpCall(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/messages/count_tokens":
-		writeJSONError(w, http.StatusNotImplemented, "unsupported_capability", "token counting is not exposed by the native Claude CLI stream-json interface")
+		writeJSONError(w, http.StatusNotImplemented, "unsupported_capability", "token counting is not exposed by the native CLI stream-json interface")
 	case r.Method == http.MethodGet && (r.URL.Path == "/internal/oauth/usage" || r.URL.Path == "/internal/oauth/profile"):
 		writeJSONError(w, http.StatusNotImplemented, "unsupported_capability", "OAuth usage and profile endpoints are not part of the native CLI connector")
 	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/telemetry/apply":
@@ -754,7 +754,7 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		input, err = cliInput(payload, !session.resumed && !session.isReady())
+		input, err = cliInput(payload, session.cliName(), !session.resumed && !session.isReady())
 		if err != nil {
 			writeDriverError(w, err)
 			return
@@ -804,7 +804,7 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(runErr, errStaleTurn) && deliver == nil {
 		// The process is answering words of an earlier request: start over
 		// from this request's whole history, in a new process.
-		log.Printf("conversation #%s: Claude Code was answering an earlier request's words; starting over from the caller's history", key[strings.LastIndex(key, "#")+1:])
+		log.Printf("conversation #%s: %s was answering an earlier request's words; starting over from the caller's history", key[strings.LastIndex(key, "#")+1:], session.cliName())
 		s.dropSession(session)
 		fresh := options
 		fresh.fresh = true
@@ -812,7 +812,7 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 			writeDriverError(w, err)
 			return
 		}
-		if input, err = cliInput(payload, !session.resumed && !session.isReady()); err != nil {
+		if input, err = cliInput(payload, session.cliName(), !session.resumed && !session.isReady()); err != nil {
 			writeDriverError(w, err)
 			return
 		}
@@ -963,7 +963,7 @@ func (s *Server) sessionFor(key string, options sessionOptions, continuing bool)
 		}
 		if victim == nil {
 			s.mu.Unlock()
-			return nil, &busyError{message: "every Claude Code process of this slot is in a turn; try again shortly"}
+			return nil, &busyError{message: fmt.Sprintf("every %s process of this slot is in a turn; try again shortly", cliName(options.agent))}
 		}
 		delete(s.sessions, victimKey)
 		s.mu.Unlock()
@@ -1461,24 +1461,25 @@ func readStderr(session *cliSession, stderr io.Reader) {
 		session.noteDiagnostic(scanner.Text())
 	}
 	if err := scanner.Err(); err != nil && session.err() == nil {
-		session.noteDiagnostic("read Claude CLI stderr: " + err.Error())
+		session.noteDiagnostic("read " + session.cliName() + " stderr: " + err.Error())
 	}
 }
 
 // processError explains a dead CLI process. The exit status alone ("exit status
 // 1") tells an operator nothing, so whatever the CLI printed is appended.
 func (s *cliSession) processError() error {
+	name := s.cliName()
 	diagnostic := s.diagnosticText()
 	if diagnostic == "" {
 		if err := s.err(); err != nil {
-			return fmt.Errorf("Claude CLI exited: %w", err)
+			return fmt.Errorf("%s exited: %w", name, err)
 		}
-		return errors.New("Claude CLI exited before returning a result")
+		return fmt.Errorf("%s exited before returning a result", name)
 	}
 	if err := s.err(); err != nil {
-		return fmt.Errorf("Claude CLI exited: %w: %s", err, diagnostic)
+		return fmt.Errorf("%s exited: %w: %s", name, err, diagnostic)
 	}
-	return fmt.Errorf("Claude CLI exited before returning a result: %s", diagnostic)
+	return fmt.Errorf("%s exited before returning a result: %s", name, diagnostic)
 }
 
 // cliResultError keeps the upstream status the CLI saw. A 404 is a bad model id
@@ -1489,7 +1490,7 @@ func (s *cliSession) cliResultError(value map[string]any) error {
 		message = s.diagnosticText()
 	}
 	if message == "" {
-		message = "Claude CLI reported an error"
+		message = s.cliName() + " reported an error"
 	}
 	status := numberValue(value["api_error_status"])
 	if status > 0 {
@@ -1570,7 +1571,7 @@ func turnCarriesDocument(payload map[string]any) bool {
 	return false
 }
 
-func cliInput(payload map[string]any, includeHistory ...bool) (any, error) {
+func cliInput(payload map[string]any, cli string, includeHistory ...bool) (any, error) {
 	messages, ok := payload["messages"].([]any)
 	if !ok || len(messages) == 0 {
 		return nil, errors.New("messages must be a non-empty array")
@@ -1583,7 +1584,7 @@ func cliInput(payload map[string]any, includeHistory ...bool) (any, error) {
 	if !ok || current["content"] == nil {
 		return nil, errors.New("last user message has no content")
 	}
-	currentContent, err := normalizeContent(current["content"])
+	currentContent, err := normalizeContent(current["content"], cli)
 	if err != nil {
 		return nil, err
 	}
@@ -1614,7 +1615,7 @@ func cliInput(payload map[string]any, includeHistory ...bool) (any, error) {
 		if role == "system" || role == "developer" {
 			continue
 		}
-		text, renderErr := renderHistoryContent(message["content"])
+		text, renderErr := renderHistoryContent(message["content"], cli)
 		if renderErr != nil {
 			return nil, renderErr
 		}
@@ -1632,12 +1633,12 @@ func cliInput(payload map[string]any, includeHistory ...bool) (any, error) {
 	}
 	blocks, ok := currentContent.([]any)
 	if !ok {
-		return nil, &capabilityError{message: "native Claude Code received an unsupported current user content"}
+		return nil, &capabilityError{message: cli + " received an unsupported current user content"}
 	}
 	return append([]any{map[string]any{"type": "text", "text": prefix}}, blocks...), nil
 }
 
-func renderHistoryContent(content any) (string, error) {
+func renderHistoryContent(content any, cli string) (string, error) {
 	if content == nil {
 		return "", nil
 	}
@@ -1646,7 +1647,7 @@ func renderHistoryContent(content any) (string, error) {
 	}
 	blocks, ok := content.([]any)
 	if !ok {
-		return "", &capabilityError{message: "native Claude Code received an unsupported history content"}
+		return "", &capabilityError{message: cli + " received an unsupported history content"}
 	}
 	parts := make([]string, 0, len(blocks))
 	for _, block := range blocks {
@@ -1656,7 +1657,7 @@ func renderHistoryContent(content any) (string, error) {
 		}
 		record, ok := block.(map[string]any)
 		if !ok {
-			return "", &capabilityError{message: "native Claude Code received an unsupported history content block"}
+			return "", &capabilityError{message: cli + " received an unsupported history content block"}
 		}
 		switch stringValue(record["type"]) {
 		case "text":
@@ -1669,7 +1670,7 @@ func renderHistoryContent(content any) (string, error) {
 			input, _ := json.Marshal(record["input"])
 			parts = append(parts, fmt.Sprintf("[tool use: %s]\n%s", stringValue(record["name"]), string(input)))
 		case "tool_result":
-			text, nestedErr := renderHistoryContent(record["content"])
+			text, nestedErr := renderHistoryContent(record["content"], cli)
 			if nestedErr != nil {
 				return "", nestedErr
 			}
@@ -1682,13 +1683,13 @@ func renderHistoryContent(content any) (string, error) {
 	}
 	return strings.Join(parts, "\n"), nil
 }
-func normalizeContent(content any) (any, error) {
+func normalizeContent(content any, cli string) (any, error) {
 	if text, ok := content.(string); ok {
 		return text, nil
 	}
 	blocks, ok := content.([]any)
 	if !ok {
-		return nil, &capabilityError{message: "native Claude Code accepts only text or structured content blocks"}
+		return nil, &capabilityError{message: cli + " accepts only text or structured content blocks"}
 	}
 	result := make([]any, 0, len(blocks))
 	for _, block := range blocks {
@@ -1698,7 +1699,7 @@ func normalizeContent(content any) (any, error) {
 		}
 		record, ok := block.(map[string]any)
 		if !ok {
-			return nil, &capabilityError{message: "native Claude Code received an unsupported content block"}
+			return nil, &capabilityError{message: cli + " received an unsupported content block"}
 		}
 		switch stringValue(record["type"]) {
 		case "text":
@@ -1706,7 +1707,7 @@ func normalizeContent(content any) (any, error) {
 		case "image":
 			source, sourceOK := record["source"].(map[string]any)
 			if !sourceOK {
-				return nil, &capabilityError{message: "native Claude Code received an image block without a source"}
+				return nil, &capabilityError{message: cli + " received an image block without a source"}
 			}
 			result = append(result, map[string]any{"type": "image", "source": source})
 		case "document":
@@ -1716,7 +1717,7 @@ func normalizeContent(content any) (any, error) {
 			// turn carrying one runs as -p (messages).
 			source, sourceOK := record["source"].(map[string]any)
 			if !sourceOK {
-				return nil, &capabilityError{message: "native Claude Code received a document block without a source"}
+				return nil, &capabilityError{message: cli + " received a document block without a source"}
 			}
 			document := map[string]any{"type": "document", "source": source}
 			for _, field := range []string{"title", "context"} {
@@ -1728,7 +1729,7 @@ func normalizeContent(content any) (any, error) {
 		case "tool_result":
 			// A result whose call this process never made (a fresh process
 			// replaying the history): it is context, given as text.
-			text, renderErr := renderHistoryContent(record["content"])
+			text, renderErr := renderHistoryContent(record["content"], cli)
 			if renderErr != nil {
 				return nil, renderErr
 			}
@@ -1739,7 +1740,7 @@ func normalizeContent(content any) (any, error) {
 		case "thinking", "redacted_thinking":
 			continue
 		default:
-			return nil, &capabilityError{message: fmt.Sprintf("native Claude Code does not support content block type %q", stringValue(record["type"]))}
+			return nil, &capabilityError{message: fmt.Sprintf("%s does not support content block type %q", cli, stringValue(record["type"]))}
 		}
 	}
 	if len(result) == 0 {
@@ -1997,7 +1998,7 @@ func conversationFingerprint(payload map[string]any) string {
 			if stringValue(message["role"]) != "user" {
 				continue
 			}
-			first, _ = renderHistoryContent(message["content"])
+			first, _ = renderHistoryContent(message["content"], "the slot's CLI")
 			break
 		}
 	}

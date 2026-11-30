@@ -26,6 +26,21 @@ func normalizeAgent(raw string) string {
 	return ""
 }
 
+// cliName is how an error names the program a session drives: the agent's
+// CLI for an agent session, Claude Code for the native one. A slot's error
+// must not say Claude Code when it was Codex or agy that failed.
+func cliName(agent string) string {
+	switch agent {
+	case agenttui.AgentCodex:
+		return "Codex"
+	case agenttui.AgentAgy:
+		return "agy"
+	}
+	return "Claude Code"
+}
+
+func (s *cliSession) cliName() string { return cliName(s.agent) }
+
 // agentExecutable finds the agent's CLI: KIN_CODEX_BIN / KIN_AGY_BIN, else
 // the name on PATH, else /opt/kin-agents/bin where the slot images install both.
 func agentExecutable(agent string) (string, error) {

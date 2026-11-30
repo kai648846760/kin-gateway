@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.34 — 2026-12-01 · Codex / Antigravity 槽位的错误与日志不再误标成 Claude Code
+
+- **Codex / agy 槽位的报错写的是 Claude Code**:Claude 与 Codex / Antigravity 共用同一套 worker 驱动,而给调用方看的错误文案写死成了 Claude 的措辞——内容块校验「native Claude Code does not support content block type」、进程退出「Claude CLI exited」、并发占满「every Claude Code process of this slot is in a turn」、僵尸轮「Claude Code is answering a message of an earlier request」,以及 stderr 诊断和每个槽位启动都会打印的「native Claude CLI driver listening」。开发机上 Codex 与 agy 的日志因此全都像是 Claude 在出错(实测 Codex 槽 4 条 slot_busy、1 条 E2BIG,agy 槽 3 条 document 块校验)。现在按会话实际驱动的 CLI 命名(Claude Code / Codex / agy),错误码与行为不变;新增单测覆盖三家命名。
+
 ## 2.1.33 — 2026-12-01 · Codex 超长 system 提示词、Antigravity 附件读取、密钥门控日志归属
 
 - **Codex 槽位在调用方 system 提示词过长时启动失败**:这是 2.1.30 修过的 Claude 同类问题(E2BIG)。Codex CLI 的开发者指令走命令行参数,单个参数上限 128 KiB,超过时 `fork/exec` 直接报「argument list too long」,请求返回 502(实测 151 KB 的 system)。现在超过上限时把调用方的 system 提示词写进会话工作目录的 `AGENTS.md`,Codex 作为项目指令读取;基础指令(这是 API 轮次、自带工具关闭)仍走命令行。实测 151 KB 的 system 正常回答,并读到了指令里的标记内容。
