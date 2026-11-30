@@ -9,6 +9,20 @@ import (
 	"unicode"
 )
 
+// callerPasted is a message with a paste tag of its own in it, as a
+// caller's message is when its user pasted a long text into the session
+// that sent it: the words carry that session's tag.
+const callerPasted = "查下：\n\n<pasted_content id=\"a621\">\nhello\n</pasted_content id=\"a621\">\n\n 啥情况\n"
+
+// wrapped is sent as this session's Claude Code records it: the whole
+// paste in a tag of its own, a tag of the words pasted escaped with a \
+// after its <.
+func wrapped(sent string) string {
+	escaped := strings.ReplaceAll(sent, "</pasted_content", "<\\/pasted_content")
+	escaped = strings.ReplaceAll(escaped, "<pasted_content", "<\\pasted_content")
+	return "\n\n<pasted_content id=\"d927\">\n" + escaped + "\n</pasted_content id=\"d927\">\n"
+}
+
 // TestWholeIn: the words Claude Code records of a pasted message are taken
 // as whole whatever it trims, wraps, numbers or takes out, and a message
 // that lost a block of its words is not (#5205, which lost 1 KB blocks),
@@ -35,6 +49,8 @@ func TestWholeIn(t *testing.T) {
 		{"a block lost", long, []string{long[:1024] + long[2048:]}, false, 0, nil},
 		{"its end lost", long, []string{long[:len(long)/2]}, false, 0, nil},
 		{"taken as many pastes", long, []string{"<pasted_content id=\"a1\">\n" + long[:990] + "\n</pasted_content id=\"a1\">\n<pasted_content id=\"a2\">\n" + long[990:] + "\n</pasted_content id=\"a2\">"}, false, 0, nil},
+		{"a caller's paste tag, escaped in the wrap", callerPasted, []string{wrapped(callerPasted)}, true, 0, nil},
+		{"an escaped tag, a word lost", callerPasted, []string{wrapped(strings.Replace(callerPasted, "\nhello\n", "\nhelo\n", 1))}, false, 0, nil},
 		{"other words", "the message", []string{"another row"}, false, 0, nil},
 		{"its images", "look\n", nil, true, 2, []heardRow{{"[Image #1] [Image #2] look", 2}}},
 		{"an image lost", "look\n", nil, false, 2, []heardRow{{"[Image #1] look", 1}}},

@@ -87,7 +87,11 @@ func (w *words) next() rune {
 var asciiSpace = [utf8.RuneSelf]bool{'\t': true, '\n': true, '\v': true, '\f': true, '\r': true, ' ': true}
 
 // markAt is the length of the paste tag (<pasted_content id="…">, or its
-// end) or image mark ([Image #3]) s begins with, 0 for none.
+// end) or image mark ([Image #3]) s begins with, 0 for none. A paste tag
+// in the words pasted is escaped by Claude Code when it wraps the paste in
+// one of its own, a \ after its <, as a caller's own paste tag (a message
+// pasted from another of its sessions) is: escaped, it is the same tag,
+// and the words beside it the same.
 func markAt(s string) int {
 	if s == "" || s[0] != '<' && s[0] != '[' {
 		return 0
@@ -97,8 +101,12 @@ func markAt(s string) int {
 	switch {
 	case strings.HasPrefix(s, `<pasted_content id="`):
 		head, tail, in = `<pasted_content id="`, `">`, isWord
+	case strings.HasPrefix(s, `<\pasted_content id="`):
+		head, tail, in = `<\pasted_content id="`, `">`, isWord
 	case strings.HasPrefix(s, `</pasted_content id="`):
 		head, tail, in = `</pasted_content id="`, `">`, isWord
+	case strings.HasPrefix(s, `<\/pasted_content id="`):
+		head, tail, in = `<\/pasted_content id="`, `">`, isWord
 	case strings.HasPrefix(s, "[Image #"):
 		head, tail, in = "[Image #", "]", isDigit
 	default:
