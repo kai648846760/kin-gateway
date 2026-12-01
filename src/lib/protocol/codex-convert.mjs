@@ -317,7 +317,11 @@ function stripUnsupportedCodexFields(body = {}) {
     else delete next.tool_choice
   }
   if (Array.isArray(next.input)) {
-    next.input = next.input.map((item) => {
+    // The slot sends store:false, so the backend keeps no items and an
+    // item_reference (left over from a client that used another channel or a
+    // stored conversation) can only end in "Item with id … not found".
+    const input = next.input.filter((item) => item?.type !== 'item_reference')
+    next.input = (input.length ? input : next.input).map((item) => {
       if (item && typeof item === 'object' && item.type === 'message' && item.role === 'system') {
         return { ...item, role: 'developer' }
       }

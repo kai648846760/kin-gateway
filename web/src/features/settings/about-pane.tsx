@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUpCircle, Copy, ExternalLink, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError, api, isApiError } from '@/lib/api'
+import { copyText } from '@/lib/clipboard'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -15,10 +16,6 @@ import {
   type ChangelogEntry,
   type ReleaseStatus,
 } from '@/features/settings/queries'
-
-async function copyText(text: string) {
-  await navigator.clipboard.writeText(text)
-}
 
 export function AboutPane() {
   const qc = useQueryClient()
@@ -96,9 +93,11 @@ export function AboutPane() {
           data?.upgrade_command
         toast.error(error.message)
         if (command) {
-          copyText(command)
-            .then(() => toast.success('已复制宿主机命令'))
-            .catch(() => undefined)
+          void copyText(command).then((ok) =>
+            ok
+              ? toast.success('已复制宿主机命令')
+              : toast.error('复制失败，请手动选择命令')
+          )
         }
         return
       }
@@ -232,9 +231,11 @@ export function AboutPane() {
                 onClick={() => {
                   const command = data?.upgrade_command
                   if (!command) return
-                  copyText(command)
-                    .then(() => toast.success('已复制'))
-                    .catch(() => toast.error('复制失败'))
+                  void copyText(command).then((ok) =>
+                    ok
+                      ? toast.success('已复制')
+                      : toast.error('复制失败，请手动选择命令')
+                  )
                 }}
               >
                 <Copy />

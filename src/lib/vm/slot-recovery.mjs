@@ -34,7 +34,7 @@ import { resolveInferenceEngine } from './slot-engine.mjs'
 import { slotExecContainer } from './slot-exec.mjs'
 import { slotHost } from './slot-host.mjs'
 import { slotExec, startSlotReady, stopSlot } from './slot-runtime.mjs'
-import { isCodexVm } from './vm-kind.mjs'
+import { isAgyVm, isCodexVm } from './vm-kind.mjs'
 import { isKvmRuntime } from './runtime-kind.mjs'
 import { slotDockerCpus } from './machine-spec.mjs'
 import { withSlotMaintenance } from './slot-maintenance.mjs'
@@ -299,6 +299,9 @@ async function kernelCheck(vm, projectRoot, engine, hasCredential, probes, inter
   }
   if (pub.recovering)
     return check('kernel', label, 'warn', 'kernel_recovering', '内核正在重启 CLI，稍后自动恢复', detail)
+  // agy 槽位跑的是 Antigravity CLI，不是 Claude Code；worker health 里的
+  // ready / ready_slots 是 Claude 会话槽的口径，对它恒为 0。只看进程是否在线。
+  if (isAgyVm(vm)) return check('kernel', label, 'ok', null, 'Antigravity CLI 在线', detail)
   if (health?.ready === false) return check('kernel', label, 'error', 'kernel_not_ready', '内核在线但尚未就绪', detail)
   if (pub.ready_slots === 0) {
     if (pub.closed_slots > 0)

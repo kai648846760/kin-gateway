@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.1.35 — 2026-12-01 · 从别的渠道切过来的 OpenAI 会话不再因消息 ID 400；Antigravity 槽不再按 Claude 口径诊断
+
+- **从别的渠道或别的 OpenAI 账号切过来的会话返回 400 / 404**:调用方带着别处产生的 Responses 历史切到 GPT 槽时,上游会拒绝三类条目——别的组织加密的推理 `encrypted_content`(400 `invalid_encrypted_content`)、`item_reference`(槽位固定 `store:false`,上游从没存过,404「Item with id … not found」),以及 TUI 模式下的 `previous_response_id`、`web_search_call` 等托管工具条目(网关转换时 400 `invalid_responses_conversion`)。光是外来的 `msg_` / `rs_` id 本身不会出错。现在 Codex API 模式先剥掉 `item_reference`;上游在出字之前因加密内容或找不到条目拒绝时,去掉推理条目和引用(找不到条目时同时剥掉 id),在同一账号重试一次,日志记 `portable_history_retried`,可用 `KIN_CODEX_PORTABLE_HISTORY_FALLBACK=0` 关闭。Codex / Antigravity 的 TUI 槽把历史转成对话时跳过这些托管条目;只有 `previous_response_id`、没有任何历史时仍返回明确的 400。Claude 槽保持严格校验。开发机上各类用例都从 400 / 404 变为 200。
+- **Antigravity 槽被当成 Claude 槽来诊断**:诊断返回 `kernel_not_ready`,详情页显示「0 槽就绪」「CLI 未就绪」,其实槽可调度、对话正常——agy 没有 Claude 口径的就绪计数,现在 kernel 检查对 agy 看 CLI 是否在线;system 提示词页把 agy 槽也列出来,选中后 `/api/panel/system/context` 400 `no_oauth_token`,现在只列 Claude 槽,接口对 agy 返回 400 `unsupported_platform`;健康探测把非 OpenAI 槽一律当 Anthropic,用 `claude-haiku-4-5` 去探 agy 槽,快照里永远是失败,现在探测跳过 agy 槽。
+- **用 HTTP 打开面板时复制按钮没反应**:欢迎页、关于页、代理、模型、日志详情、槽位终端、凭证编辑等处直接调 `navigator.clipboard`,非 HTTPS 页面里它不存在,点了抛错且没有任何提示。现在统一走带 `execCommand` 回退的复制工具,失败时提示手动选择文本。
+- **Codex 模型目录同步报 `missing_access_token`**:在槽位终端里由 Codex CLI 自己登录的槽,网关侧没有账号记录,同步 GPT 目录时拿不到 token。现在回退读取槽内 `~/.codex/auth.json` 的 token;这个 refresh token 只能用一次、由 CLI 自己刷新,同步时不会去轮换它,过期时提示在槽位终端重新登录或先发一次对话。
+- **错误页是英文、「同步 Worker」失败只显示错误码**:404 / 401 / 403 / 500 / 维护页改成中文;模型页同步 Claude 目录失败时不再只显示 `no_claude_slot` 这类原始码,改为中文说明。
+- 单测覆盖跨渠道重试的两种原因、出字后不重试、仍失败时只多一跳,agy 的诊断 / 探测 / system 提示词判定,以及 CLI token 回退;`docs/API.md` 补充跨渠道切换的说明。
+
 ## 2.1.34 — 2026-12-01 · Codex / Antigravity 槽位的错误与日志不再误标成 Claude Code
 
 - **Codex / agy 槽位的报错写的是 Claude Code**:Claude 与 Codex / Antigravity 共用同一套 worker 驱动,而给调用方看的错误文案写死成了 Claude 的措辞——内容块校验「native Claude Code does not support content block type」、进程退出「Claude CLI exited」、并发占满「every Claude Code process of this slot is in a turn」、僵尸轮「Claude Code is answering a message of an earlier request」,以及 stderr 诊断和每个槽位启动都会打印的「native Claude CLI driver listening」。开发机上 Codex 与 agy 的日志因此全都像是 Claude 在出错(实测 Codex 槽 4 条 slot_busy、1 条 E2BIG,agy 槽 3 条 document 块校验)。现在按会话实际驱动的 CLI 命名(Claude Code / Codex / agy),错误码与行为不变;新增单测覆盖三家命名。

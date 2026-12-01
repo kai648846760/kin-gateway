@@ -12,6 +12,7 @@ import {
   testChatCredentialMode,
 } from '../../src/lib/admin/vm-test-chat.mjs'
 import { openDatabase, closeDatabase } from '../../src/lib/db/database.mjs'
+import { codexAuthPath } from '../../src/lib/vm/agent-slot.mjs'
 import { getGptModelPolicy, loadGptModelPolicy, saveGptModelPolicy } from '../../src/lib/protocol/gpt-model-policy.mjs'
 
 // These cover the host-side Codex kernel driver (KIN_CODEX_DRIVER=kernel); the
@@ -311,4 +312,49 @@ test('syncCodexCatalog refreshes OAuth on 401 then merges GPT ids', async (t) =>
   const saved = JSON.parse(fs.readFileSync(path.join(root, 'vms', 'vm-codex-01', 'codex-credentials.json'), 'utf8'))
   assert.equal(saved.accounts[0].access_token, 'at-rotated')
   assert.equal(saved.accounts[0].refresh_token, 'rt-rotated')
+})
+
+test('syncCodexCatalog reads the token of a slot signed in by its own Codex CLI and never rotates it', async (t) => {
+  withDb(t)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-sync-codex-cli-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  seedCodexVm(root)
+  // Signed in through the slot terminal: no gateway-side account row, only the CLI's auth.json.
+  fs.rmSync(path.join(root, 'vms', 'vm-codex-01', 'codex-credentials.json'))
+  const auth = codexAuthPath(root, 'vm-codex-01')
+  fs.mkdirSync(path.dirname(auth), { recursive: true })
+  fs.writeFileSync(
+    auth,
+    JSON.stringify({ tokens: { access_token: 'cli-access-fixture', refresh_token: 'cli-refresh-fixture', account_id: 'acct-fixture' } }),
+  )
+  const seen = []
+  const ok = await syncCodexCatalog({
+    projectRoot: root,
+    vmId: 'vm-codex-01',
+    rotate: true,
+    catalogClientVersion: '0.158.0',
+    fetchImpl: async (url, init = {}) => {
+      seen.push({ url: String(url), headers: JSON.stringify(init.headers || {}) })
+      return { ok: true, status: 200, json: async () => ({ models: [{ slug: 'gpt-cli-fixture' }] }) }
+    },
+  })
+  assert.equal(ok.ok, true)
+  assert.ok(ok.ids.includes('gpt-cli-fixture'))
+  assert.match(seen[0].headers, /cli-access-fixture/)
+  assert.match(seen[0].headers, /acct-fixture/)
+
+  const urls = []
+  const expired = await syncCodexCatalog({
+    projectRoot: root,
+    vmId: 'vm-codex-01',
+    rotate: true,
+    catalogClientVersion: '0.158.0',
+    fetchImpl: async (url) => {
+      urls.push(String(url))
+      return { ok: false, status: 401, json: async () => ({}) }
+    },
+  })
+  assert.equal(expired.ok, false)
+  assert.match(expired.message, /Codex CLI 的登录已过期/)
+  assert.ok(!urls.some((u) => u.includes('/oauth/token')), 'the CLI-owned refresh token is single use')
 })

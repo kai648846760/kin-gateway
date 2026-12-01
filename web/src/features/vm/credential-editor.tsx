@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
+import { copyText } from '@/lib/clipboard'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -161,10 +162,11 @@ function CredentialDialog({
               variant='ghost'
               disabled={!text || busy}
               onClick={() => {
-                navigator.clipboard
-                  .writeText(text)
-                  .then(() => toast.success('已复制到剪贴板'))
-                  .catch(() => toast.error('复制失败'))
+                void copyText(text).then((ok) =>
+                  ok
+                    ? toast.success('已复制到剪贴板')
+                    : toast.error('复制失败，请手动选择文本')
+                )
               }}
             >
               复制

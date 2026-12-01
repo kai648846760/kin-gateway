@@ -12,6 +12,7 @@ import {
   Server,
   XCircle,
 } from 'lucide-react'
+import { copyText } from '@/lib/clipboard'
 import { formatDuration } from '@/lib/usage-format'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -205,11 +206,10 @@ function TechnicalTimeline({ row }: { row: UsageLogRow }) {
               type='button'
               title='复制时间线'
               className={`absolute top-2 right-2 rounded-md border bg-background/80 p-1.5 transition-opacity hover:bg-muted ${copied ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
-              onClick={() => {
-                void navigator.clipboard.writeText(timeline).then(() => {
-                  setCopied(true)
-                  setTimeout(() => setCopied(false), 2000)
-                })
+              onClick={async () => {
+                if (!(await copyText(timeline))) return
+                setCopied(true)
+                setTimeout(() => setCopied(false), 2000)
               }}
             >
               {copied ? (

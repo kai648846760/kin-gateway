@@ -19,6 +19,16 @@ describe('wrapHealthLabel', () => {
     ).toBe('在线 · cli-hop · 20 槽就绪 · wrap-1')
   })
 
+  it('reports an agent CLI slot as online without Claude session slots', () => {
+    expect(
+      wrapHealthLabel(
+        { reachable: false, process_up: true, ready_slots: 0, worker_version: 'w-2' },
+        'cli-hop',
+        { agentCli: true }
+      )
+    ).toBe('在线 · w-2')
+  })
+
   it('distinguishes kernel-up from CLI not ready', () => {
     expect(
       wrapHealthLabel({

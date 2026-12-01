@@ -5,6 +5,7 @@ import type { VmProxySnap } from '@/types/panel-vm'
 import { Plus, Settings2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
+import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 import { useVmIndex } from '@/hooks/use-vm-index'
 import { Button } from '@/components/ui/button'
@@ -296,14 +297,9 @@ export function ProxiesPage() {
         toast.error('未取到地址')
         return
       }
-      try {
-        await navigator.clipboard.writeText(uri)
-        toast.success('已复制 SOCKS5 地址（含账密）')
-      } catch {
-        // 剪贴板 API 需要安全上下文（HTTPS 或 localhost），失败要说明白，
-        // 而不是静默什么都没发生。这里也不把 uri 兜底渲染出来。
-        toast.error('浏览器拒绝了剪贴板写入，请检查是否在 HTTPS 下访问')
-      }
+      const ok = await copyText(uri)
+      if (ok) toast.success('已复制 SOCKS5 地址（含账密）')
+      else toast.error('复制失败，请手动选择地址')
     },
     onError: (error: Error) => toast.error(error.message),
   })

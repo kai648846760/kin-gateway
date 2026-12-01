@@ -16,7 +16,7 @@ describe('GeneralError', () => {
     expect(html).toContain('<h1')
     expect(html).toContain('500')
     // The emoticon is `:')`; a literal brace here would be rendered text.
-    expect(html).toContain('Something went wrong :')
+    expect(html).toContain('出了点问题 :')
     expect(html).not.toContain('{:')
   })
 
@@ -32,7 +32,7 @@ describe('GeneralError', () => {
     )
 
     expect(html).not.toContain('<h1')
-    expect(html).toContain('This page could not finish loading')
+    expect(html).toContain('页面没能加载完成')
     expect(html).not.toContain('panel.example')
   })
 })

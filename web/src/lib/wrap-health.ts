@@ -18,12 +18,20 @@ export function kernelHopReady(health?: VmKernelHealth | null): boolean {
 
 export function wrapHealthLabel(
   health?: VmKernelHealth | null,
-  hop = 'cli-hop'
+  hop = 'cli-hop',
+  opts: { agentCli?: boolean } = {}
 ): string {
   if (!health) return '—'
   const version = kernelVersionOf(health)
-  const slots = health.ready_slots
+  const slots = opts.agentCli ? null : health.ready_slots
   const processUp = kernelProcessUp(health)
+  // Agent 槽（Codex / agy）的 ready_slots 是 Claude 会话槽口径，对它恒为 0；
+  // 进程在就等于在服务，不报「CLI 未就绪 / 0 槽就绪」。
+  if (opts.agentCli && processUp) {
+    const bits = ['在线']
+    if (version) bits.push(version)
+    return bits.join(' · ')
+  }
   if (kernelHopReady(health)) {
     const bits = ['在线']
     if (health.provider === 'local_cli' && hop) bits.push(hop)

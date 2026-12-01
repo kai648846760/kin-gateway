@@ -11,6 +11,7 @@ import {
   formatHealthSse,
   healthUnavailableError,
   selectHealthProbeTargets,
+  isHealthProbeTarget,
   createHealthProbeMonitor,
   hasCachedMessage,
   HEALTH_REAL_HEADER,
@@ -651,4 +652,11 @@ test('health probe streams include protocol-specific completion markers', () => 
 
   const msg = formatHealthSse('anthropic.messages', hiBody, snap, cfg)
   assert.match(msg, /event: message_stop/)
+})
+
+test('Antigravity slots are never health-probe targets', () => {
+  const running = { id: 'vm-x', status: 'running', schedulable: true, has_token: true }
+  assert.equal(isHealthProbeTarget({ ...running, platform: 'google', family: 'agy' }), false)
+  assert.equal(isHealthProbeTarget({ ...running, platform: 'anthropic', family: 'claude' }), true)
+  assert.equal(isHealthProbeTarget({ ...running, platform: 'openai', family: 'codex' }), true)
 })

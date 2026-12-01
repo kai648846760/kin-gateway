@@ -24,32 +24,30 @@ export function GeneralError({
           <h1 className='text-[7rem] leading-tight font-bold'>500</h1>
         )}
         <span className='font-medium'>
-          {asset
-            ? 'This page could not finish loading'
-            : `Oops! Something went wrong :')`}
+          {asset ? '页面没能加载完成' : `抱歉，页面出了点问题 :')`}
         </span>
         <p className='text-center text-muted-foreground'>
           {asset ? (
             <>
-              A page asset did not load. <br /> Reload to try again.
+              部分页面资源没有加载成功，刷新后再试一次。
             </>
           ) : (
             <>
-              We apologize for the inconvenience. <br /> Please try again later.
+              给你带来不便，请稍后再试。
             </>
           )}
         </p>
         {!minimal && (
           <div className='mt-6 flex gap-4'>
             {asset ? (
-              <Button onClick={() => window.location.reload()}>Reload</Button>
+              <Button onClick={() => window.location.reload()}>重新加载</Button>
             ) : (
               <>
                 <Button variant='outline' onClick={() => history.go(-1)}>
-                  Go Back
+                  返回上一页
                 </Button>
                 <Button onClick={() => navigate({ to: '/overview' })}>
-                  Back to Home
+                  回到首页
                 </Button>
               </>
             )}

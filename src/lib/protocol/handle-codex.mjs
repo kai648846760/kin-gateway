@@ -702,7 +702,57 @@ export function reasoningHistoryFallback(args, result) {
   }
 }
 
-export async function runCodexKernelHop({ hop, args = {}, onEvent, onReasoningFallback } = {}) {
+const ENCRYPTED_REJECT_RE = /encrypted content\b.*\bcould not be (?:verified|decrypted|parsed)/i
+const ITEM_NOT_FOUND_RE = /\bitem with id\b.*\bnot found\b/i
+
+/**
+ * A conversation that moved here from another channel or another OpenAI
+ * account carries reasoning blobs only the original org can decrypt
+ * (400 invalid_encrypted_content) and item ids a store:false backend never
+ * kept (404 "Item with id … not found"). Retry once with that history made
+ * portable: reasoning items and item references dropped, other item ids
+ * removed. The visible messages and tool calls stay intact.
+ */
+export function portableHistoryFallback(args, result) {
+  if (process.env.KIN_CODEX_PORTABLE_HISTORY_FALLBACK === '0') return null
+  if (result?.ok || result?.committed || result?.transportError || args.signal?.aborted) return null
+  const body = args.body
+  if (!Array.isArray(body?.input)) return null
+  const error = result?.body?.error || result?.body?.response?.error || {}
+  const status = Number(result?.status)
+  const message = String(error.message || '')
+  const reason =
+    status === 400 && (error.code === 'invalid_encrypted_content' || ENCRYPTED_REJECT_RE.test(message))
+      ? 'invalid_encrypted_content'
+      : [400, 404].includes(status) && ITEM_NOT_FOUND_RE.test(message)
+        ? 'item_not_found'
+        : ''
+  if (!reason) return null
+  const info = { reason, dropped_reasoning: 0, dropped_references: 0, stripped_ids: 0 }
+  const input = []
+  for (const item of body.input) {
+    if (item?.type === 'item_reference') {
+      info.dropped_references += 1
+      continue
+    }
+    if (item?.type === 'reasoning') {
+      info.dropped_reasoning += 1
+      continue
+    }
+    if (reason === 'item_not_found' && item && typeof item === 'object' && item.id != null) {
+      const { id: _id, ...rest } = item
+      input.push(rest)
+      info.stripped_ids += 1
+      continue
+    }
+    input.push(item)
+  }
+  if (!input.length || !(info.dropped_reasoning || info.dropped_references || info.stripped_ids)) return null
+  const nextBody = { ...body, input }
+  return { args: { ...args, body: nextBody, envelope: { ...args.envelope, body: nextBody } }, info }
+}
+
+export async function runCodexKernelHop({ hop, args = {}, onEvent, onReasoningFallback, onPortableFallback } = {}) {
   let emitted = false
   const wrapped = async (line) => {
     emitted = true
@@ -721,6 +771,17 @@ export async function runCodexKernelHop({ hop, args = {}, onEvent, onReasoningFa
       ...(await hop({ ...fallback.args, onEvent: wrapped })),
       reasoning_history_retried: true,
       reasoning_history_fallback: fallback.info,
+    }
+  }
+  const portable = !emitted && !fallback ? portableHistoryFallback(args, result) : null
+  if (portable) {
+    if (onPortableFallback) await onPortableFallback({ originalResult: result, body: portable.args.body, ...portable.info })
+    if (args.signal?.aborted) return result
+    result = {
+      ...(await hop({ ...portable.args, onEvent: wrapped })),
+      ...(result?.transport_retried ? { transport_retried: true } : {}),
+      portable_history_retried: true,
+      portable_history_fallback: portable.info,
     }
   }
   return result
@@ -1035,6 +1096,9 @@ export async function handleCodexProtocol({
             onReasoningFallback: ({ body: retryBody }) => {
               if (captureOutbound) logBag.outbound_body = retryBody
             },
+            onPortableFallback: ({ body: retryBody }) => {
+              if (captureOutbound) logBag.outbound_body = retryBody
+            },
             onEvent: async (line) => {
               hopEmitted = true
               if (conversionError) return
@@ -1076,7 +1140,8 @@ export async function handleCodexProtocol({
         // A transient seat-local failure gets the same account up to N retries
         // before the request spends a switch. 401/403/429 are never retried here:
         // they are credential/account state and must move to another seat.
-        let sameAccountRetries = result?.transport_retried || result?.reasoning_history_retried ? 1 : 0
+        let sameAccountRetries =
+          result?.transport_retried || result?.reasoning_history_retried || result?.portable_history_retried ? 1 : 0
         while (
           !policyRefusal &&
           sameAccountRetries < failoverBudget.maxSameAccountRetries &&
@@ -1119,6 +1184,10 @@ export async function handleCodexProtocol({
         if (result?.reasoning_history_retried) {
           logBag.attempt_count += 1
           logBag.reasoning_history_retried = true
+        }
+        if (result?.portable_history_retried) {
+          logBag.attempt_count += 1
+          logBag.portable_history_retried = result.portable_history_fallback?.reason || true
         }
         last = result
         const hopUsage = result.usage || result.body?.usage || result.body?.response?.usage || null

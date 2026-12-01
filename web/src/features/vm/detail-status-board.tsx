@@ -151,7 +151,12 @@ function slotVerdict(
     }
   }
   if (acc.cls === 'warn' || acc.cls === 'caution') notes.push(acc.text)
-  if (hop && kernelProcessUp(hop) && !kernelHopReady(hop)) {
+  if (
+    hop &&
+    !isAgentCliVm(vm) &&
+    kernelProcessUp(hop) &&
+    !kernelHopReady(hop)
+  ) {
     notes.push('CLI 未就绪')
   }
   return {
@@ -225,7 +230,7 @@ export function VmStatusBoard(props: Props) {
   const telemetry = kernel?.telemetry
   const topology = kernel?.process_topology
   const route = kernelRouteLabel(vm.resolved_dataplane)
-  const rust = wrapHealthLabel(kernel?.rust_health, route)
+  const rust = wrapHealthLabel(kernel?.rust_health, route, { agentCli })
 
   return (
     <section className='rounded-lg border bg-card'>

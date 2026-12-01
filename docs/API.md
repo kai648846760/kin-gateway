@@ -197,6 +197,11 @@ curl -sS http://127.0.0.1:8787/v1/chat/completions \
 
 `POST /v1/responses`：`input` 或 `messages` 必填。回包 `usage.input_tokens_details` 带缓存明细。`stop_reason=refusal` 同样映射 content_filter。
 
+从别的渠道或别的 OpenAI 账号切过来的会话照常可用。GPT 槽固定 `store:false`，上游不保存任何条目，所以：
+- **API 模式**：`item_reference` 在发出前去掉。上游以 400 `invalid_encrypted_content`（推理块是别的组织加密的）或 404/400「Item with id … not found」拒绝、且尚未输出时，网关去掉 reasoning 条目和条目引用、剥掉其余条目的 `id`，在同一账号上重试一次。可见消息和工具调用保持不变，日志记 `portable_history_retried`；设 `KIN_CODEX_PORTABLE_HISTORY_FALLBACK=0` 可关闭。
+- **TUI 模式（Codex / Antigravity 槽）**：跳过 `item_reference` 和托管工具条目（`web_search_call`、`file_search_call`、`image_generation_call`、`code_interpreter_call`、`computer_call`、`mcp_*`、`compaction`）。输入里已带有之前的轮次时，忽略 `previous_response_id` / `conversation`；只带引用、不带历史时仍返回 400，要求携带完整上下文。
+- **Claude 槽**：Responses 转换保持严格，不受上述放宽影响。
+
 Codex HTTP 入口省略 `stream` 时，只有 `Accept` 对 `text/event-stream` 的偏好高于 `application/json`（按 q 值，同值算 JSON）才返回 SSE，否则返回 JSON；显式 `stream` 优先于 Accept。内部 kernel 仍使用 SSE，网关聚合后按入口返回 Responses 或 Chat/Completions JSON。入站 WebSocket 的事件格式不变。
 
 Codex 首事件等待使用 `KIN_UPSTREAM_TIMEOUT`（默认 600 秒），收到事件后按 `failover.stream_idle_timeout_ms` / `KIN_STREAM_IDLE_TIMEOUT` 检查空闲时间；持续传输的长流不按总时长截断。内核返回 `503 no_capacity` 且尚未输出时可在现有候选范围与尝试次数限制内换槽；请求体超限不换槽。

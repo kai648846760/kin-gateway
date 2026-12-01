@@ -641,8 +641,33 @@ function responsesToolName(tool) {
   return `${name.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 46)}_${hash}`
 }
 
+// Items a Responses client may carry over from a hosted OpenAI conversation. Their
+// results already show in the surrounding messages, and nothing here can replay them.
+const HOSTED_RESPONSES_ITEMS = new Set([
+  'item_reference',
+  'web_search_call',
+  'file_search_call',
+  'image_generation_call',
+  'code_interpreter_call',
+  'computer_call',
+  'computer_call_output',
+  'mcp_call',
+  'mcp_list_tools',
+  'mcp_approval_request',
+  'mcp_approval_response',
+  'compaction',
+])
+
+/**
+ * opts.portable_history (Codex / Antigravity slots only): a conversation that moved
+ * here from another channel keeps working. Stored-item references and hosted tool
+ * items are skipped, and a remote response or conversation reference is ignored
+ * when the input already carries the earlier turns. Claude slots stay strict.
+ */
 function responsesToClaude(body, opts) {
-  if (body.previous_response_id != null || body.conversation != null) {
+  const portable = opts?.portable_history === true
+  const remoteHistory = body.previous_response_id != null || body.conversation != null
+  if (remoteHistory && !portable) {
     invalidResponses('input', 'provide full input history instead of a remote response or conversation reference')
   }
   const responseTools = new Map()
@@ -750,6 +775,10 @@ function responsesToClaude(body, opts) {
     const param = `input[${index}]`
     const item = typeof raw === 'string' ? { role: 'user', content: raw } : raw
     if (!item || typeof item !== 'object') invalidResponses(param, 'must be a conversation item')
+    if (portable && HOSTED_RESPONSES_ITEMS.has(item.type)) {
+      if (item.type !== 'item_reference' && item.type !== 'compaction') replied = true
+      continue
+    }
     if (item.type === 'reasoning') {
       replied = true
       const block = decodeResponsesThinking(item.encrypted_content, param)
@@ -822,6 +851,9 @@ function responsesToClaude(body, opts) {
       if (role === 'assistant') replied = true
       messages.push({ role, content })
     }
+  }
+  if (remoteHistory && !replied) {
+    invalidResponses('input', 'provide full input history instead of a remote response or conversation reference')
   }
   const history = normalizeConvertedToolHistory(
     mergeConsecutiveAnthropicMessages(messages),

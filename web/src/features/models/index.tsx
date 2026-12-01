@@ -641,6 +641,24 @@ function CatalogSyncBar({
   )
 }
 
+const CATALOG_ERROR_LABELS: Record<string, string> = {
+  no_claude_slot: '没有可用的 Claude 槽位',
+  no_codex_slot: '没有可用的 GPT 槽位',
+  proxy_required: '槽位没有可用代理',
+  missing_access_token: '槽位里还没有登录凭证',
+  upstream_auth: '上游登录已过期',
+  empty_catalog: '上游没有返回模型列表',
+  catalog_version_unavailable: '取不到 Codex 客户端版本',
+  refresh_failed: '刷新登录失败',
+  timeout: '上游超时',
+  fetch_failed: '请求上游失败',
+}
+
+function catalogErrorText(code?: string | null): string {
+  if (!code) return ''
+  return CATALOG_ERROR_LABELS[code] || code
+}
+
 function formatCatalogSync(label: string, sync: SyncStatus | null): string {
   if (!sync) return `${label} 尚未自动同步`
   const when = fmtAgo(sync.at) || sync.at
@@ -651,10 +669,9 @@ function formatCatalogSync(label: string, sync: SyncStatus | null): string {
       }`
     : '无新增'
   if (sync.status === 'ok') return `${label} ${when} · 成功 · ${addedText}`
-  if (sync.status === 'skipped') {
-    return `${label} ${when} · 跳过${sync.error ? `：${sync.error}` : ''}`
-  }
-  return `${label} ${when} · 失败${sync.error ? `：${sync.error}` : ''}`
+  const why = sync.error ? `：${catalogErrorText(sync.error)}` : ''
+  if (sync.status === 'skipped') return `${label} ${when} · 跳过${why}`
+  return `${label} ${when} · 失败${why}`
 }
 
 function FilterGroup({

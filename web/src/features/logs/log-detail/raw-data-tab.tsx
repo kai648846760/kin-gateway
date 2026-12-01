@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { RequestLogItem } from '@/types/panel-logs'
 import { Check, Copy } from 'lucide-react'
+import { copyText } from '@/lib/clipboard'
 import { maskPresentedKey } from '@/lib/log-mute'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
@@ -105,11 +106,10 @@ function CopyButton({ text }: { text: string }) {
       variant='ghost'
       size='sm'
       className='h-7 gap-1 px-2 text-xs'
-      onClick={() => {
-        void navigator.clipboard.writeText(text).then(() => {
-          setCopied(true)
-          setTimeout(() => setCopied(false), 1500)
-        })
+      onClick={async () => {
+        if (!(await copyText(text))) return
+        setCopied(true)
+        setTimeout(() => setCopied(false), 1500)
       }}
     >
       {copied ? <Check className='h-3 w-3' /> : <Copy className='h-3 w-3' />}

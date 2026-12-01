@@ -7,7 +7,8 @@
  */
 import path from 'node:path'
 import { runSlotOauth } from '../transport/slot-oauth.mjs'
-import { isCodexVm, vmHasClaudeCredential } from '../vm/vm-registry.mjs'
+import { isAgyVm, isCodexVm } from '../vm/vm-kind.mjs'
+import { vmHasClaudeCredential } from '../vm/vm-registry.mjs'
 
 // Mirrors the worker's argv guard: an alphanumeric first byte can never be read as a flag.
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,127}$/
@@ -64,6 +65,7 @@ export function createNativeContextQuery({ run = runSlotOauth, now = () => new D
   return async function query({ projectRoot, vm, model = '', system = '' }) {
     if (!vm) return failure(404, 'vm_not_found', '没有可测量的 Claude 槽位')
     if (isCodexVm(vm)) return failure(400, 'unsupported_platform', 'GPT 槽位不经过 Claude Code')
+    if (isAgyVm(vm)) return failure(400, 'unsupported_platform', 'Antigravity 槽位不经过 Claude Code')
     if (!vmHasClaudeCredential(vm)) return failure(400, 'no_oauth_token', '该槽位还没有账号凭证')
     const modelId = String(model || '').trim()
     if (modelId && !MODEL_RE.test(modelId)) return failure(400, 'invalid_model', '模型名无效')

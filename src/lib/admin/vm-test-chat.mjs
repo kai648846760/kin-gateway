@@ -16,7 +16,7 @@ import path from 'node:path'
 import { readRoutingConfigFile } from '../core/config.mjs'
 import { getVm, vmHasClaudeCredential } from '../vm/vm-registry.mjs'
 import { isCodexVm, slotAgent } from '../vm/vm-kind.mjs'
-import { agentHasCredential, agentModels } from '../vm/agent-slot.mjs'
+import { agentHasCredential, agentModels, readCodexCliTokens } from '../vm/agent-slot.mjs'
 import { agentDriver } from '../vm/slot-engine.mjs'
 import { summarizeCodexSlot, readCodexAccounts, writeCodexAccounts } from '../vm/codex-slot.mjs'
 import { isLocalEgressProxy } from '../vm/egress.mjs'
@@ -205,10 +205,14 @@ export async function syncCodexCatalog({
       continue
     }
     const accounts = readCodexAccounts(projectRoot, target.id)
+    // A slot signed in by its own Codex CLI keeps the token in ~/.codex/auth.json
+    // (the CLI refreshes it; there may be no codex-accounts row at all).
+    const cliTokens = accounts.length ? null : readCodexCliTokens(projectRoot, target.id)
     const rows = accounts.length ? accounts : [target.codex || {}]
     for (const account of rows) {
-      let access = account.access_token || target.codex?.access_token
-      const accountId = account.chatgpt_account_id || target.codex?.chatgpt_account_id
+      let access = account.access_token || target.codex?.access_token || cliTokens?.access_token
+      const accountId =
+        account.chatgpt_account_id || target.codex?.chatgpt_account_id || cliTokens?.account_id
       const refreshToken = account.refresh_token || target.codex?.refresh_token
       const fetchOnce = () =>
         fetchChatgptModelCatalog({
@@ -220,6 +224,8 @@ export async function syncCodexCatalog({
           catalogVersion: catalogVersion.version,
         })
       let live = await fetchOnce()
+      // Never rotate a CLI-owned refresh token here: it is single use and the
+      // slot's Codex CLI (or its next turn) does the refresh itself.
       if (live.error === 'upstream_auth' && rotate && refreshToken) {
         const tok = await refreshCodexAccessToken({ refreshToken, proxyUrl, fetchImpl })
         if (!tok.ok) {
@@ -250,7 +256,11 @@ export async function syncCodexCatalog({
         lastError = {
           ok: false,
           error: live.error || 'empty_catalog',
-          message: auth ? 'GPT OAuth 已过期，请重新登录' : '同步 GPT 目录失败',
+          message: auth
+            ? cliTokens
+              ? '槽位里 Codex CLI 的登录已过期，请先在槽位终端重新登录，或先发起一次对话让它自动刷新'
+              : 'GPT OAuth 已过期，请重新登录'
+            : '同步 GPT 目录失败',
           vm_id: target.id,
         }
         continue

@@ -149,6 +149,18 @@ test('native responses system role becomes developer', () => {
   assert.equal(converted.body.prompt_cache_retention, undefined)
 })
 
+test('Codex Responses drops item_reference items a store:false backend cannot resolve', () => {
+  const user = { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] }
+  const out = normalizeCodexResponsesInput({
+    model: 'gpt-5.4',
+    input: [{ type: 'item_reference', id: 'msg_elsewhere' }, user],
+  })
+  assert.deepEqual(out.input, [user])
+  // A body of references only is left for the upstream to reject in its own words.
+  const only = normalizeCodexResponsesInput({ model: 'gpt-5.4', input: [{ type: 'item_reference', id: 'msg_x' }] })
+  assert.deepEqual(only.input, [{ type: 'item_reference', id: 'msg_x' }])
+})
+
 test('native responses string input becomes Codex list', () => {
   const converted = toCodexResponses('openai.responses', {
     model: 'gpt-5.5',

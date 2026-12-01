@@ -3,7 +3,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { ChevronRight, Gauge, Loader2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
-import { isCodexVm, slotDisplayTitle } from '@/lib/vm-kind'
+import { isAgentCliVm, slotDisplayTitle } from '@/lib/vm-kind'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -44,8 +44,9 @@ const PREFERRED_MODEL = 'claude-sonnet-5-5'
 
 export function LiveContextCard() {
   const dash = useQuery(dashboardQueryOptions())
+  // 这里量的是 Claude Code 的上下文；Codex / agy 槽走自己的 CLI，不能拿 Claude 口径测。
   const slots = (dash.data?.vms || []).filter(
-    (vm) => !isCodexVm(vm) && vm.has_token
+    (vm) => !isAgentCliVm(vm) && vm.has_token
   )
   const [pickedSlot, setPickedSlot] = useState('')
   const vmId = slots.some((vm) => vm.id === pickedSlot)

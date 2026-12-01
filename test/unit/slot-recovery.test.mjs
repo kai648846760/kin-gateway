@@ -94,6 +94,21 @@ test('diagnosis separates a missing credential from a dead kernel and busy from 
   assert.equal(healthy.first_failure, null)
 })
 
+test('an Antigravity slot is judged by its CLI process, not Claude session slots', async () => {
+  const vm = { id: 'vm-agy', status: 'running', platform: 'google', family: 'agy', proxy: SOCKS }
+  const root = project([vm])
+  const kernelOf = async (probes) =>
+    (await diagnoseSlotServices(vm, { projectRoot: root, probes })).checks.find((c) => c.id === 'kernel')
+  // The worker reports ready:false / ready_slots:0 because no Claude Code runs there.
+  const up = await kernelOf(
+    healthyProbes({ rustHealth: async () => ({ ok: true, healthy: true, ready: false, ready_slots: 0, cli_pid: 0 }) }),
+  )
+  assert.equal(up.status, 'ok')
+  assert.equal(up.code, null)
+  const down = await kernelOf(healthyProbes({ rustHealth: async () => null }))
+  assert.notEqual(down.status, 'ok')
+})
+
 test('diagnosis reports an expired refresh-failed credential as such', async () => {
   const now = Math.floor(Date.now() / 1000)
   const vm = {

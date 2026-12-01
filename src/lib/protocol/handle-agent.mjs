@@ -261,7 +261,14 @@ export async function handleAgentProtocol({
   const requestedModel = String(model || ctx.body?.model || '').trim()
   let converted
   try {
-    converted = toClaudeMessages(protocol, { ...ctx.body, model: requestedModel }, { rewrite: false, model_map: false })
+    // portable_history: a conversation that moved here from another channel (stored-item
+    // references, hosted tool items, foreign reasoning) still converts; the slot's CLI
+    // holds its own history and never replays upstream item ids.
+    converted = toClaudeMessages(
+      protocol,
+      { ...ctx.body, model: requestedModel },
+      { rewrite: false, model_map: false, portable_history: true },
+    )
   } catch (error) {
     if (!error?.body?.error) throw error
     stats.errors++

@@ -6323,9 +6323,15 @@ export function createPanelHandler(ctx) {
       if (req.method === 'POST' && p === '/api/panel/model-policy/sync-worker') {
         const status = await syncClaudeCatalog({ projectRoot: cfg.paths.project })
         if (status.status !== 'ok') {
+          const message =
+            status.error === 'no_claude_slot'
+              ? '没有可用的 Claude 槽位，请先登录一个 Claude 账号'
+              : status.status === 'skipped'
+                ? '本次同步被跳过，请稍后再试'
+                : `同步 Claude 模型目录失败：${status.error || '未知错误'}`
           return json(res, status.status === 'skipped' ? 400 : 502, {
             ok: false,
-            error: { code: status.error, message: status.error },
+            error: { code: status.error, message },
             data: { synced: 0, catalog_sync: readCatalogSync() },
           })
         }

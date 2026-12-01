@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { toast } from 'sonner'
+import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 
 /** Short copyable chip used on entry strips and the welcome snippets. */
@@ -23,8 +24,12 @@ export function CopyChip({
         mono && 'font-mono',
         className
       )}
-      onClick={() => {
-        void navigator.clipboard.writeText(text)
+      onClick={async () => {
+        const ok = await copyText(text)
+        if (!ok) {
+          toast.error('复制失败，请手动选择文本')
+          return
+        }
         toast.success('已复制')
         setDone(true)
         window.setTimeout(() => setDone(false), 1200)
@@ -63,8 +68,12 @@ export function CopyButton({
         'inline-flex size-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors duration-200 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
         className
       )}
-      onClick={() => {
-        void navigator.clipboard.writeText(text)
+      onClick={async () => {
+        const ok = await copyText(text)
+        if (!ok) {
+          toast.error('复制失败，请手动选择文本')
+          return
+        }
         toast.success('已复制')
         setDone(true)
         window.setTimeout(() => setDone(false), 1200)

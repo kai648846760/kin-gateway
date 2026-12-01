@@ -430,6 +430,51 @@ test('Responses rejects dangling calls, foreign references and invalid arguments
   }
 })
 
+test('portable_history lets a conversation from another channel convert for agent slots', () => {
+  const opts = { rewrite: false, model_map: false, portable_history: true }
+  const body = {
+    model: MODEL,
+    previous_response_id: 'resp_elsewhere',
+    input: [
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Find the docs' }] },
+      { type: 'reasoning', id: 'rs_elsewhere', encrypted_content: 'opaque-foreign-blob', summary: [] },
+      { type: 'web_search_call', id: 'ws_elsewhere', status: 'completed', action: { type: 'search', query: 'docs' } },
+      { type: 'item_reference', id: 'msg_elsewhere' },
+      {
+        type: 'message',
+        id: 'msg_elsewhere_2',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Here they are.' }],
+      },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Thanks, summarize' }] },
+    ],
+  }
+  const { claude } = toClaudeMessages('openai.responses', body, opts)
+  assert.deepEqual(
+    claude.messages.map((m) => [m.role, m.content.map((b) => b.text).join('')]),
+    [
+      ['user', 'Find the docs'],
+      ['assistant', 'Here they are.'],
+      ['user', 'Thanks, summarize'],
+    ],
+  )
+  // Without earlier turns in the input a remote reference still cannot be served.
+  assert.throws(
+    () =>
+      toClaudeMessages(
+        'openai.responses',
+        { model: MODEL, previous_response_id: 'resp_elsewhere', input: [{ role: 'user', content: 'go on' }] },
+        opts,
+      ),
+    { status: 400, code: 'invalid_responses_conversion' },
+  )
+  // Claude slots stay strict.
+  assert.throws(() => toClaudeMessages('openai.responses', body), {
+    status: 400,
+    code: 'invalid_responses_conversion',
+  })
+})
+
 test('SSE assembler rebuilds a Claude message for buffered chat completions', () => {
   const state = createClaudeMessageAssembler()
   for (const line of PRETTY_SSE) applyClaudeSSELineToMessage(line, state)

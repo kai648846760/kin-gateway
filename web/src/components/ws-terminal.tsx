@@ -10,6 +10,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { api } from '@/lib/api'
+import { copyText } from '@/lib/clipboard'
 import {
   captureLoginAuthUrl,
   loginAuthUrl,
@@ -217,7 +218,7 @@ export const WsTerminal = forwardRef<
       try {
         const text = atob(payload)
         if (officialLogin) publishUrl(loginAuthUrl(text))
-        else void navigator.clipboard?.writeText(text).catch(() => {})
+        else void copyText(text)
       } catch {
         /* CLI copy is best-effort; the URL stays selectable. */
       }
