@@ -1,11 +1,30 @@
 export type PanelRole = 'admin' | 'super' | 'user'
 
+/** 租户名下套餐的到期情况（`GET /api/panel/me` 的 `plan_expiry`）；管理员为 null。 */
+export type MePlanExpiryItem = {
+  id: string | null
+  name: string
+  /** 到期时间（ISO）；null = 永久。 */
+  expires_at: string | null
+  expired: boolean
+  days_left: number | null
+}
+
+export type MePlanExpiry = {
+  items: MePlanExpiryItem[]
+  /** 名下套餐全部到期（请求会被拒），items 是已回收的那些。 */
+  expired: boolean
+  /** 还在生效、最早到期的套餐；全部永久或没有时为 null。 */
+  next_expiry: MePlanExpiryItem | null
+}
+
 export type MeResponse = {
   user: string
   role: PanelRole
   views?: string[]
   capabilities?: string[]
   version?: string
+  plan_expiry?: MePlanExpiry | null
 }
 
 /** 当前账号的两步验证状态（`GET /api/panel/2fa`）。 */

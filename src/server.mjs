@@ -1176,6 +1176,7 @@ const handleKeySelf = createKeySelfHandler({
   requireAuth,
   apiKeyStore,
   getUsageLogs: () => requestLog.repo,
+  plansStore,
 })
 
 /**

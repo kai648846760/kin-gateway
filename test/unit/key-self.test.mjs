@@ -7,6 +7,7 @@ import { ApiKeyStore } from '../../src/lib/admin/api-keys.mjs'
 import { closeDatabase, createDatabase, getDb, openDatabase } from '../../src/lib/db/database.mjs'
 import { UsageLogsRepo } from '../../src/lib/db/repos/usage-logs-repo.mjs'
 import { zonedDayStartMs } from '../../src/lib/core/timezone.mjs'
+import { PlanStore } from '../../src/lib/admin/plans.mjs'
 import { createKeySelfHandler, decodeCursor, encodeCursor } from '../../src/lib/protocol/key-self.mjs'
 
 const MASTER = 'master-secret-for-key-self-tests'
@@ -56,7 +57,7 @@ function fakeRequireAuth(store) {
   }
 }
 
-function setup(t, { db = freshDb(t), rate, localReads = true } = {}) {
+function setup(t, { db = freshDb(t), rate, localReads = true, plansStore = null } = {}) {
   const store = new ApiKeyStore({ db })
   const logs = new UsageLogsRepo(db)
   const handle = createKeySelfHandler({
@@ -67,6 +68,7 @@ function setup(t, { db = freshDb(t), rate, localReads = true } = {}) {
     requireAuth: fakeRequireAuth(store),
     apiKeyStore: store,
     getUsageLogs: () => (localReads ? logs : assert.fail('usage read fell back to the main thread')),
+    ...(plansStore ? { plansStore } : {}),
     ...(rate ? { rate } : {}),
   })
   const call = async (pathAndQuery, { key, headers = {}, panelSession = false, now = NOW } = {}) => {
@@ -571,4 +573,51 @@ test('usage reads go through the read-only worker pool when it runs', async (t) 
   assert.equal(pooled.body.recent.items.length, 1)
   const local = logs.keyUsagePeriods({ apiKeyId: rec.id, periods: [{ name: 'today', since: '2026-11-06T00:00:00Z' }] })
   assert.deepEqual(pooled.body.periods.today, local.today)
+})
+
+test('quota names the plans behind the key and when they end, never the amounts', async (t) => {
+  const db = freshDb(t)
+  const store = new ApiKeyStore({ db })
+  const plans = new PlanStore({ db })
+  const plan = plans.create({ name: '标准', mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 100 })
+  plans.setUserPlans('u1', [plan.id], { expires: { [plan.id]: '2026-11-16T15:59:59.000Z' } })
+  addUser(store, 'u1')
+  const key = store.create({ name: 'k', user_id: 'u1', plan_ids: [plan.id] })
+  const { call } = setup(t, { db, plansStore: plans })
+  const res = await call('/v1/me/quota', { key: key.key })
+  assert.equal(res.status, 200)
+  assert.deepEqual(res.body.plan_ids, [plan.id])
+  assert.equal(res.body.plans.next_expiry.name, '标准')
+  assert.equal(res.body.plans.next_expiry.expires_at, '2026-11-16T15:59:59.000Z')
+  assert.equal(res.body.plans.next_expiry.days_left, 10)
+  assert.equal(res.body.plans.expired, false)
+  assert.ok(!JSON.stringify(res.body.plans).includes('limit'), 'no plan amounts leave here')
+})
+
+test('a key whose plans were all reclaimed sees that its quota is gone', async (t) => {
+  const db = freshDb(t)
+  const store = new ApiKeyStore({ db })
+  const plans = new PlanStore({ db })
+  const plan = plans.create({ name: '高级', mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 100 })
+  plans.setUserPlans('u1', [plan.id], { expires: { [plan.id]: '2026-11-05T15:59:59.000Z' } })
+  plans.reclaimExpiredPlans({ now: NOW })
+  addUser(store, 'u1')
+  const key = store.create({ name: 'k', user_id: 'u1' })
+  const { call } = setup(t, { db, plansStore: plans })
+  const res = await call('/v1/me/quota', { key: key.key })
+  assert.equal(res.status, 200)
+  assert.equal(res.body.plans.expired, true)
+  assert.equal(res.body.plans.next_expiry, null)
+  assert.equal(res.body.plans.items[0].name, '高级')
+})
+
+test('a key with no plans reports no plan summary', async (t) => {
+  const db = freshDb(t)
+  const store = new ApiKeyStore({ db })
+  const plans = new PlanStore({ db })
+  addUser(store, 'u1')
+  const key = store.create({ name: 'k', user_id: 'u1' })
+  const { call } = setup(t, { db, plansStore: plans })
+  const res = await call('/v1/me/quota', { key: key.key })
+  assert.equal(res.body.plans, null)
 })

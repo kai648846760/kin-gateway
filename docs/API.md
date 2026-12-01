@@ -36,7 +36,7 @@ x-api-key: sk-vm-…
 | `POST` | `/v1/messages` 或 `/messages` | Anthropic Messages | Anthropic Messages / SSE |
 | `POST` | `/v1/messages/count_tokens` 或 `/messages/count_tokens` | Anthropic count_tokens | Setup/API Key → `{ input_tokens }`；OAuth → 5H/7D（同 `/v1/usage`）。**默认关**，见下 |
 | `GET` | `/v1/usage` | — | 当前账户 5H/7D，Claude 与 GPT 均可（`unit=percent_used`） |
-| `GET` | `/v1/me/quota` | — | 本 Key 的额度、窗口、RPM、并发，以及现在会不会被拦（只限托管 Key） |
+| `GET` | `/v1/me/quota` | — | 本 Key 的额度、窗口、RPM、并发、套餐到期时间，以及现在会不会被拦（只限托管 Key） |
 | `GET` | `/v1/me/usage` | — | 本 Key 今天 / 近 7 天 / 近 30 天用量（按模型）和最近请求（只限托管 Key） |
 | `POST` | `/v1/chat/completions` 或 `/chat/completions` | OpenAI Chat | OpenAI Chat / SSE |
 | `POST` | `/v1/completions` 或 `/completions` | OpenAI Completions | OpenAI Completions |
@@ -299,7 +299,16 @@ curl -sS http://127.0.0.1:8787/v1/me/quota -H "Authorization: Bearer $KEY"
   "requests": { "limit": 1000, "used": 412, "remaining": 588, "exceeded": false },
   "rpm": { "limit": 30, "current": 2, "exceeded": false },
   "concurrency": { "limit": 4, "inflight": 1, "exceeded": false },
-  "user_concurrency": { "limit": 5, "inflight": 3, "exceeded": false }
+  "user_concurrency": { "limit": 5, "inflight": 3, "exceeded": false },
+  "plan_ids": ["plan_be39eb21"],
+  "plans": {
+    "items": [
+      { "id": "plan_be39eb21", "name": "标准", "expires_at": "2026-12-10T15:59:59.000Z", "expired": false, "days_left": 9 },
+      { "id": "plan_98c4fa5d", "name": "高级", "expires_at": null, "expired": false, "days_left": null }
+    ],
+    "expired": false,
+    "next_expiry": { "id": "plan_be39eb21", "name": "标准", "expires_at": "2026-12-10T15:59:59.000Z", "days_left": 9 }
+  }
 }
 ```
 
@@ -310,6 +319,7 @@ curl -sS http://127.0.0.1:8787/v1/me/quota -H "Authorization: Bearer $KEY"
 - `rpm.current`：最近 60 秒被受理的请求数。`concurrency.inflight`：本 Key 正在进行的请求。
 - `user_concurrency`：Key 有属主时，属主所有 Key 合计的在途数与属主的并发上限（管理员属主不限，为 `null`）；没有属主时整个字段为 `null`。
 - `rpm`、并发是本进程内存里的实时值。
+- `plans`：这把 Key 能用的套餐什么时候到期。`plan_ids` 是 Key 绑定的套餐（空 = 属主名下全部套餐），`items` 只给套餐名与到期时间，**不含美元总额 / 已用金额**；`next_expiry` 是还在生效、最早到期的那一个（全部永久或没有到期时间时为 `null`），`expired: true` 表示名下套餐已全部到期、请求会被 `402 plan_expired` 拦下。属主没有套餐（不限额）或主密钥时整个字段为 `null`。`days_left` 按北京时间的日历日计算，`0` = 今天到期。面板顶栏的到期徽标和套餐页的到期卡片读的是同一份数据（`GET /api/panel/me` 的 `plan_expiry`）。
 
 ### `GET /v1/me/usage`
 

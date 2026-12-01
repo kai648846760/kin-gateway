@@ -4,7 +4,13 @@ import os from 'node:os'
 import path from 'node:path'
 import fs from 'node:fs'
 import { createDatabase } from '../../src/lib/db/database.mjs'
-import { PlanStore, calendarDaysLeft, formatPlanExpiryReport, planExpiryNotifyMessage } from '../../src/lib/admin/plans.mjs'
+import {
+  PlanStore,
+  calendarDaysLeft,
+  formatPlanExpiryReport,
+  planExpiryNotifyMessage,
+  planExpirySummary,
+} from '../../src/lib/admin/plans.mjs'
 import { accountSupportedModels } from '../../src/lib/admin/catalog-monitor.mjs'
 import { slotAllowsModel } from '../../src/lib/pool/slot-model-gate.mjs'
 import { normalizeNotifyConfig, mergeNotifyConfig, dispatchNotify } from '../../src/lib/admin/notify.mjs'
@@ -218,4 +224,30 @@ test('days left are calendar days in Beijing time; the last day reads 今天到�
   const report = s.planExpiryReport({ now, usernameOf: () => 'erin' })
   assert.equal(report[0].plans[0].days_left, 0)
   assert.match(formatPlanExpiryReport(report, { now }), /⚠️ erin · 月卡 · 今天到期\(2026\/11\/28\)/)
+})
+
+test('plan expiry summary gives tenants names and dates only: soonest running plan, then lapsed', (t) => {
+  const s = store(t)
+  const a = s.create({ name: '标准', ...FIXED })
+  const b = s.create({ name: '高级', ...FIXED })
+  const now = Date.parse('2026-11-28T01:00:00Z')
+  s.setUserPlans('u1', [a.id, b.id], {
+    expires: { [a.id]: '2026-12-10T15:59:59.000Z', [b.id]: '2026-12-02T15:59:59.000Z' },
+  })
+  const sum = planExpirySummary(s, 'u1', { now })
+  assert.equal(sum.expired, false)
+  assert.equal(sum.next_expiry.name, '高级', 'the soonest plan is the one that ends the quota first')
+  assert.equal(sum.next_expiry.days_left, 4)
+  assert.deepEqual(sum.items.map((p) => p.name), ['标准', '高级'])
+  // A key bound to one plan only sees that plan.
+  assert.deepEqual(planExpirySummary(s, 'u1', { now, keyPlanIds: [a.id] }).items.map((p) => p.name), ['标准'])
+  // No plans and no lapse = unlimited: nothing to show.
+  assert.equal(planExpirySummary(s, 'nobody', { now }), null)
+  assert.equal(planExpirySummary(s, 'u1', { now, keyPlanIds: ['plan_missing'] }).next_expiry, null)
+  // All reclaimed: still names what ended, and says the quota is gone.
+  s.reclaimExpiredPlans({ now: Date.parse('2026-12-11T00:00:00Z') })
+  const lapsed = planExpirySummary(s, 'u1', { now: Date.parse('2026-12-11T00:00:00Z') })
+  assert.equal(lapsed.expired, true)
+  assert.equal(lapsed.next_expiry, null)
+  assert.deepEqual(lapsed.items.map((p) => p.name).sort(), ['标准', '高级'])
 })

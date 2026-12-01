@@ -155,7 +155,14 @@ import {
   ownerScopeFromApiKey,
   vmOwnerId,
 } from './resource-owner.mjs'
-import { accountWindowEstimate, alignTargetOf, planTypeLabel, planWindowStatus, typeWindowEstimate } from './plans.mjs'
+import {
+  accountWindowEstimate,
+  alignTargetOf,
+  planExpirySummary,
+  planTypeLabel,
+  planWindowStatus,
+  typeWindowEstimate,
+} from './plans.mjs'
 import { servePoolSeatStream } from './pool-seat-stream.mjs'
 import { logsToCsv, logsToJsonl } from './request-log.mjs'
 import {
@@ -1644,7 +1651,10 @@ export function createPanelHandler(ctx) {
       if (req.method === 'GET' && p === '/api/panel/me') {
         const me = mePayload(req)
         const version = runningVersion
-        const payload = { ...me, version }
+        // 租户顶栏要显示套餐还有多久到期:只给套餐名与到期时间,金额仍然只在套餐页按百分比给。
+        const planExpiry =
+          me.role === 'user' && req.panelUserId ? planExpirySummary(plansStore, req.panelUserId) : null
+        const payload = { ...me, version, plan_expiry: planExpiry }
         return json(res, 200, { ok: true, ...payload, data: payload })
       }
       // Every role changes its own password here (before the RBAC gate). The

@@ -707,6 +707,9 @@ export class ApiKeyStore {
       user = { limit: cap > 0 ? cap : null, inflight: total, exceeded: cap > 0 && total >= cap }
     }
     return {
+      // Which plans this key draws on (ids only; the caller names them), so a
+      // holder can see the expiry of the quota they actually consume.
+      plan_ids: parseKeyPlanIds(rec.plan_ids),
       key: {
         name: rec.name,
         masked_key: `${String(rec.key_prefix || KEY_PREFIX).slice(0, 8)}…${rec.key_suffix || ''}`,

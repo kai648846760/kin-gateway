@@ -765,6 +765,55 @@ export function plansForKey(userPlans, keyPlanIds) {
 }
 
 /**
+ * What a tenant may know about when their plans end (panel top bar and
+ * GET /v1/me/quota): names and expiry only, never amounts. `keyPlanIds`
+ * narrows it to the plans one key draws on. null = no plans and none
+ * reclaimed (unlimited); `expired` = every plan is gone, so requests get 402
+ * plan_expired; `next_expiry` = the soonest plan still running that has a date.
+ */
+export function planExpirySummary(store, userId, { keyPlanIds = [], now = Date.now() } = {}) {
+  if (!store || !userId) return null
+  const rows = store.userPlanRows(userId, { now })
+  let items = plansForKey(
+    rows
+      .map((r) => ({
+        id: r.plan_id,
+        name: store.get(r.plan_id)?.name || null,
+        expires_at: r.expires_at,
+        expired: r.expired,
+        days_left: r.days_left,
+      }))
+      .filter((p) => p.name),
+    keyPlanIds,
+  )
+  if (!rows.length) {
+    if (!store.isPlanLapsed?.(userId)) return null
+    items = plansForKey(
+      (store.planLapse(userId)?.plans || []).map((p) => {
+        const exp = Date.parse(p.expires_at)
+        return {
+          id: p.plan_id || null,
+          name: p.name,
+          expires_at: Number.isFinite(exp) ? new Date(exp).toISOString() : null,
+          expired: true,
+          days_left: Number.isFinite(exp) ? calendarDaysLeft(exp, now) : null,
+        }
+      }),
+      keyPlanIds,
+    )
+    return { items, expired: true, next_expiry: null }
+  }
+  const running = items.filter((p) => !p.expired)
+  const dated = running.filter((p) => p.expires_at).sort((a, b) => Date.parse(a.expires_at) - Date.parse(b.expires_at))
+  const next = dated[0]
+  return {
+    items,
+    expired: items.length > 0 && !running.length,
+    next_expiry: next ? { id: next.id, name: next.name, expires_at: next.expires_at, days_left: next.days_left } : null,
+  }
+}
+
+/**
  * 多套餐排队门控:按绑定顺序找到第一个所有适用窗口剩余 ≥1% 的套餐并归属它;
  * 全部套餐打满才拒绝(报第一个套餐的拒绝原因)。fable 模型要过 Fable 窗口和 5h/7d
  * (Fable 是全模型额度的子额度;套餐未配置 fable 时只看 5h/7d;Fable 走额外用量的独立

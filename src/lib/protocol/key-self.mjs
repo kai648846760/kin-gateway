@@ -6,6 +6,7 @@
  * accounts, egress, the owner or other keys leaves here.
  */
 import { makeError, ErrorType, ErrorCode } from '../core/errors.mjs'
+import { planExpirySummary } from '../admin/plans.mjs'
 import { createRateLimiter } from '../core/security.mjs'
 import { reportTimezone, zonedDayStartMs } from '../core/timezone.mjs'
 import { usagePoolEnabled, usageRead } from '../db/sqlite-pool.mjs'
@@ -56,7 +57,7 @@ function publicRecentRow(row) {
   }
 }
 
-export function createKeySelfHandler({ json, requireAuth, apiKeyStore, getUsageLogs, rate = SELF_RATE } = {}) {
+export function createKeySelfHandler({ json, requireAuth, apiKeyStore, getUsageLogs, plansStore = null, rate = SELF_RATE } = {}) {
   const allow = createRateLimiter(rate)
   const retryAfter = String(Math.max(1, Math.ceil(1 / (Number(rate.refillPerSec) || 1))))
 
@@ -124,10 +125,15 @@ export function createKeySelfHandler({ json, requireAuth, apiKeyStore, getUsageL
     const rec = authorize(req, res)
     if (!rec) return
     if (url.pathname === '/v1/me/quota') {
+      const quota = apiKeyStore.selfQuota(rec, now)
+      // Plan names and expiry only (no amounts), so a key holder can tell when
+      // the quota behind it ends. Same summary the panel shows its tenants.
+      const plans = planExpirySummary(plansStore, rec.user_id, { keyPlanIds: quota.plan_ids || [], now })
       return json(res, 200, {
         object: 'api_key_quota',
         checked_at: new Date(now).toISOString(),
-        ...apiKeyStore.selfQuota(rec, now),
+        ...quota,
+        plans,
       })
     }
     const q = url.searchParams

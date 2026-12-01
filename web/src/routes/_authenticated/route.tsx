@@ -10,6 +10,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { ApiError } from '@/lib/api'
 import { hasSession } from '@/lib/session'
 import { AuthenticatedLayout } from '@/components/layout/authenticated-layout'
+import { PlanExpiryBadge } from '@/features/plans/plan-expiry-card'
 import { meQueryOptions } from '@/features/auth/queries'
 import { guardPanelRoute } from '@/features/auth/route-guard'
 
@@ -66,5 +67,10 @@ function Authenticated() {
   if (meQuery.error instanceof ApiError && meQuery.error.status === 401) {
     return null
   }
-  return <AuthenticatedLayout />
+  // 租户顶栏显示套餐到期(管理员没有套餐,组件自己返回 null)。
+  return (
+    <AuthenticatedLayout
+      headerActions={<PlanExpiryBadge className='hidden sm:inline-flex' />}
+    />
+  )
 }

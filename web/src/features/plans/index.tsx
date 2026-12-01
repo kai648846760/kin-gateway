@@ -54,6 +54,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { PageHeader } from '@/components/page-header'
 import { QueryGate } from '@/components/query-gate'
 import { meQueryOptions } from '@/features/auth/queries'
+import { PlanExpiryLine } from '@/features/plans/plan-expiry-card'
 import {
   pct,
   planLapseText,
@@ -68,7 +69,6 @@ import {
   planAccountsQueryOptions,
   plansQueryOptions,
 } from '@/features/plans/queries'
-import { planExpiryLabel } from '@/features/users/plan-expiry'
 import { riskFg, UsageMeter } from '@/features/vm/usage-meter'
 
 export function PlansPage() {
@@ -402,20 +402,12 @@ function MyPlansPage() {
                     <CardTitle className='truncate text-sm' title={plan.name}>
                       {plan.name}
                     </CardTitle>
-                    <p
-                      className={cn(
-                        'mt-0.5 text-[11px]',
-                        plan.expired
-                          ? 'text-destructive'
-                          : plan.days_left != null && plan.days_left <= 3
-                            ? 'text-[color:var(--status-warn)]'
-                            : 'text-muted-foreground'
-                      )}
-                    >
-                      {plan.expired
-                        ? '已到期,不再使用'
-                        : planExpiryLabel(plan.expires_at)}
-                    </p>
+                    <PlanExpiryLine
+                      className='mt-0.5'
+                      expiresAt={plan.expires_at}
+                      expired={plan.expired}
+                      daysLeft={plan.days_left}
+                    />
                   </div>
                   {items.length > 1 ? (
                     <span className='shrink-0 text-[11px] text-muted-foreground'>
