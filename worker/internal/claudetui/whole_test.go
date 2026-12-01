@@ -14,13 +14,37 @@ import (
 // that sent it: the words carry that session's tag.
 const callerPasted = "查下：\n\n<pasted_content id=\"a621\">\nhello\n</pasted_content id=\"a621\">\n\n 啥情况\n"
 
+// callerBare is a message carrying a paste tag with no id, as a newer
+// Claude Code writes one for the paste of its own user: the words pasted
+// are beside it.
+const callerBare = "查下：\n\n<pasted_content>\nhello\n</pasted_content>\n\n 啥情况\n"
+
+// callerEllipsis is a message that quotes a tag it didn't keep, its id
+// an ellipsis where the words were cut short.
+const callerEllipsis = "说明：\n<pasted_content id=\"…\">\nhello\n</pasted_content id=\"…\">\n完\n"
+
+// callerEscaped is a message from a caller that is itself Claude Code: it
+// sent the tags already escaped, which the slot's Claude Code records as
+// they are or escapes again.
+const callerEscaped = "看这段：\n<\\pasted_content id=\"a621\">\nhello\n<\\/pasted_content id=\"a621\">\n继续\n"
+
+// callerQuoted is a message that quotes a tag's name without its end, as
+// a changelog does: no tag, its words escaped or not.
+const callerQuoted = "转义成 `<pasted_content` / `</pasted_content`，再看 `<\\pasted_content` 完\n"
+
+// wrap is inner as this session's Claude Code records a paste, in a tag
+// of its own, inner left as it is.
+func wrap(inner string) string {
+	return "\n\n<pasted_content id=\"d927\">\n" + inner + "\n</pasted_content id=\"d927\">\n"
+}
+
 // wrapped is sent as this session's Claude Code records it: the whole
 // paste in a tag of its own, a tag of the words pasted escaped with a \
 // after its <.
 func wrapped(sent string) string {
 	escaped := strings.ReplaceAll(sent, "</pasted_content", "<\\/pasted_content")
 	escaped = strings.ReplaceAll(escaped, "<pasted_content", "<\\pasted_content")
-	return "\n\n<pasted_content id=\"d927\">\n" + escaped + "\n</pasted_content id=\"d927\">\n"
+	return wrap(escaped)
 }
 
 // TestWholeIn: the words Claude Code records of a pasted message are taken
@@ -50,6 +74,15 @@ func TestWholeIn(t *testing.T) {
 		{"its end lost", long, []string{long[:len(long)/2]}, false, 0, nil},
 		{"taken as many pastes", long, []string{"<pasted_content id=\"a1\">\n" + long[:990] + "\n</pasted_content id=\"a1\">\n<pasted_content id=\"a2\">\n" + long[990:] + "\n</pasted_content id=\"a2\">"}, false, 0, nil},
 		{"a caller's paste tag, escaped in the wrap", callerPasted, []string{wrapped(callerPasted)}, true, 0, nil},
+		{"a caller's paste tag without an id", callerBare, []string{wrapped(callerBare)}, true, 0, nil},
+		{"a caller's paste tag quoted with an ellipsis", callerEllipsis, []string{wrapped(callerEllipsis)}, true, 0, nil},
+		{"a caller's escaped tag, kept as it is", callerEscaped, []string{wrap(callerEscaped)}, true, 0, nil},
+		{"a caller's escaped tag, escaped again", callerEscaped, []string{wrap(strings.ReplaceAll(callerEscaped, "<\\", "<\\\\"))}, true, 0, nil},
+		{"a caller's escaped tag, unescaped", callerEscaped, []string{wrap(strings.ReplaceAll(callerEscaped, "<\\", "<"))}, true, 0, nil},
+		{"a quoted tag's name, escaped in the wrap", callerQuoted, []string{wrapped(callerQuoted)}, true, 0, nil},
+		{"a quoted tag's name, kept as it is", callerQuoted, []string{wrap(callerQuoted)}, true, 0, nil},
+		{"a quoted tag's name, a word lost", callerQuoted, []string{wrapped(strings.Replace(callerQuoted, "再看", "再", 1))}, false, 0, nil},
+		{"a tag lost with its words", callerBare, []string{wrapped(strings.Replace(callerBare, "\nhello\n", "\n", 1))}, false, 0, nil},
 		{"an escaped tag, a word lost", callerPasted, []string{wrapped(strings.Replace(callerPasted, "\nhello\n", "\nhelo\n", 1))}, false, 0, nil},
 		{"other words", "the message", []string{"another row"}, false, 0, nil},
 		{"its images", "look\n", nil, true, 2, []heardRow{{"[Image #1] [Image #2] look", 2}}},
@@ -97,6 +130,39 @@ func TestWordsSkipRange(t *testing.T) {
 		if unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) {
 			t.Fatalf("%U is white space or a format character", r)
 		}
+	}
+}
+
+// TestPasteTagEscapes: the \ Claude Code puts in a paste tag, whole or
+// quoted by its name, isn't a word; any other \ is, beside the same name
+// too, and a tag's words are still read.
+func TestPasteTagEscapes(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		same bool
+	}{
+		{`a <\pasted_content b`, `a <pasted_content b`, true},
+		{`a <\\/pasted_content b`, `a </pasted_content b`, true},
+		{`a </\pasted_content b`, `a </pasted_content b`, true},
+		{`a <\/\pasted_content b`, `a </pasted_content b`, true},
+		{`a <\\pasted_content id="x"> b`, `a <pasted_content> b`, true},
+		{`a <\pasted_content id="7f3e2a1c-0b4d-4e8a-9c6f-1d2e3f4a5b6c"> b`, `a b`, true},
+		{`a <pasted_content id="..."> b`, `a b`, true},
+		{`C:\pasted_content`, `C:pasted_content`, false},
+		{`a \pasted_content`, `a pasted_content`, false},
+		{`a <\x b`, `a <x b`, false},
+		{`a <\pasted_contents b`, `a <pasted_contents b`, true},
+		{`a <\pasted_content b`, `a <pasted_content c`, false},
+		{`a <pasted_content id=""> b`, `a b`, false},
+	} {
+		if got := sameWords(c.a, c.b); got != c.same {
+			t.Errorf("sameWords(%q, %q) = %v, want %v", c.a, c.b, got, c.same)
+		}
+	}
+	// a long run of \ is read once, not once for each
+	run := "<" + strings.Repeat(`\`, 1<<20) + "x"
+	if n := letters(run); n != len(run) {
+		t.Fatalf("letters = %d, want %d", n, len(run))
 	}
 }
 

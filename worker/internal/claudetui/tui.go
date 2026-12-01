@@ -688,9 +688,9 @@ func (s *shim) take(in *inLines) error {
 			var unpasted *imageUnpasted
 			var cut *messageCut
 			if errors.As(err, &unpasted) || errors.As(err, &cut) {
-				// the prompt holds the path as words: the turn is told
-				// it failed, for the bridge to ask it as claude -p, and
-				// this Claude Code ends with it
+				// the prompt holds the path as words, or the message
+				// isn't whole: the turn is told it failed, and this
+				// Claude Code ends with it
 				s.tell(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "session_id": s.sid,
 					"result": Unpastable + err.Error()})
 			}
@@ -1321,11 +1321,11 @@ func imagePaste(path string, pad int) string {
 }
 
 // Unpastable begins the error a turn ends in when its message can't be
-// pasted into the interactive mode: a block it doesn't take, or an image
-// whose path Claude Code didn't take as an image (imageUnpasted). The
-// bridge asks such a turn again as claude -p, which is sent the image
-// itself (ok123now on X: a 64x64 PNG on Windows 10 LTSC 21H2 was answered
-// 502, and the client asked again and again).
+// pasted into the interactive mode: a block it doesn't take, an image
+// whose path Claude Code didn't take as an image (imageUnpasted), or
+// words it recorded otherwise than pasted (messageCut). The turn fails
+// so: it isn't asked again as claude -p, the slot's mode being the one
+// its operator chose.
 const Unpastable = "this message can't be pasted into Claude Code's interactive mode: "
 
 // imageUnpasted is an image's path pasted that the prompt never showed
@@ -1333,8 +1333,7 @@ const Unpastable = "this message can't be pasted into Claude Code's interactive 
 // pasting Claude Code can't tell from typing leaves it.
 type imageUnpasted struct{ screen string }
 
-// ImageNotTaken begins imageUnpasted's words: what the bridge keeps, for
-// the machine's next turns with images to run as claude -p.
+// ImageNotTaken begins imageUnpasted's words.
 const ImageNotTaken = "Claude Code did not take an image pasted as its path"
 
 func (e *imageUnpasted) Error() string {

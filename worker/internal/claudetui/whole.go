@@ -21,8 +21,7 @@ import (
 // of its blocks, #5205) gives Claude Code the rest, or the whole taken as
 // many pastes with tags in the middle of its words, and the model answers
 // that with nothing said. One that isn't whole ends the turn as
-// Unpastable, before any of its reply, so the bridge asks it again as
-// claude -p, which is sent the message itself.
+// Unpastable, before any of its reply.
 // What Claude Code makes of the message once it has it is its own: a
 // path it took as an image, as it says, isn't missing (sameWordsBut).
 
@@ -46,6 +45,12 @@ type words struct {
 func (w *words) next() rune {
 	for w.i < len(w.s) {
 		c := w.s[w.i]
+		if c == '\\' {
+			if n := escapeAt(w.s, w.i); n > 0 {
+				w.i += n
+				continue
+			}
+		}
 		if c == '<' || c == '[' {
 			if n := markAt(w.s[w.i:]); n > 0 {
 				w.i += n
@@ -86,44 +91,108 @@ func (w *words) next() rune {
 // asciiSpace is unicode.IsSpace's white space below 0x80.
 var asciiSpace = [utf8.RuneSelf]bool{'\t': true, '\n': true, '\v': true, '\f': true, '\r': true, ' ': true}
 
-// markAt is the length of the paste tag (<pasted_content id="…">, or its
-// end) or image mark ([Image #3]) s begins with, 0 for none. A paste tag
-// in the words pasted is escaped by Claude Code when it wraps the paste in
-// one of its own, a \ after its <, as a caller's own paste tag (a message
-// pasted from another of its sessions) is: escaped, it is the same tag,
-// and the words beside it the same.
+// markAt is the length of the paste tag (<pasted_content …>, or its end)
+// or image mark ([Image #3]) s begins with, 0 for none. A paste tag in the
+// words pasted is escaped by Claude Code when it wraps the paste in one of
+// its own, a \ after its <, as a caller's own paste tag (a message pasted
+// from another of its sessions) is: escaped, it is the same tag, and the
+// words beside it the same. A caller that is itself Claude Code may send
+// its tag already escaped, which the slot's Claude Code escapes again
+// (<\\pasted_content), so any number of \ is taken.
 func markAt(s string) int {
 	if s == "" || s[0] != '<' && s[0] != '[' {
 		return 0
 	}
-	var head, tail string
-	var in func(byte) bool
-	switch {
-	case strings.HasPrefix(s, `<pasted_content id="`):
-		head, tail, in = `<pasted_content id="`, `">`, isWord
-	case strings.HasPrefix(s, `<\pasted_content id="`):
-		head, tail, in = `<\pasted_content id="`, `">`, isWord
-	case strings.HasPrefix(s, `</pasted_content id="`):
-		head, tail, in = `</pasted_content id="`, `">`, isWord
-	case strings.HasPrefix(s, `<\/pasted_content id="`):
-		head, tail, in = `<\/pasted_content id="`, `">`, isWord
-	case strings.HasPrefix(s, "[Image #"):
-		head, tail, in = "[Image #", "]", isDigit
-	default:
+	if strings.HasPrefix(s, "[Image #") {
+		n := len("[Image #")
+		for n < len(s) && isDigit(s[n]) {
+			n++
+		}
+		if n == len("[Image #") || n >= len(s) || s[n] != ']' {
+			return 0
+		}
+		return n + 1
+	}
+	if n := pastedTag(s); n > 0 {
+		return n
+	}
+	return 0
+}
+
+// pastedTag is the length of the paste tag s begins with, 0 for none:
+// <pasted_content> or </pasted_content>, with an id (<pasted_content
+// id="a621">, as Claude Code numbers its pastes) or without one, its
+// opening < and its / each preceded by any number of backslashes, which is
+// how Claude Code escapes a tag in the words it wraps. The id is whatever
+// Claude Code put between the quotes: a word, a uuid, or an ellipsis where
+// a transcript quotes a tag it didn't keep.
+func pastedTag(s string) int {
+	n := 1 // s[0] is '<'
+	slashes := func() {
+		for n < len(s) && s[n] == '\\' {
+			n++
+		}
+	}
+	slashes()
+	if n < len(s) && s[n] == '/' {
+		n++
+		slashes()
+	}
+	const name = "pasted_content"
+	if !strings.HasPrefix(s[n:], name) {
 		return 0
 	}
-	n := len(head)
-	for n < len(s) && in(s[n]) {
+	n += len(name)
+	if n < len(s) && s[n] == ' ' {
+		for n < len(s) && s[n] == ' ' {
+			n++
+		}
+		if !strings.HasPrefix(s[n:], `id="`) {
+			return 0
+		}
+		n += len(`id="`)
+		began := n
+		for n < len(s) && s[n] != '"' && s[n] != '<' && s[n] != '\n' {
+			n++
+		}
+		if n == began || n >= len(s) || s[n] != '"' {
+			return 0
+		}
 		n++
 	}
-	if n == len(head) || !strings.HasPrefix(s[n:], tail) {
+	if n < len(s) && s[n] == '>' {
+		return n + 1
+	}
+	return 0
+}
+
+// escapeAt is how many \ s holds at i that are Claude Code's escape of a
+// paste tag's name, 0 for none: those between a < and pasted_content, on
+// either side of an end tag's /. A tag quoted without its end
+// (`<pasted_content`) isn't a tag markAt reads, and is escaped or not as
+// Claude Code sees fit: read without its \, it is the same words either
+// way. Only a run's first \ is asked, so a long run is read once.
+func escapeAt(s string, i int) int {
+	if i > 0 && s[i-1] == '\\' {
+		return 0 // its first said no
+	}
+	n := i
+	for n < len(s) && s[n] == '\\' {
+		n++
+	}
+	rest, before := s[n:], s[:i]
+	if r, slash := strings.CutPrefix(rest, "/"); slash {
+		rest = strings.TrimLeft(r, `\`) // <\/pasted_content
+	} else if b, slash := strings.CutSuffix(before, "/"); slash {
+		before = strings.TrimRight(b, `\`) // </\pasted_content
+	}
+	if !strings.HasPrefix(rest, "pasted_content") || !strings.HasSuffix(before, "<") {
 		return 0
 	}
-	return n + len(tail)
+	return n - i
 }
 
 func isDigit(c byte) bool { return '0' <= c && c <= '9' }
-func isWord(c byte) bool  { return isDigit(c) || c == '_' || 'a' <= c|0x20 && c|0x20 <= 'z' }
 
 // sameWords is whether a and b have the same words, read as words reads
 // them; it stops at the first that differs.

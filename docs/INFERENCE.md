@@ -26,6 +26,9 @@ kin-gateway 的 Claude 推理必须进入槽位内的真实官方 `claude` CLI�
   计费、续聊都不变。官方把这类请求记为 `cli` 入口。新会话启动多几秒;每轮的推理强度是启动参数,强度变了会在同一会话上
   重启进程(`--resume`)。交互模式只能粘贴文字和图片,带 `document` 内容块(如调用方 Read 读到的 PDF)的一轮自动改走
   `-p`,把块本身交给 CLI;同一会话记录通过 `--resume` 续上,这一轮在等工具结果时结果仍交给同一个进程,下一轮再回到交互模式。
+  每轮粘贴后核对会话记录里的这条消息与粘贴的文字:空白、粘贴标签(含调用方消息里自带的 `<pasted_content>` 及 Claude Code
+  给它们加的转义)、图片标记按同一种读法忽略。确实丢了字的一轮在出字前以 502 `native_cli_error`「this message can't be
+  pasted into Claude Code's interactive mode」结束,不会改走 `-p`:槽位选了交互模式就只按交互模式运行。
 
 公开的对照测试(anthropics/claude-code#97074)显示,同样的工作量,`sdk-cli` 入口消耗的 5 小时额度约是 `cli` 入口的
 1.8 倍。交互模式的实现移植自一个 MIT 许可的开源项目(版权声明见
