@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type {
-  RefusalDeviceBlock,
   RefusalGuardConfig,
+  RefusalSessionBlock,
 } from '@/types/panel-routing'
 import type {
   UsageLogRow,
@@ -171,11 +171,16 @@ export function RefusalRecords({
   const q = useQuery(refusalGuardsQueryOptions())
   const [clearOpen, setClearOpen] = useState(false)
   const [clearDevicesOpen, setClearDevicesOpen] = useState(false)
+  const [clearSessionsOpen, setClearSessionsOpen] = useState(false)
   const [deleteFp, setDeleteFp] = useState<string | null>(null)
   const [unblockId, setUnblockId] = useState<string | null>(null)
+  const [pendingSession, setPendingSession] = useState<string | null>(null)
 
   const source = useMutation({
-    mutationFn: async (item: RefusalDeviceBlock) => {
+    mutationFn: async (item: {
+      source_request_id?: string | null
+      session_id?: string | null
+    }) => {
       const params = new URLSearchParams({
         request_id: item.source_request_id || '',
         include_muted: '1',
@@ -255,11 +260,45 @@ export function RefusalRecords({
     onError: (error: Error) => toast.error(error.message),
   })
 
+  const unblockSessionBlock = useMutation({
+    mutationFn: (sessionId: string) =>
+      api<RefusalGuardConfig>('/api/panel/refusal-session-blocks', {
+        method: 'DELETE',
+        body: JSON.stringify({ session_id: sessionId }),
+      }),
+    onSuccess: async () => {
+      toast.success('已解除会话封锁')
+      setPendingSession(null)
+      await qc.invalidateQueries({
+        queryKey: refusalGuardsQueryOptions().queryKey,
+      })
+    },
+    onError: (error: Error) => toast.error(error.message),
+  })
+
+  const clearSessions = useMutation({
+    mutationFn: () =>
+      api<RefusalGuardConfig>('/api/panel/refusal-session-blocks', {
+        method: 'DELETE',
+        body: JSON.stringify({ confirm: true }),
+      }),
+    onSuccess: async () => {
+      toast.success('已解除全部会话封锁')
+      setClearSessionsOpen(false)
+      await qc.invalidateQueries({
+        queryKey: refusalGuardsQueryOptions().queryKey,
+      })
+    },
+    onError: (error: Error) => toast.error(error.message),
+  })
+
   if (q.error) return <SettingsError error={q.error} />
   if (!q.data) return <SettingsLoading />
   const data = q.data
   const devices = data.devices ?? []
   const deviceCount = data.device_count ?? devices.length
+  const sessions: RefusalSessionBlock[] = data.sessions ?? []
+  const sessionCount = data.session_count ?? sessions.length
   const deleting = data.items.find((item) => item.fingerprint === deleteFp)
 
   return (
@@ -396,6 +435,70 @@ export function RefusalRecords({
           ) : null}
         </Group>
       </div>
+      <Group
+        title='拒答会话封锁'
+        hint={
+          sessionCount
+            ? `${sessionCount} 个会话被上游拒答后永久停止转发；解除后同一个会话可以再次请求，上游若再次拒答会重新封锁。`
+            : '还没有被拒答封锁的会话。'
+        }
+        action={
+          <Button
+            size='sm'
+            variant='outline'
+            className='cursor-pointer'
+            disabled={!sessionCount || clearSessions.isPending}
+            onClick={() => setClearSessionsOpen(true)}
+          >
+            全部解除
+          </Button>
+        }
+      >
+        {sessions.length ? (
+          <ul className='max-h-80 divide-y overflow-y-auto rounded-xl border'>
+            {sessions.map((item) => (
+              <li
+                key={item.session_id}
+                className='flex flex-wrap items-center justify-between gap-2 px-3 py-2'
+              >
+                <div className='min-w-0 flex-1'>
+                  <p
+                    className='line-clamp-2 text-sm break-words'
+                    title={item.preview || undefined}
+                  >
+                    {item.preview || '（无预览）'}
+                  </p>
+                  <p className='text-xs break-all text-muted-foreground'>
+                    会话 <code>{item.session_id}</code>
+                  </p>
+                  <p className='truncate font-mono text-xs text-muted-foreground tabular-nums'>
+                    {item.model || '—'} · {item.reason || 'upstream_refusal'} · 命中{' '}
+                    {item.hit_count} · {fmtExpiresAt(item.last_seen_at)}
+                  </p>
+                </div>
+                {item.source_request_id ? (
+                  <Button
+                    size='sm'
+                    variant='outline'
+                    disabled={source.isPending}
+                    onClick={() => source.mutate(item)}
+                  >
+                    查看原始日志
+                  </Button>
+                ) : null}
+                <Button
+                  size='sm'
+                  variant='ghost'
+                  className='cursor-pointer'
+                  onClick={() => setPendingSession(item.session_id)}
+                >
+                  解除
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </Group>
       <ConfirmDialog
         open={clearOpen}
         onOpenChange={setClearOpen}
@@ -447,6 +550,32 @@ export function RefusalRecords({
         handleConfirm={() => {
           if (unblockId) unblock.mutate(unblockId)
         }}
+      />
+      <ConfirmDialog
+        open={!!pendingSession}
+        onOpenChange={(open) => {
+          if (!open) setPendingSession(null)
+        }}
+        title='解除这个会话的封锁'
+        desc='解除后这个会话会重新转发到上游。如果上游再次拒答，它会被再次永久封锁；需要换新会话才能真正绕开。'
+        confirmText='解除'
+        cancelBtnText='取消'
+        destructive
+        isLoading={unblockSessionBlock.isPending}
+        handleConfirm={() => {
+          if (pendingSession) unblockSessionBlock.mutate(pendingSession)
+        }}
+      />
+      <ConfirmDialog
+        open={clearSessionsOpen}
+        onOpenChange={setClearSessionsOpen}
+        title='解除全部会话封锁'
+        desc='解除后这些会话都会重新转发到上游。上游再次拒答的会话会被重新封锁。'
+        confirmText='全部解除'
+        cancelBtnText='取消'
+        destructive
+        isLoading={clearSessions.isPending}
+        handleConfirm={() => clearSessions.mutate()}
       />
     </div>
   )

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.36 — 2026-12-01 · 拒答会话封锁可以在面板里解除
+
+- **解封后仍提示「这个会话此前被上游拒答，已永久停止转发」**:拒答有三套独立记录——拒答指纹（`refusal_guards`）、设备／机器封禁（`refusal_device_blocks`）、以及上游拒答后按会话永久封锁的**拒答会话**（`refusal_session_blocks`）。风险页只列出了前两组,第三组从来没有界面,所以删光指纹、解除设备封禁都碰不到它,同一个会话照样被 400 拦住(生产实测一条会话被封后命中 248 次)。现在风险页新增「拒答会话封锁」一组:列出被封锁的会话、模型、命中次数、首末时间和触发它的请求预览,每条可以「查看原始日志」或「解除」,也可以「全部解除」;解除后这个会话立刻可以再打上游,上游若再次拒答会重新封锁。接口沿用已有的 `DELETE /api/panel/refusal-session-blocks`。
+- 新增组件测试覆盖列表、解除入口和空状态。
+
 ## 2.1.35 — 2026-12-01 · 从别的渠道切过来的 OpenAI 会话不再因消息 ID 400；Antigravity 槽不再按 Claude 口径诊断
 
 - **从别的渠道或别的 OpenAI 账号切过来的会话返回 400 / 404**:调用方带着别处产生的 Responses 历史切到 GPT 槽时,上游会拒绝三类条目——别的组织加密的推理 `encrypted_content`(400 `invalid_encrypted_content`)、`item_reference`(槽位固定 `store:false`,上游从没存过,404「Item with id … not found」),以及 TUI 模式下的 `previous_response_id`、`web_search_call` 等托管工具条目(网关转换时 400 `invalid_responses_conversion`)。光是外来的 `msg_` / `rs_` id 本身不会出错。现在 Codex API 模式先剥掉 `item_reference`;上游在出字之前因加密内容或找不到条目拒绝时,去掉推理条目和引用(找不到条目时同时剥掉 id),在同一账号重试一次,日志记 `portable_history_retried`,可用 `KIN_CODEX_PORTABLE_HISTORY_FALLBACK=0` 关闭。Codex / Antigravity 的 TUI 槽把历史转成对话时跳过这些托管条目;只有 `previous_response_id`、没有任何历史时仍返回明确的 400。Claude 槽保持严格校验。开发机上各类用例都从 400 / 404 变为 200。
