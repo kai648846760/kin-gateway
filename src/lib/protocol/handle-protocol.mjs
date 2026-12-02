@@ -43,7 +43,8 @@ import { validateOfficialModel } from './models.mjs'
 import { handleCodexImages, handleCodexProtocol, handleCodexSearch } from './handle-codex.mjs'
 import { handleAgentProtocol } from './handle-agent.mjs'
 import { agentDriver } from '../vm/slot-engine.mjs'
-import { codexDriver } from '../vm/vm-kind.mjs'
+import { codexDriver, isClaudeVm } from '../vm/vm-kind.mjs'
+import { slotAllowsModel } from '../pool/slot-model-gate.mjs'
 import { isMultipartFormData, normalizeImageEditBody } from './image-edit-multipart.mjs'
 import { readRawBody } from '../http/respond.mjs'
 import { disjointOpenaiUsage } from './openai-usage.mjs'
@@ -821,6 +822,35 @@ export function createHandleProtocol(deps) {
     }
     let inferenceBackend = rawBackend === 'api' ? 'api' : 'oauth'
     let apiScope = rawBackend === 'api' ? apiScheduleScope(req, keyScope.group_type, apiKeyStore?.users) : null
+    // x-kin-vm 只是选定槽位，不放宽槽位能服务的模型：面板测试对话与健康探针
+    // 也走该槽自己的模型白名单和账号目录，拒绝时给出明确原因而不是“无可用账号”。
+    if (pinVmId && inferenceBackend !== 'api') {
+      const pinnedVm = getVm(cfg.paths.project, pinVmId)
+      if (pinnedVm && isClaudeVm(pinnedVm)) {
+        const slotGate = slotAllowsModel({ vm: pinnedVm, model: ctx.body?.model })
+        if (!slotGate.ok) {
+          const message =
+            slotGate.reason === 'model_not_allowed'
+              ? `模型 ${ctx.body?.model} 不在槽位 ${pinVmId} 的模型白名单里`
+              : slotGate.reason === 'model_not_supported'
+                ? `账号 ${pinVmId} 不支持模型 ${ctx.body?.model}`
+                : `槽位 ${pinVmId} 不接受模型 ${ctx.body?.model}`
+          stats.errors++
+          logBag.error_code = slotGate.reason
+          logBag.error_message = message
+          return json(
+            res,
+            400,
+            makeError({
+              type: ErrorType.INVALID_REQUEST,
+              code: slotGate.reason,
+              message,
+              status: 400,
+            }).body,
+          )
+        }
+      }
+    }
     if (rawBackend === 'api') {
       if (reqOwnerScope.type !== 'platform' && !apiScheduler?.hasOwnedEndpoints?.(reqOwnerScope, apiScope)) {
         stats.errors++

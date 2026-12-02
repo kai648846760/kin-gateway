@@ -59,7 +59,7 @@ import { invalidateLiveCredentialCache } from './lib/admin/panel-live-credential
 import { normalizeHealthProbeConfig, createHealthProbeMonitor, HEALTH_REAL_HEADER } from './lib/admin/health-probe.mjs'
 import { normalizeNotifyConfig, createNotifyMonitor, dispatchNotify, notifyChannelsReady } from './lib/admin/notify.mjs'
 import { snapshotVmConnectivity } from './lib/admin/vm-connectivity.mjs'
-import { runVmTestChat } from './lib/admin/vm-test-chat.mjs'
+import { probeModelFor, runVmTestChat } from './lib/admin/vm-test-chat.mjs'
 import { VmTestScheduleRunner } from './lib/admin/vm-test-schedule.mjs'
 import { StickyRouter } from './lib/pool/sticky-router.mjs'
 import { AccountQuota } from './lib/pool/account-quota.mjs'
@@ -650,7 +650,8 @@ healthMonitor = createHealthProbeMonitor({
     runVmTestChat({
       projectRoot: cfg.paths.project,
       vmId: vm.id,
-      model: real.model,
+      // 槽位有白名单时，探针改问它允许的模型：白名单收窄槽位，探针跟着槽位走。
+      model: probeModelFor(vm, real.model),
       prompt: real.prompt,
       max_tokens: real.max_tokens,
       timeoutMs: real.timeout_ms,

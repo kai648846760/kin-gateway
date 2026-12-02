@@ -4,7 +4,7 @@ import { validTimezone } from '../core/timezone.mjs'
 import { isValidVmId } from '../vm/vm-file.mjs'
 import { isCodexVm } from '../vm/vm-kind.mjs'
 import { getVm, listVms } from '../vm/vm-registry.mjs'
-import { listTestableModels } from './vm-test-chat.mjs'
+import { listTestableModels, probeModelFor } from './vm-test-chat.mjs'
 
 export const VM_TEST_SCHEDULE_PREFIX = 'vm_test_schedule:'
 export const VM_TEST_SCHEDULE_DEFAULT_KEY = 'vm_test_schedule_default'
@@ -173,7 +173,8 @@ function assertCron(cron, timezone) {
 
 function defaultDialogParams(vm) {
   const models = listTestableModels(isCodexVm(vm) ? 'openai' : 'anthropic')
-  const model = models[0]?.id || ''
+  // A slot with a model whitelist is probed with a model it actually serves.
+  const model = models[0]?.id ? probeModelFor(vm, models[0].id) : ''
   if (!model) {
     throw new VmTestScheduleError('no test model available for this vm', 'test_model_missing', 400)
   }

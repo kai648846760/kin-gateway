@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Vm } from '@/types/panel-vm'
 import { toast } from 'sonner'
@@ -16,12 +17,18 @@ import { meQueryOptions } from '@/features/auth/queries'
 import { modelPolicyQueryOptions } from '@/features/models/queries'
 import { dashboardQueryOptions } from '@/features/overview/queries'
 import { vmQueryOptions } from '@/features/vm/queries'
-import { matchesAllowedModel, toggleAllowedModel } from './allowed-models'
+import {
+  buildModelResolver,
+  listCoversModels,
+  matchesAllowedModel,
+  toggleAllowedModel,
+} from './allowed-models'
 
 type CatalogItem = { id: string; label: string; family?: string }
 
 type PolicyPayload = {
   policy?: {
+    aliases?: Record<string, string>
     models?: Record<
       string,
       {
@@ -29,6 +36,7 @@ type PolicyPayload = {
         display_name?: string
         family?: string
         sort?: number
+        aliases?: string[]
       }
     >
   }
@@ -62,10 +70,10 @@ function allowedListOf(vm: Vm): string[] | null {
   return Array.isArray(a) && a.length ? a : null
 }
 
-function isChecked(vm: Vm, id: string) {
+function isChecked(vm: Vm, id: string, resolve: (id: string) => string) {
   const allowed = allowedListOf(vm)
   if (!allowed) return true
-  return allowed.some((a) => matchesAllowedModel(id, a))
+  return allowed.some((a) => matchesAllowedModel(id, a, resolve))
 }
 
 export function AllowedModelsCard({ vm }: { vm: Vm }) {
@@ -82,6 +90,12 @@ export function AllowedModelsCard({ vm }: { vm: Vm }) {
     ...modelPolicyQueryOptions(gpt ? 'openai' : 'anthropic'),
     enabled: canEdit && !agentCli,
   })
+  // 白名单里的模型按目录别名归一后比较：只有同一个模型的别名/日期快照算命中，
+  // 兄弟型号（sonnet-5 与 sonnet-5-5、fable-5 与 fable-5-1/-5-2）各算各的。
+  const resolveModel = useMemo(
+    () => buildModelResolver(policy.data?.policy),
+    [policy.data?.policy]
+  )
   // 本账号自己的 Claude Code 目录：账号用不了的模型（如 Team 标准席位上需要
   // usage credits 的 Fable）不出现在白名单里。读不到时退回全局矩阵。
   const accountModels = useQuery({
@@ -108,7 +122,7 @@ export function AllowedModelsCard({ vm }: { vm: Vm }) {
             gpt ||
             !supported?.length ||
             m.id === 'auto' ||
-            supported.some((id) => matchesAllowedModel(m.id, id))
+            supported.some((id) => matchesAllowedModel(m.id, id, resolveModel))
         ),
         ...(gpt
           ? (policy.data?.image_tools || [])
@@ -145,14 +159,11 @@ export function AllowedModelsCard({ vm }: { vm: Vm }) {
           return true
         })
     } else {
-      next = toggleAllowedModel(current, id, checked)
+      next = toggleAllowedModel(current, id, checked, resolveModel)
     }
     // selecting everything is the same as inheriting — store null, not a full list
     const expected = items.map((m) => m.id)
-    const covers =
-      expected.length &&
-      expected.every((mid) => next.some((a) => matchesAllowedModel(mid, a)))
-    save.mutate(covers ? null : next)
+    save.mutate(listCoversModels(next, expected, resolveModel) ? null : next)
   }
 
   return (
@@ -193,7 +204,7 @@ export function AllowedModelsCard({ vm }: { vm: Vm }) {
                 <div key={m.id} className='flex items-center gap-2'>
                   <Checkbox
                     id={id}
-                    checked={isChecked(vm, m.id)}
+                    checked={isChecked(vm, m.id, resolveModel)}
                     disabled={!canEdit || save.isPending}
                     onCheckedChange={(v) => toggle(m.id, v === true)}
                   />

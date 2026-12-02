@@ -72,8 +72,10 @@ export function agentModelBlock(vm, model) {
   if (!id) return ''
   const own = Array.isArray(vm?.agent_models) ? vm.agent_models.map((m) => m?.id).filter(Boolean) : []
   if (own.length && !own.includes(id)) return 'model_unsupported'
-  const allowed = Array.isArray(vm?.allowed_models) ? vm.allowed_models : []
-  if (allowed.length && !allowed.includes(id)) return 'model_not_allowed'
+  const allowed = Array.isArray(vm?.allowed_models)
+    ? vm.allowed_models.map((value) => String(value || '').trim().toLowerCase())
+    : []
+  if (allowed.length && !allowed.includes(id.toLowerCase())) return 'model_not_allowed'
   return ''
 }
 

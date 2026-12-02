@@ -41,6 +41,7 @@ import {
   CODEX_USER_AGENT,
 } from '../protocol/codex-models.mjs'
 import { isGptSeriesId } from '../protocol/gpt-ids.mjs'
+import { modelMatchesAllowlist, slotAllowsModel } from '../pool/slot-model-gate.mjs'
 import {
   resolveInferenceEngine,
   resolveKernelDataplane,
@@ -108,6 +109,31 @@ export function listTestableModels(platform) {
         .map((m) => map(m, 'policy'))
   const filtered = list.filter((m) => !isGptTestModel(m))
   return filtered.sort((a, b) => rank(a.id) - rank(b.id) || String(a.id).localeCompare(String(b.id)))
+}
+
+function slotAllowedModels(vm) {
+  const raw = Array.isArray(vm?.allowed_models) ? vm.allowed_models : vm?.policy?.allowed_models
+  return Array.isArray(raw) && raw.length ? raw : null
+}
+
+/**
+ * The model a slot probe asks for: the configured one when the slot allows it,
+ * otherwise one the slot does serve. A whitelist (or the account's own catalog)
+ * narrows the slot; the liveness probe follows the slot instead of asking for a
+ * model the gateway must refuse.
+ */
+export function probeModelFor(vm, preferred) {
+  const want = String(preferred || '').trim()
+  const allowed = slotAllowedModels(vm)
+  const accountModels = Array.isArray(vm?.account_models) && vm.account_models.length ? vm.account_models : null
+  if (!allowed && !accountModels) return want
+  const serves = (id) => !!id && slotAllowsModel({ vm, model: id }).ok
+  if (want && serves(want)) return want
+  const testable = listTestableModels(isCodexVm(vm) ? 'openai' : 'anthropic')
+  const first = testable.find((m) => serves(m.id))
+  if (first?.id) return first.id
+  // `auto` is a valid inbound model and may be the only entry a slot allows.
+  return (allowed || accountModels || []).find((id) => serves(id)) || want
 }
 
 export function testModelsView(platform) {
@@ -341,10 +367,18 @@ export async function resolveTestModels({
 } = {}) {
   const vm = vmId && projectRoot ? getVm(projectRoot, vmId) : null
   const agent = vm ? slotAgent(vm) : ''
+  const allowed = vm ? slotAllowedModels(vm) : null
   if (agent) {
-    // Codex / Antigravity slot: the models its own CLI lists for the signed-in account
+    // Codex / Antigravity slot: the models its own CLI lists for the signed-in account,
+    // narrowed to the slot's whitelist (agentModelBlock compares these ids exactly).
+    const own = agentModels(projectRoot, vm)
+    const visible = allowed
+      ? own.filter((m) =>
+          allowed.some((id) => String(id).toLowerCase() === String(m.id).toLowerCase())
+        )
+      : own
     return {
-      items: agentModels(projectRoot, vm).map((m) => ({
+      items: visible.map((m) => ({
         id: agentPublicModel(agent, m.id),
         label: m.name || m.id,
         family: agent,
@@ -367,7 +401,19 @@ export async function resolveTestModels({
     })
     if (live.ok) source = 'chatgpt'
   }
-  return { ...testModelsView(kind), source }
+  const view = testModelsView(kind)
+  const accountModels =
+    Array.isArray(vm?.account_models) && vm.account_models.length ? vm.account_models : null
+  // Offer only what this slot will actually accept: its whitelist and its own catalog.
+  const items =
+    vm && (allowed || accountModels)
+      ? view.items.filter(
+          (m) =>
+            (!allowed || modelMatchesAllowlist(m.id, allowed)) &&
+            (!accountModels || modelMatchesAllowlist(m.id, accountModels)),
+        )
+      : view.items
+  return { ...view, items, source }
 }
 
 function extractText(body) {

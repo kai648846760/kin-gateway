@@ -10,31 +10,49 @@ export function normalizeAllowedModels(raw) {
   return ids.length ? ids : null
 }
 
+/** A snapshot suffix names the same model: claude-sonnet-4-5-20250929, claude-3-5-haiku-latest. */
+const SNAPSHOT_SUFFIX = /-(?:\d{8}|latest)$/
+
+/** `model` is a dated snapshot of `base`, not a different model generation. */
+function isSnapshotOf(model, base) {
+  return model.startsWith(`${base}-`) && SNAPSHOT_SUFFIX.test(model.slice(base.length))
+}
+
+/**
+ * Every id that names the same model as `raw`: the id itself, the catalog id it
+ * resolves to, and the catalog's aliases for it. Two models are the same exactly
+ * when one of these keys meets one of the other's — `claude-sonnet-5` and
+ * `claude-sonnet-5-5` never do, however much one's text begins the other's.
+ */
 function modelKeys(model) {
-  const raw = String(model || '').trim()
+  const raw = String(model || '').trim().toLowerCase()
   if (!raw) return []
+  const keys = new Set([raw])
+  const add = (value) => {
+    const key = String(value || '').trim().toLowerCase()
+    if (key) keys.add(key)
+  }
   const resolved = resolvePolicyModelId(raw) || raw
+  add(resolved)
   const entry = getModelEntry(raw)
-  return [
-    ...new Set(
-      [
-        raw.toLowerCase(),
-        resolved.toLowerCase(),
-        String(entry?.id || '').toLowerCase(),
-        ...(entry?.aliases || []).map((alias) => String(alias).toLowerCase()),
-      ].filter(Boolean),
-    ),
-  ]
+  add(entry?.id)
+  for (const alias of entry?.aliases || []) add(alias)
+  // gpt-5.5-fast is gpt-5.5 at the priority tier, not a separate model.
+  const fast = resolveGptFastAlias(raw)
+  if (fast?.kind === 'fast') add(fast.base)
+  else if (fast?.kind === 'actual') add(fast.model)
+  else if (raw.endsWith('-fast')) {
+    const base = raw.slice(0, -'-fast'.length)
+    if (base && getGptPolicyCatalogIds().some((id) => String(id).toLowerCase() === base)) add(base)
+  }
+  return [...keys]
 }
 
 function keysIntersect(left, right) {
   for (const a of left) {
     for (const b of right) {
       if (a === b) return true
-      // claude-opus-5 is a prefix of claude-opus-5-5. They are different models.
-      const opus55 = /^claude-opus-5(?:-5|\.5)(?:-|$)/
-      if (opus55.test(a) !== opus55.test(b)) continue
-      if (a.startsWith(`${b}-`) || b.startsWith(`${a}-`)) return true
+      if (isSnapshotOf(a, b) || isSnapshotOf(b, a)) return true
     }
   }
   return false
@@ -125,7 +143,8 @@ export function slotAllowsModel({ vm, account = null, model } = {}) {
   const canonical = resolvePolicyModelId(modelKey) || modelKey
   const deniedUntil = Number(quotaView(vm, account).model_denied_until?.[canonical]) || 0
   if (deniedUntil > Date.now()) return { ok: false, reason: 'model_not_supported' }
-  const allowed = normalizeAllowedModels(vm?.policy?.allowed_models)
+  // Raw VM records keep it under policy; panel/worker summaries lift it to the top.
+  const allowed = normalizeAllowedModels(vm?.allowed_models ?? vm?.policy?.allowed_models)
   if (allowed && !modelMatchesAllowlist(modelKey, allowed)) {
     return { ok: false, reason: 'model_not_allowed' }
   }

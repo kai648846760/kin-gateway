@@ -2163,6 +2163,11 @@ export class PoolScheduler extends EventEmitter {
       }
       return proxySync
     }
+    // The slot's model whitelist (and the account's own catalog) is policy, not
+    // health: a pinned diagnostic still reaches a parked slot, but only for the
+    // models that slot actually serves.
+    const modelGate = await slotAllowsModel({ vm, account, model })
+    if (!modelGate.ok) return modelGate
     let headroom = null
     if (!pinned) {
       // Panel switch is vm.schedulable (evaluateSlotGate). accounts.schedulable
@@ -2171,12 +2176,6 @@ export class PoolScheduler extends EventEmitter {
       if (account && account.status !== 'active') {
         return { ok: false, reason: 'account_disabled' }
       }
-      const modelGate = await slotAllowsModel({
-        vm,
-        account,
-        model,
-      })
-      if (!modelGate.ok) return modelGate
       if (account) {
         // Only repair an actual stale projection. A healthy candidate must not
         // write account/filesystem state as a side effect of being considered.
@@ -2816,6 +2815,9 @@ export class PoolScheduler extends EventEmitter {
     state = viewRuntimeWithoutLeftoverRevoke(state, vm)
     const noRefreshPin = pinned && state?.cooldown_reason === 'oauth_no_refresh'
     if (!noRefreshPin && isCredentialRuntimeBlocked(state, now, vm)) return null
+    // Model whitelist / account catalog is slot policy, not health: a pin picks
+    // the slot, it does not widen which models that slot serves.
+    if (!slotAllowsModel({ vm, account, model: candidate.model }).ok) return null
     if (!pinned) {
       if (hardBlockOf(state, now)) return null
       if (account && account.status !== 'active') return null
@@ -2848,14 +2850,6 @@ export class PoolScheduler extends EventEmitter {
         })
         if (!availability.accept && availability.key !== 'cool') return null
       }
-      if (
-        !slotAllowsModel({
-          vm,
-          account,
-          model: candidate.model,
-        }).ok
-      )
-        return null
       if (!evaluateActiveHours(activeHoursOf(vm), now, vm.timezone).active) return null
       if (cooldownActive(state?.cooldown_until, now)) return null
     }
