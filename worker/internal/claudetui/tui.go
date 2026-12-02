@@ -163,6 +163,9 @@ func Run(args []string) error {
 	}
 	if s.tap, s.env = newTap(s.path); s.tap != nil {
 		s.tap.out, s.tap.sid = s, s.sid
+		if d := thinkingDisplay(pargs); d != "" {
+			s.env = append(s.env, DisplayEnv+"="+d)
+		}
 	}
 	defer s.tap.drop()
 	if err := s.Start(path, args, childEnv(s.env...)); err != nil {
@@ -250,7 +253,7 @@ func childEnv(extra ...string) []string {
 		case k == "CLAUDECODE", k == "CLAUDE_CODE_ENTRYPOINT", k == "CLAUDE_CODE_CHILD_SESSION",
 			k == "CLAUDE_CODE_SESSION_ID", k == "CLAUDE_CODE_SESSION_ATTENDED", k == "CLAUDE_CODE_EXECPATH",
 			k == "CLAUDE_PID", k == "CLAUDE_EFFORT", k == "TERM", k == "COLUMNS", k == "LINES",
-			strings.HasPrefix(k, "CLAUDE_CODE_MESSAGING_"), k == GuardEnv:
+			strings.HasPrefix(k, "CLAUDE_CODE_MESSAGING_"), k == GuardEnv, k == DisplayEnv:
 			continue
 		case slices.ContainsFunc(extra, func(x string) bool { return strings.HasPrefix(x, k+"=") }):
 			continue

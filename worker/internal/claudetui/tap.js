@@ -23,10 +23,20 @@
 // with. The interactive mode takes another level only from a person
 // typing /effort, which saves it as the user's default for new sessions;
 // a --settings file is read once, as Claude Code starts.
+//
+// KIN_CLAUDE_THINKING_DISPLAY is the thinking display the run was started
+// at (-p's --thinking-display, which the interactive mode doesn't take):
+// each request that thinks asks it in thinking.display, where the
+// interactive mode would ask "omitted", or "updates" for the short notes
+// between tool calls, and its caller would see no summary of the thinking.
 (() => {
   const file = process.env.KIN_CLAUDE_TAP;
   const guard = process.env.KIN_CLAUDE_GUARD;
   delete process.env.KIN_CLAUDE_GUARD;
+  const display = /^(summarized|omitted)$/.test(process.env.KIN_CLAUDE_THINKING_DISPLAY || "")
+    ? process.env.KIN_CLAUDE_THINKING_DISPLAY
+    : "";
+  delete process.env.KIN_CLAUDE_THINKING_DISPLAY;
   if (!file) return;
   // none of it is handed on to what Claude Code runs, nor says it is here
   delete process.env.KIN_CLAUDE_TAP;
@@ -120,6 +130,27 @@
     }
     return changed ? JSON.stringify(req) : body;
   };
+  // shown is a request's body asking the run's thinking display: the same
+  // bytes when it asks it already, or doesn't think (thinking off, or
+  // Sonnet's between_tools, which takes no display). Every request that
+  // thinks asks it, not the main turn's alone: what Claude Code asks
+  // beside it from the same conversation keeps the same configuration,
+  // and so its cache. Claude Code writes its body compact: the
+  // configuration is the "thinking" key holding an object, a thinking
+  // block's text a string.
+  const shown = (body) => {
+    if (!display || typeof body !== "string" || body.indexOf('"thinking":{') < 0) return body;
+    let req;
+    try {
+      req = JSON.parse(body);
+    } catch {
+      return body;
+    }
+    const t = req && req.thinking;
+    if (!t || typeof t !== "object" || (t.type !== "adaptive" && t.type !== "enabled") || t.display === display) return body;
+    req.thinking = { ...t, display };
+    return JSON.stringify(req);
+  };
   // read tells each event of stream s, then its end: cut when it broke
   // off, as a dropped connection or Claude Code's own Esc ends it
   const read = async (s, body) => {
@@ -161,7 +192,7 @@
         const url = String((input && input.url) || input);
         if (init && /\/v1\/messages(\?|$)/.test(url)) {
           const headers = new Headers(init.headers || (input && input.headers) || undefined);
-          const body = guarded(init.body, headers.get("x-claude-code-request-class") === "main");
+          const body = shown(guarded(init.body, headers.get("x-claude-code-request-class") === "main"));
           if (body !== init.body) init = { ...init, body };
         }
       } catch {}

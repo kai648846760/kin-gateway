@@ -344,6 +344,7 @@ func fakeClaude(args []string) {
 	}
 	// what it was started with, for the test to read
 	_ = os.WriteFile(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "args"), []byte(strings.Join(args, "\n")), 0o600)
+	_ = os.WriteFile(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "display"), []byte(os.Getenv(DisplayEnv)), 0o600)
 	// FAKE_TAP: Bun loads the tap BUN_OPTIONS names, which says so, and
 	// each reply is streamed to it before its message is written
 	var tapped *os.File
@@ -725,6 +726,10 @@ func TestShimTurnsInteractive(t *testing.T) {
 		if !slices.Contains(got, yes) {
 			t.Errorf("the interactive Claude Code wasn't given %s: %q", yes, got)
 		}
+	}
+	// the display it takes no flag for is asked by the tap in its requests
+	if display, _ := os.ReadFile(filepath.Join(os.Getenv("KIN_TUI_TEST_CFG"), "display")); string(display) != "summarized" {
+		t.Errorf("the tap wasn't told the run's thinking display: %q", display)
 	}
 }
 

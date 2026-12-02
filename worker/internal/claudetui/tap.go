@@ -44,6 +44,27 @@ const tapEnv = "KIN_CLAUDE_TAP"
 // them in.
 const GuardEnv = "KIN_CLAUDE_GUARD"
 
+// DisplayEnv tells tap.js the thinking display the run was started at
+// (-p's --thinking-display, which the interactive mode doesn't take), to
+// ask in each request that thinks: the interactive mode asks "omitted"
+// on its own, and the caller would get thinking blocks with no summary.
+const DisplayEnv = "KIN_CLAUDE_THINKING_DISPLAY"
+
+// thinkingDisplay is the --thinking-display of the bridge's -p arguments,
+// "" for none or one tap.js doesn't ask.
+func thinkingDisplay(pargs []string) string {
+	for i := 0; i+1 < len(pargs); i++ {
+		if pargs[i] == "--thinking-display" {
+			switch d := pargs[i+1]; d {
+			case "summarized", "omitted":
+				return d
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
 // StartValueMax bounds a value of a request's on a Claude Code run's
 // command line or in its environment: Linux refuses to start a program
 // with one over 128KiB (MAX_ARG_STRLEN), Windows a variable over 32K

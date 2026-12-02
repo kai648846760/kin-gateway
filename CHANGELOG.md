@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.1.43 — 2026-12-03 · TUI 槽返回思考摘要，面板「思考摘要」设置对交互模式生效
+
+- **TUI 槽的 thinking 块大多是空的**:面板「思考摘要」默认开,`-p` 模式会把它作为 `--thinking-display summarized` 传给 Claude Code,但交互模式不接受这个参数,从 2.1.14 起一直被丢掉。没有这个参数时,交互模式的 Claude Code 自己在请求里写 `thinking.display: "omitted"`,只在工具调用之间偶尔改成 `"updates"`(返回一两句进度短注)。生产 6 小时的会话记录里,opus-5-5 只有约 18% 的 thinking 块有文字,sonnet-5-5 约 14%,haiku / fable 全部为空,有文字的也都是工具调用前的短注。模型照常思考、照常计费,只是调用方看不到摘要。
+- **现在由槽内旁路补上**:worker 把 `-p` 本该带的显示方式交给槽内 Claude Code 的请求旁路(`tap.js`),旁路改写这个进程发出的每个开了思考的请求的 `thinking.display`:
+  - 面板「思考摘要」开:一律 `summarized`。
+  - 透传:用调用方自己请求的 `thinking.display`;调用方没写时保持 Claude Code 的默认。
+  - 关闭思考、Sonnet 的 `between_tools`(不接受 display)、已经是该值的请求,以及 `count_tokens` 等其它接口,原样发出。
+  - 请求体其余部分逐字节不变;这个值不会传给 Claude Code 启动的子进程。
+- **代价**:按官方文档,`omitted` 的好处是首个文字 token 更快;改成 `summarized` 后,回答文字前会先流出思考摘要。这正是面板设置承诺的行为,关掉「思考摘要」即可回到透传。
+- `-p` 模式不变。`docs/INFERENCE.md` 补充说明。
+- 单测在 Bun 与 Node 下各跑一遍:adaptive / enabled 的各种 display 被改写、关闭思考与 `between_tools` 不动、历史里的 thinking 块与文字不受影响、`count_tokens` 不动、未设置或未知取值时全部原样;另验证 shim 把 `-p` 参数里的显示方式交给旁路。本机用真实 Claude Code 2.1.332 对假上游实测:不设时请求为 `"omitted"`,设 `summarized` 后为 `"summarized"`。
+
 ## 2.1.42 — 2026-12-03 · Claude Code 的辅助请求不再打断主对话，续接不再整段重贴历史
 
 - **慢、贵的主因**:Claude Code 会在主对话旁边发辅助请求,例如运行中 agent 的「3-5 个词」进度摘要、下一句建议 `[SUGGESTION MODE:`、离开后回来的回顾,以及不带工具的标题请求。这些请求和主对话共用同一个对话键(会话 id + 对话指纹),而 worker 原来不核对历史,于是出现三种情况:

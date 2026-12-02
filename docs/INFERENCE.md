@@ -29,6 +29,11 @@ kin-gateway 的 Claude 推理必须进入槽位内的真实官方 `claude` CLI�
   每轮粘贴后核对会话记录里的这条消息与粘贴的文字:空白、粘贴标签(含调用方消息里自带的 `<pasted_content>` 及 Claude Code
   给它们加的转义)、图片标记按同一种读法忽略。确实丢了字的一轮在出字前以 502 `native_cli_error`「this message can't be
   pasted into Claude Code's interactive mode」结束,不会改走 `-p`:槽位选了交互模式就只按交互模式运行。
+  交互模式不接受 `--thinking-display`,自己会在请求里写 `thinking.display: "omitted"`(或只给工具调用间短注的
+  `"updates"`),调用方拿到的 thinking 块大多没有文字。现在由同一个旁路按 `-p` 本该带的显示方式改写每个开了思考的
+  请求(面板「思考摘要」开时为 `summarized`,透传时用调用方自己的 `thinking.display`);关闭思考、`between_tools`
+  和已是该值的请求原样发出。旁路改写的是这个进程发出的所有带思考的请求(包括 Claude Code 自己的辅助请求),
+  同一会话前后的思考配置保持一致。
 
 公开的对照测试(anthropics/claude-code#97074)显示,同样的工作量,`sdk-cli` 入口消耗的 5 小时额度约是 `cli` 入口的
 1.8 倍。交互模式的实现移植自一个 MIT 许可的开源项目(版权声明见
