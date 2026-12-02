@@ -70,6 +70,7 @@
     "stream_idle_timeout_ms": 180000,
     "queue_keepalive_delay_ms": 60000,
     "session_queue_timeout_ms": 900000,
+    "session_queue_scope": "conversation",
     "eager_tool_streaming": true
   },
   "websocket": {

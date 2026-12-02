@@ -1,0 +1,110 @@
+[
+  {
+    "name": "string system and first user text",
+    "body": {
+      "messages": [
+        {
+          "content": "Fix the failing test",
+          "role": "user"
+        }
+      ],
+      "system": "You are Claude Code, Anthropic's official CLI for Claude.\nx-anthropic-billing-header: cc_version=2.1.333; cch=aaaa"
+    },
+    "fingerprint": "b6c37066bf0af6ab"
+  },
+  {
+    "name": "billing header line does not change the conversation",
+    "body": {
+      "messages": [
+        {
+          "content": "Fix the failing test",
+          "role": "user"
+        }
+      ],
+      "system": "You are Claude Code, Anthropic's official CLI for Claude.\nx-anthropic-billing-header: cc_version=2.1.333; cch=bbbb"
+    },
+    "fingerprint": "b6c37066bf0af6ab"
+  },
+  {
+    "name": "another first message is another conversation",
+    "body": {
+      "messages": [
+        {
+          "content": "Write the release notes",
+          "role": "user"
+        }
+      ],
+      "system": "You are Claude Code, Anthropic's official CLI for Claude.\nx-anthropic-billing-header: cc_version=2.1.333; cch=aaaa"
+    },
+    "fingerprint": "22c2306c2e71469d"
+  },
+  {
+    "name": "system block array joins with a blank line",
+    "body": {
+      "messages": [
+        {
+          "content": "Hello",
+          "role": "user"
+        }
+      ],
+      "system": [
+        {
+          "text": "You are Claude Code.",
+          "type": "text"
+        },
+        {
+          "text": "Be brief.",
+          "type": "text"
+        }
+      ]
+    },
+    "fingerprint": "fffa95f2f77ef61f"
+  },
+  {
+    "name": "first user content blocks render like the worker",
+    "body": {
+      "messages": [
+        {
+          "content": [
+            {
+              "text": "Look at this",
+              "type": "text"
+            },
+            {
+              "source": {
+                "data": "AAAA",
+                "media_type": "image/png",
+                "type": "base64"
+              },
+              "type": "image"
+            },
+            {
+              "content": [
+                {
+                  "text": "output",
+                  "type": "text"
+                }
+              ],
+              "tool_use_id": "t1",
+              "type": "tool_result"
+            }
+          ],
+          "role": "user"
+        },
+        {
+          "content": "ok",
+          "role": "assistant"
+        }
+      ],
+      "system": "You are Claude Code, Anthropic's official CLI for Claude.\n\nYou are a helpful assistant."
+    },
+    "fingerprint": "0e1f122370cc783e"
+  },
+  {
+    "name": "no messages",
+    "body": {
+      "system": "You are Claude Code, Anthropic's official CLI for Claude.\n\nYou are a helpful assistant."
+    },
+    "fingerprint": "c2583838f0b1050d"
+  }
+]

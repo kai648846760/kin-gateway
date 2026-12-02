@@ -41,6 +41,7 @@ export const FAILOVER_DEFAULTS = {
   signature_repair: false,
   stream_idle_timeout_ms: 180000,
   eager_tool_streaming: true,
+  session_queue_scope: 'conversation',
 }
 
 export const DEFAULT_CODEX_USER_AGENT = 'codex_cli_rs/0.170.0 (linux x86_64)'

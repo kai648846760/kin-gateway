@@ -521,6 +521,10 @@ export function PoolPane({
           failoverDraft.same_account_retry_max_hop_ms,
         stream_idle_timeout_ms: failoverDraft.stream_idle_timeout_ms,
         eager_tool_streaming: failoverDraft.eager_tool_streaming !== false,
+        session_queue_scope:
+          failoverDraft.session_queue_scope === 'conversation'
+            ? 'conversation'
+            : 'session',
       })
     } else {
       onPoolChange({
@@ -901,6 +905,30 @@ export function PoolPane({
                     checked={failoverDraft.eager_tool_streaming !== false}
                     onCheckedChange={(value) =>
                       updateDraft('failover', { eager_tool_streaming: value })
+                    }
+                  />
+                </div>
+                <div className='flex items-center justify-between gap-4 rounded-md border px-3 py-2.5'>
+                  <div>
+                    <Label htmlFor='failover-session-queue-scope'>
+                      同会话排队粒度
+                    </Label>
+                    <p className='text-xs leading-5 text-muted-foreground'>
+                      默认按「对话」排队：同一个会话 id
+                      里，不同对话（多窗口、侧边回复、压缩等各自的首条消息不同）可以同时执行，只有同一对话的后续轮次仍会等上一轮结束——与槽位内部按对话各起一个
+                      CLI 进程的做法一致。关掉后按「会话」排队，同一个会话 id
+                      一次只跑一个。账号并发与槽位进程数仍是硬上限。
+                    </p>
+                  </div>
+                  <Switch
+                    id='failover-session-queue-scope'
+                    checked={
+                      failoverDraft.session_queue_scope === 'conversation'
+                    }
+                    onCheckedChange={(value) =>
+                      updateDraft('failover', {
+                        session_queue_scope: value ? 'conversation' : 'session',
+                      })
                     }
                   />
                 </div>

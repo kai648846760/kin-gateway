@@ -26,6 +26,7 @@ import { kernelFaults } from '../transport/rust-kernel-client.mjs'
 import { attachFailureDecision, AttemptCoordinator } from './unit-decision.mjs'
 import { SOFT_COOLDOWN_REASONS } from './pool-scheduler.mjs'
 import { PoisonRequestGuard } from './poison-request-guard.mjs'
+import { sessionQueueKey } from './conversation-key.mjs'
 import { inferRateLimitWindow } from './rate-limit-service.mjs'
 
 // Seat wait for the one-shot repair hop when the rejected hop already spent the deadline.
@@ -105,6 +106,13 @@ const DEFAULTS = {
   // so the queue cannot sit forever. 0 disables the cap. Long enough that a
   // normal generation still runs serially; keepalive covers the Cloudflare wait.
   session_queue_timeout_ms: 900_000,
+  // What the same-session turn queue orders: `conversation` (one queue per
+  // conversation inside a client session, matching the worker's one-process-
+  // per-conversation split) or `session` (every turn of one client session, the
+  // historical behaviour). A client that runs several conversations under one
+  // session id — parallel work, side replies, compaction — used to make them
+  // wait for each other's whole generation.
+  session_queue_scope: 'conversation',
   // A conversation whose request keeps hitting the kernel's silent-CLI watchdog is refused for a while
   // instead of being replayed every few minutes. 0 disables it.
   poison_request_threshold: 2,
@@ -809,13 +817,18 @@ export class FailoverRunner {
     // protocol layer says so (args.batchMember); the key text is caller-shaped.
     if (!sessionKey || args.batchMember === true)
       return subagent ? this.runOnce(args).finally(subagent.close) : this.runOnce(args)
-    const previous = this.sessionTails.get(sessionKey) || Promise.resolve()
+    // `session`: one turn of the client session at a time. `conversation`: the
+    // worker already runs one CLI process per conversation inside a session
+    // (session id + fingerprint), so different conversations may run side by
+    // side; only turns of the same conversation wait for each other.
+    const queueKey = sessionQueueKey(sessionKey, args.canonicalBody, this.config.session_queue_scope)
+    const previous = this.sessionTails.get(queueKey) || Promise.resolve()
     let releaseTurn
     const turn = new Promise((resolve) => {
       releaseTurn = resolve
     })
     const tail = previous.catch(() => {}).then(() => turn)
-    this.sessionTails.set(sessionKey, tail)
+    this.sessionTails.set(queueKey, tail)
     try {
       await waitForSessionTurn(previous, args.signal, this.config.session_queue_timeout_ms)
       return await this.runOnce(args)
@@ -836,7 +849,7 @@ export class FailoverRunner {
       // releases our turn early, while the holder is still running; deleting
       // immediately would let the next request overlap that holder.
       const drop = () => {
-        if (this.sessionTails.get(sessionKey) === tail) this.sessionTails.delete(sessionKey)
+        if (this.sessionTails.get(queueKey) === tail) this.sessionTails.delete(queueKey)
       }
       tail.then(drop, drop)
     }
