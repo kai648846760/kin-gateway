@@ -236,6 +236,39 @@ func (t *turnState) finish(stopReason string) (map[string]any, error) {
 	return out, nil
 }
 
+// unshownWait is how long a Claude Code tool call parked on the bridge may
+// go without its tool_use in the turn's stream before it is handed back as
+// one (turn).
+var unshownWait = time.Second
+
+// unshownCalls are the parked calls not among the tool_use ids shown.
+func unshownCalls(waiting []*parkedCall, shown []string) []*parkedCall {
+	var out []*parkedCall
+	for _, call := range waiting {
+		seen := false
+		for _, id := range shown {
+			if id == call.id {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			out = append(out, call)
+		}
+	}
+	return out
+}
+
+// parkedSince says every call has been parked for at least wait.
+func parkedSince(calls []*parkedCall, wait time.Duration) bool {
+	for _, call := range calls {
+		if time.Since(call.since) < wait {
+			return false
+		}
+	}
+	return len(calls) > 0
+}
+
 // queuedWait is how long a turn going on from tool results waits for Claude
 // Code to say it queued the user's words sent beside the results before it
 // hands the results over. One that never says still has the words on its
@@ -382,18 +415,28 @@ func (s *cliSession) turn(ctx context.Context, input any, deliver func(), effort
 				settle = time.After(150 * time.Millisecond)
 			}
 		case <-settle:
+			waiting := s.tools.waiting()
+			hidden := unshownCalls(waiting, state.toolOrder)
 			// The message stopped at its tool calls and Claude Code is running
 			// them: hand every tool_use of the message to the caller. Claude
 			// Code calls MCP tools one at a time, so waiting for all of them to
 			// park would wait forever (deliver answers the rest later).
-			if len(s.tools.waiting()) > 0 && state.stopReason == "tool_use" && len(state.openBlocks) == 0 && len(state.toolOrder) > 0 {
+			if len(waiting) > 0 && len(hidden) == 0 && state.stopReason == "tool_use" && len(state.openBlocks) == 0 && len(state.toolOrder) > 0 {
 				s.parkWaiting()
 				return state.finish("tool_use")
 			}
-			// An agent's interactive screen streams no tool_use: its calls
-			// are the ones parked on the bridge.
-			if waiting := s.tools.waiting(); len(waiting) > 0 && s.agent != "" && s.agentMode == "" && len(state.toolOrder) == 0 && len(state.openBlocks) == 0 {
-				if err := state.parkedToolUse(waiting); err != nil {
+			// A call this turn's stream never showed is handed back as
+			// tool_use, never waited on: no request of the caller would ever
+			// answer it, and the turn would sit until the caller gave up. An
+			// agent's interactive screen streams no tool_use at all — its
+			// calls are the ones parked on the bridge; Claude Code's are let
+			// a moment to show up in its stream first.
+			agentScreen := s.agent != "" && s.agentMode == ""
+			if len(hidden) > 0 && len(state.openBlocks) == 0 && ((agentScreen && len(state.toolOrder) == 0) || parkedSince(hidden, unshownWait)) {
+				if !agentScreen {
+					log.Printf("%s made %d tool call(s) its turn's stream never showed; handing them back as tool_use", s.cliName(), len(hidden))
+				}
+				if err := state.parkedToolUse(hidden); err != nil {
 					return nil, err
 				}
 				s.parkWaiting()

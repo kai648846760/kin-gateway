@@ -43,6 +43,7 @@ type parkedCall struct {
 	args     json.RawMessage
 	answer   chan mcpbridge.Result
 	answered bool
+	since    time.Time // when it parked
 }
 
 // toolBridge is the per-session state of the caller's tools.
@@ -189,6 +190,7 @@ func (b *toolBridge) park(call *parkedCall) {
 		call.answer <- result
 		return
 	}
+	call.since = time.Now()
 	b.pending[call.id] = call
 	b.order = append(b.order, call.id)
 	b.mu.Unlock()

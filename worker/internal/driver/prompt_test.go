@@ -201,7 +201,7 @@ func TestParkedForStartsAtPark(t *testing.T) {
 // Every process of a slot parked at a tool call must not refuse a new
 // conversation (the 529 slot_busy outage): with no idle process to let go, the
 // longest-parked seat is reclaimed and its caller resumes from history.
-func TestSessionForReclaimsTheLongestParkedSeat(t *testing.T) {
+func TestLaunchReclaimsTheLongestParkedSeat(t *testing.T) {
 	server, _ := promptTestServer(t, fakePromptFileCLI)
 	now := time.Now()
 	server.policyMu.Lock()
@@ -218,7 +218,7 @@ func TestSessionForReclaimsTheLongestParkedSeat(t *testing.T) {
 	oldest, newer := parked(10*time.Minute), parked(time.Minute)
 	server.sessions["oldest"] = oldest
 	server.sessions["newer"] = newer
-	session, err := server.sessionFor("fresh", sessionOptions{model: "claude-test"}, false)
+	session, err := server.launch("fresh", sessionOptions{model: "claude-test"}, false)
 	if err != nil {
 		t.Fatalf("a slot whose processes are all parked must still start a conversation: %v", err)
 	}
