@@ -153,10 +153,12 @@ export function createAgentQuotaMonitor({
             // Google refused the account (its exit's region, most often): no
             // request is sent to fail first. A proxy rebind or the operator
             // lets it back; a later reading does not.
-            if (q?.ineligible && readVm(vm.id)?.unschedulable?.reason !== 'account_ineligible') {
-              markUnschedulable(projectRoot, vm.id, 'account_ineligible', {
-                message: agyIneligibleMessage(q.ineligible).slice(0, 300),
-              })
+            const parked = readVm(vm.id)?.unschedulable
+            const message = q?.ineligible ? agyIneligibleMessage(q.ineligible).slice(0, 500) : ''
+            // written once; again only when the note differs (one from an older
+            // worker was cut off mid-character)
+            if (message && (parked?.reason !== 'account_ineligible' || parked?.detail?.message !== message)) {
+              markUnschedulable(projectRoot, vm.id, 'account_ineligible', { message })
               log({ event: 'agy_account_ineligible', vm_id: vm.id })
             }
           }

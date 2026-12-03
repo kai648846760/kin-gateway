@@ -2630,8 +2630,13 @@ func driverError(err error) (int, string, string) {
 		status = http.StatusBadRequest
 		code = anthropicErrorType(status)
 	}
-	return status, code, clipText(message, 300)
+	return status, code, clipText(message, maxErrorMessage)
 }
+
+// maxErrorMessage is how much of an error reaches the caller. Room for a
+// reason with its advice: agy's refusal and what to do about it is ~350
+// bytes, and 300 cut the advice off.
+const maxErrorMessage = 1000
 
 // clipText cuts s to at most n bytes without splitting a character (a
 // Chinese reason cut at a byte ended "请\ufffd\ufffd" in the panel).

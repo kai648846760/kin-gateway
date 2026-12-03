@@ -166,14 +166,19 @@ func TestAPromptTooLongIsTheCallersRequest(t *testing.T) {
 
 // A long reason in Chinese is cut whole: the panel showed "请\ufffd\ufffd".
 func TestADriverErrorIsCutOnACharacter(t *testing.T) {
-	long := strings.Repeat("a", 299) + "请检查代理"
+	long := strings.Repeat("a", maxErrorMessage-1) + "请检查代理"
 	_, _, message := driverError(errors.New(long))
-	if !utf8.ValidString(message) || message != strings.Repeat("a", 299) {
+	if !utf8.ValidString(message) || message != strings.Repeat("a", maxErrorMessage-1) {
 		t.Fatalf("message=%q", message)
 	}
-	_, _, message = driverError(errors.New(strings.Repeat("账号", 80)))
-	if !utf8.ValidString(message) || len(message) != 300 {
-		t.Fatalf("len=%d message=%q", len(message), message)
+	_, _, message = driverError(errors.New(strings.Repeat("账号", maxErrorMessage)))
+	if !utf8.ValidString(message) || len(message) > maxErrorMessage || len(message) < maxErrorMessage-2 {
+		t.Fatalf("len=%d", len(message))
+	}
+	// agy's refusal keeps its advice whole
+	why := "Antigravity 拒绝了该槽位的账号（Account ineligible: Your current account is not eligible for Antigravity, because it is not currently available in your location.）：Google 按槽位出口 IP 判断地区，这个出口所在的国家/地区不在 Antigravity 开放范围内，请给该槽位换一个开放地区的代理"
+	if _, _, message = driverError(errors.New(why)); message != why {
+		t.Fatalf("message=%q", message)
 	}
 	if clipText("短", 300) != "短" || clipText("请", 1) != "" {
 		t.Fatal("short text is kept; nothing whole fits in one byte")

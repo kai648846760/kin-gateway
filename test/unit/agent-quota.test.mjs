@@ -163,7 +163,7 @@ test('the agent monitor parks an agy slot whose account Google refused, once', a
         : { ok: false, ineligible: null },
     markUnschedulable: (_root, id, reason, detail) => {
       parked.push({ id, reason, message: detail?.message })
-      records[id].unschedulable = { reason }
+      records[id].unschedulable = { reason, detail }
     },
     now: () => clock,
   })
@@ -172,7 +172,16 @@ test('the agent monitor parks an agy slot whose account Google refused, once', a
   assert.equal(parked[0].id, 'vm-02')
   assert.equal(parked[0].reason, 'account_ineligible')
   assert.match(parked[0].message, /Antigravity 拒绝了该槽位的账号.*代理/)
+  assert.match(parked[0].message, /换一个开放地区的代理$/, 'the advice is whole')
   clock += 11 * 60_000
   await monitor.runOnce()
   assert.equal(parked.length, 1, 'a slot already parked for it is not written again')
+  // a note an older worker cut off mid-character is written over, once
+  records['vm-02'].unschedulable.detail = { message: 'Antigravity 拒绝了该槽位的账号（…）：请\ufffd\ufffd' }
+  clock += 11 * 60_000
+  await monitor.runOnce()
+  assert.equal(parked.length, 2)
+  clock += 11 * 60_000
+  await monitor.runOnce()
+  assert.equal(parked.length, 2)
 })
