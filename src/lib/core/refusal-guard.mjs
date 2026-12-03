@@ -28,6 +28,32 @@ export const REFUSAL_SESSION_BLOCK_SETTING = 'refusal_session_block_enabled'
 export const REFUSAL_SIMILARITY_CHOICES = Object.freeze([80, 85, 90, 95])
 export const RISK_AUDIT_SETTING = 'risk_audit_policy'
 export const DEFAULT_BAN_STEPS = Object.freeze([10, 1440, 0])
+/** `refusal_session_blocks.reason` of a session upstream billed as a third-party client. */
+export const THIRD_PARTY_SESSION_REASON = 'third_party_client'
+export const THIRD_PARTY_SESSION_BLOCK_MESSAGE =
+  '此会话此前被上游识别为第三方客户端调用（按额外用量计费，不走订阅额度），已封禁，不再转发；请开启新会话。'
+/** Appended to the third-party 400 that ended the session. */
+export const THIRD_PARTY_SESSION_BLOCKED_SUFFIX = ' 此会话已封禁，后续请求不再转发；请开启新会话。'
+
+/**
+ * Upstream answered this hop "Third-party apps now draw from extra usage".
+ * The classification follows what the conversation sends, so every later turn
+ * of that session gets the same 400 on every seat: the session stops here.
+ * Only failed hops count; a completed answer quoting the sentence does not.
+ */
+export function thirdPartyClientHop(result) {
+  if (!result || result.ok === true || result.upstreamExecutions === 0 || result.transportError === true) return false
+  const status = Number(result.providerResult?.http_status ?? result.upstreamStatus ?? result.status ?? 0)
+  if (status && status < 400) return false
+  const body = result.body
+  return [
+    result.upstreamError?.message,
+    typeof body === 'string' ? body : body?.error?.message,
+    body?.message,
+    typeof body?.error === 'string' ? body.error : '',
+    result.error?.message,
+  ].some((text) => typeof text === 'string' && isThirdPartyClientMessage(text))
+}
 const DEFAULT_RISK_POLICY = Object.freeze({
   ban_steps: DEFAULT_BAN_STEPS,
   blocked_tools: [],
@@ -258,6 +284,13 @@ function refusalBlockSuffix(match) {
     }
   }
   if (match.kind === 'session') {
+    if (match.row?.reason === THIRD_PARTY_SESSION_REASON) {
+      return {
+        message: THIRD_PARTY_SESSION_BLOCK_MESSAGE,
+        standalone: true,
+        details: { reason: 'session', ban_reason: THIRD_PARTY_SESSION_REASON },
+      }
+    }
     return {
       message: ' 这个会话此前被上游拒答，已永久停止转发；请开启新会话。',
       details: { reason: 'session' },

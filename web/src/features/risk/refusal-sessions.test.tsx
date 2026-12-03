@@ -76,9 +76,33 @@ describe('refused session blocks on the risk page', () => {
     expect(html).toContain('解除')
   })
 
+  it('names the reason a session was blocked', () => {
+    const row = {
+      first_seen_at: '2026-12-03T21:23:37.000Z',
+      last_seen_at: '2026-12-03T21:29:55.000Z',
+      hit_count: 0,
+      source_request_id: 'req-fixture',
+      account_id: 'acct-fixture',
+      model: 'claude-opus-5-5',
+      preview: null,
+    }
+    state.data = {
+      ...base,
+      session_count: 2,
+      sessions: [
+        { ...row, session_id: SESSION, reason: 'third_party_client' },
+        { ...row, session_id: `${SESSION.slice(0, -1)}d`, reason: 'upstream_refusal' },
+      ],
+    }
+    const html = renderRecords()
+    expect(html).toContain('第三方客户端（额外用量）')
+    expect(html).toContain('上游拒答')
+    expect(html).not.toContain('third_party_client')
+  })
+
   it('says so when no session is blocked', () => {
     state.data = base
     const html = renderRecords()
-    expect(html).toContain('还没有被拒答封锁的会话。')
+    expect(html).toContain('还没有被封锁的会话。')
   })
 })

@@ -20,6 +20,16 @@ import { RiskPolicyForm } from './risk-policy-form'
 
 const SIMILARITY_CHOICES = [80, 85, 90, 95] as const
 
+const SESSION_BLOCK_REASONS: Record<string, string> = {
+  upstream_refusal: '上游拒答',
+  third_party_client: '第三方客户端（额外用量）',
+}
+
+function sessionBlockReason(reason: string | null | undefined) {
+  const key = reason || 'upstream_refusal'
+  return SESSION_BLOCK_REASONS[key] ?? key
+}
+
 function shortFp(fp: string) {
   const s = String(fp || '')
   if (s.length <= 16) return s
@@ -64,7 +74,7 @@ export function RefusalSettings({
           <ToggleList>
             <ToggleItem
               label='封锁拒答会话'
-              desc='上游拒答一次，这个会话（含子 agent）永久不再转发，也不换号重试；不受下面总开关影响'
+              desc='上游拒答一次，或把它识别为第三方客户端（额外用量计费）一次，这个会话（含子 agent）永久不再转发，也不换号重试；不受下面总开关影响'
             >
               <Switch
                 checked={data.session_block_enabled !== false}
@@ -439,8 +449,8 @@ export function RefusalRecords({
         title='拒答会话封锁'
         hint={
           sessionCount
-            ? `${sessionCount} 个会话被上游拒答后永久停止转发；解除后同一个会话可以再次请求，上游若再次拒答会重新封锁。`
-            : '还没有被拒答封锁的会话。'
+            ? `${sessionCount} 个会话被上游拒答或识别为第三方客户端后永久停止转发；解除后同一个会话可以再次请求，上游若再次拒答会重新封锁。`
+            : '还没有被封锁的会话。'
         }
         action={
           <Button
@@ -472,7 +482,7 @@ export function RefusalRecords({
                     会话 <code>{item.session_id}</code>
                   </p>
                   <p className='truncate font-mono text-xs text-muted-foreground tabular-nums'>
-                    {item.model || '—'} · {item.reason || 'upstream_refusal'} · 命中{' '}
+                    {item.model || '—'} · {sessionBlockReason(item.reason)} · 命中{' '}
                     {item.hit_count} · {fmtExpiresAt(item.last_seen_at)}
                   </p>
                 </div>

@@ -14,6 +14,9 @@ import {
   refusalPreview,
   refusalSessionId,
   riskPrincipal,
+  thirdPartyClientHop,
+  THIRD_PARTY_SESSION_BLOCKED_SUFFIX,
+  THIRD_PARTY_SESSION_REASON,
 } from '../core/refusal-guard.mjs'
 import { RefusalGuardsRepo } from '../db/repos/refusal-guards-repo.mjs'
 import { RefusalDeviceBlocksRepo } from '../db/repos/refusal-device-blocks-repo.mjs'
@@ -441,6 +444,9 @@ export function createHandleProtocol(deps) {
     }
     const summary = formatPoolSelectionSummary(details)
     const mappedCode = mapped.body?.error?.code
+    if (mappedCode === ErrorCode.THIRD_PARTY_CLIENT && logBag.risk_session_blocked === THIRD_PARTY_SESSION_REASON) {
+      mapped.body.error.message += THIRD_PARTY_SESSION_BLOCKED_SUFFIX
+    }
     if (mappedCode === ErrorCode.REFUSAL_GUARD || mappedCode === ErrorCode.THIRD_PARTY_CLIENT) {
       // The kernel often names an AUP refusal upstream_invalid_request, and a
       // third-party extra-usage 400 upstream_error. Keep the mapped code so the
@@ -588,22 +594,35 @@ export function createHandleProtocol(deps) {
     }
   }
 
-  /** An upstream content refusal ends the caller session for good (own switch, default on). */
-  function blockRefusedSession({ inbound, body, headers, result, requestId, policy, sessions }) {
-    if (policy?.session_block_enabled === false) return
+  /**
+   * An upstream content refusal, or a third-party-client 400, ends the caller
+   * session for good (own switch, default on). True when the session is stored.
+   */
+  function blockRefusedSession({
+    inbound,
+    body,
+    headers,
+    result,
+    requestId,
+    policy,
+    sessions,
+    reason = 'upstream_refusal',
+  }) {
+    if (policy?.session_block_enabled === false) return false
     const sessionId = refusalSessionId({ inbound, body, headers })
-    if (!sessionId) return
+    if (!sessionId) return false
     try {
-      sessions?.block?.({
+      return !!sessions?.block?.({
         sessionId,
         requestId,
         accountId: result?.accountId || null,
         model: body?.model || inbound?.model || '',
         preview: refusalPreview(body, inbound),
-        reason: 'upstream_refusal',
+        reason,
       })
     } catch {
       /* the refusal itself still goes back to the caller */
+      return false
     }
   }
 
@@ -1192,10 +1211,13 @@ export function createHandleProtocol(deps) {
         logBag,
         requestId: logCtx.request_id,
       })
-      const sessionBlock = refusalSessionBlockDecision(reason, logBag.classifier)
+      // A third-party-client 400 is not a content refusal (no risk record, no
+      // device ban), but the session would get it again on every seat.
+      const thirdParty = !reason && thirdPartyClientHop(result)
+      const sessionBlock = thirdParty ? { block: true } : refusalSessionBlockDecision(reason, logBag.classifier)
       if (sessionBlock.skipped) logBag.risk_session_block_skipped = sessionBlock.skipped
       if (sessionBlock.block) {
-        blockRefusedSession({
+        const blocked = blockRefusedSession({
           inbound,
           body: inbound,
           headers: req.headers,
@@ -1203,7 +1225,9 @@ export function createHandleProtocol(deps) {
           requestId: logCtx.request_id,
           policy: riskState.policy,
           sessions: riskState.sessions,
+          reason: thirdParty ? THIRD_PARTY_SESSION_REASON : 'upstream_refusal',
         })
+        if (blocked && thirdParty) logBag.risk_session_blocked = THIRD_PARTY_SESSION_REASON
       }
       if (reason) {
         logBag.risk_upstream_reason = reason
