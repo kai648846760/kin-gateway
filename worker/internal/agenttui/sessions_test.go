@@ -235,7 +235,7 @@ func TestAgyRefusedAccountEndsTheTurnWith403(t *testing.T) {
 	)
 	writeFile(t, agyLogFile(spec.Workdir), strings.Join(log, "\n")+"\n")
 	err := a.guard("")
-	if statusOf(err) != 403 || codeOf(err) != CodeAccountIneligible || !strings.Contains(err.Error(), "not currently available in your location") || !strings.Contains(err.Error(), "代理") {
+	if statusOf(err) != 403 || codeOf(err) != CodeAccountIneligible || !strings.Contains(err.Error(), "not currently available in your location") || !strings.Contains(err.Error(), "换一个能用 Antigravity 的 Google 账号") || strings.Contains(err.Error(), "代理") {
 		t.Fatalf("err=%v", err)
 	}
 	// -p says it in its result
@@ -266,7 +266,7 @@ func TestAgyStalledTurnOnARefusedAccountIs403(t *testing.T) {
 		t.Fatalf("while a turn may still run, the warning ends nothing: %v", err)
 	}
 	err := a.stalled()
-	if statusOf(err) != 403 || codeOf(err) != CodeAccountIneligible || !strings.Contains(err.Error(), "not currently available in your location") || !strings.Contains(err.Error(), "代理") {
+	if statusOf(err) != 403 || codeOf(err) != CodeAccountIneligible || !strings.Contains(err.Error(), "not currently available in your location") || !strings.Contains(err.Error(), "换一个能用 Antigravity 的 Google 账号") || strings.Contains(err.Error(), "代理") {
 		t.Fatalf("err=%v", err)
 	}
 	var p profile = a

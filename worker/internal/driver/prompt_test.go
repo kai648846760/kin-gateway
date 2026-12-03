@@ -176,7 +176,7 @@ func TestADriverErrorIsCutOnACharacter(t *testing.T) {
 		t.Fatalf("len=%d", len(message))
 	}
 	// agy's refusal keeps its advice whole
-	why := "Antigravity 拒绝了该槽位的账号（Account ineligible: Your current account is not eligible for Antigravity, because it is not currently available in your location.）：Google 按槽位出口 IP 判断地区，这个出口所在的国家/地区不在 Antigravity 开放范围内，请给该槽位换一个开放地区的代理"
+	why := "Antigravity 拒绝了该槽位的账号（Account ineligible: Your current account is not eligible for Antigravity, because it is not currently available in your location.）：提示里的地区是按账号判断的，换出口 IP 没用；请在「账号」页给该槽位换一个能用 Antigravity 的 Google 账号"
 	if _, _, message = driverError(errors.New(why)); message != why {
 		t.Fatalf("message=%q", message)
 	}

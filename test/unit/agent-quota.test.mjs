@@ -141,8 +141,11 @@ test('agy /usage on an account Google refused names why; other replies do not', 
   assert.equal(agyIneligibleReason(JSON.stringify({ status: 'ERROR', error: 'deadline exceeded' })), null)
   assert.equal(agyIneligibleReason('Gemini models  12% used'), null)
   assert.equal(agyIneligibleReason(''), null)
-  assert.match(agyIneligibleMessage(why), /拒绝了该槽位的账号.*代理/)
-  assert.doesNotMatch(agyIneligibleMessage('Eligibility check failed: other'), /代理/)
+  assert.match(agyIneligibleMessage(why), /拒绝了该槽位的账号.*按账号判断.*换一个能用 Antigravity 的 Google 账号$/)
+  assert.doesNotMatch(agyIneligibleMessage(why), /代理/, 'another exit does not help')
+  const other = agyIneligibleMessage('Eligibility check failed: other')
+  assert.doesNotMatch(other, /地区/)
+  assert.match(other, /换一个能用 Antigravity 的 Google 账号$/)
 })
 
 test('the agent monitor parks an agy slot whose account Google refused, once', async () => {
@@ -171,8 +174,8 @@ test('the agent monitor parks an agy slot whose account Google refused, once', a
   assert.equal(parked.length, 1)
   assert.equal(parked[0].id, 'vm-02')
   assert.equal(parked[0].reason, 'account_ineligible')
-  assert.match(parked[0].message, /Antigravity 拒绝了该槽位的账号.*代理/)
-  assert.match(parked[0].message, /换一个开放地区的代理$/, 'the advice is whole')
+  assert.match(parked[0].message, /Antigravity 拒绝了该槽位的账号/)
+  assert.match(parked[0].message, /换一个能用 Antigravity 的 Google 账号$/, 'the advice is whole')
   clock += 11 * 60_000
   await monitor.runOnce()
   assert.equal(parked.length, 1, 'a slot already parked for it is not written again')

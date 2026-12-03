@@ -148,14 +148,16 @@ export function agyIneligibleReason(output) {
   return line.trim().slice(0, 300)
 }
 
-/** The panel's words for it, as the slot's worker says them on a refused chat. */
+/**
+ * The panel's words for it, as the slot's worker says them on a refused chat.
+ * Google refuses the account itself, "location" included (prod vm-15: the same
+ * account refused from two countries' exits, another account fine), so the
+ * advice is another account.
+ */
 export function agyIneligibleMessage(why) {
-  let msg = `Antigravity 拒绝了该槽位的账号（${String(why || '').trim()}）`
-  if (/location/i.test(why)) {
-    msg +=
-      '：Google 按槽位出口 IP 判断地区，这个出口所在的国家/地区不在 Antigravity 开放范围内，请给该槽位换一个开放地区的代理'
-  }
-  return msg
+  let msg = `Antigravity 拒绝了该槽位的账号（${String(why || '').trim()}）：`
+  if (/location/i.test(why)) msg += '提示里的地区是按账号判断的，换出口 IP 没用；'
+  return msg + '请在「账号」页给该槽位换一个能用 Antigravity 的 Google 账号'
 }
 
 /** Runs `agy /usage` in the slot and saves the reading on the VM. */

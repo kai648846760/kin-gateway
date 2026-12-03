@@ -399,12 +399,15 @@ var agyIneligible = regexp.MustCompile(`(?i)eligibility check failed|not eligibl
 const CodeAccountIneligible = "account_ineligible"
 
 // agyIneligibleMessage is the error a caller and the panel read for it.
+// Google refuses the account itself, "location" included: on prod vm-15 the
+// same account was refused from a UAE and a German exit, and another account
+// answered from the German one. So the advice is another account.
 func agyIneligibleMessage(why string) string {
-	msg := "Antigravity 拒绝了该槽位的账号（" + strings.TrimSpace(why) + "）"
+	msg := "Antigravity 拒绝了该槽位的账号（" + strings.TrimSpace(why) + "）："
 	if strings.Contains(strings.ToLower(why), "location") {
-		msg += "：Google 按槽位出口 IP 判断地区，这个出口所在的国家/地区不在 Antigravity 开放范围内，请给该槽位换一个开放地区的代理"
+		msg += "提示里的地区是按账号判断的，换出口 IP 没用；"
 	}
-	return msg
+	return msg + "请在「账号」页给该槽位换一个能用 Antigravity 的 Google 账号"
 }
 
 // agyErrorCode is the error code an agy turn error reads as, "" for the one
