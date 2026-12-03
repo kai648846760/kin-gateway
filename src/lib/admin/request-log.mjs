@@ -280,6 +280,21 @@ function webSearchRequestsOf(usage) {
   return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0
 }
 
+/** usage.calls 只留两次以上、形状对的逐次用量，其余记 null。 */
+function usageCallsForLog(calls) {
+  if (!Array.isArray(calls) || calls.length < 2) return null
+  const out = []
+  for (const c of calls) {
+    if (!c || typeof c !== 'object') return null
+    out.push({
+      input_tokens: Math.max(0, Number(c.input_tokens) || 0),
+      cache_read_input_tokens: Math.max(0, Number(c.cache_read_input_tokens) || 0),
+      output_tokens: Math.max(0, Number(c.output_tokens) || 0),
+    })
+  }
+  return out
+}
+
 const PRICED_COLUMN_KEYS = [
   'input_cost',
   'output_cost',
@@ -805,6 +820,8 @@ export class RequestLogStore {
       service_tier: extra.service_tier ?? usage.service_tier,
       speed: extra.speed ?? usage.speed,
       requested_speed: extra.requested_speed ?? usage.requested_speed,
+      // 一轮多次上游调用时逐次的用量：长上下文价按单次判断（pricing.calculateCost）
+      calls: usageCallsForLog(extra.usage_calls ?? usage.calls),
     }
     const upstreamType = sanitizeErrorToken(extra.upstream_type ?? extra.error_details?.upstream_type, 128)
     const errorDetails = sanitizeErrorDetailsForLog(extra.error_details, {
@@ -876,6 +893,7 @@ export class RequestLogStore {
       jev_state: extra.jev_state ? String(extra.jev_state).slice(0, 64000) : null,
       image_model: extra.image_model || null,
       image_usage: extra.image_usage ? JSON.stringify(extra.image_usage) : null,
+      usage_calls: billedUsage.calls ? JSON.stringify(billedUsage.calls) : null,
       image_input_tokens: imageTokenCount(extra.image_usage?.input_tokens),
       image_output_tokens: imageTokenCount(extra.image_usage?.output_tokens),
       // Ownership and billing columns

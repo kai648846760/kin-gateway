@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.1.48 — 2026-12-03 · Codex / Antigravity 计费按单次调用、思考强度 max/ultra 生效；Antigravity 账号被拒立即报错并停调度；槽位按 7D 重置先后调用；Codex / Antigravity 虚拟机页文案
+
+- **长上下文价按单次调用判断**:Codex / Antigravity 一轮里常调用模型好几次。原来按整轮加总的提示长度判断长上下文价,3 次各 98k 的调用加起来过了 272k,整轮都按长上下文计价。
+  - 现在 worker 报出每次调用各自的用量(`usage.kin_calls`,两次以上才有),网关逐次判断、逐次计价。
+  - 逐次用量存进 `usage_logs.usage_calls`(迁移:SQLite 084、Postgres 021),改价重算也按逐次算。
+  - 逐次加总和整轮对不上时,退回按整轮计价。`kin_calls` 不会发给调用方。
+- **Codex 一次调用被算两遍**:Codex 的限流读数一变(例如重试前)就再写一条 `token_count`,带的还是上一次调用的用量。开发机上一轮重试时,上一轮的 97k 被又算了一遍。现在按累计总量去重。
+- **思考强度 max / ultra 不生效**:OpenAI 协议点名的强度原来先换成 Claude 的思考预算,worker 再按预算反推档位:max 变成 xhigh,ultra 变成 medium,Responses 协议的 ultra 直接 400。
+  - 现在调用方点名的强度原样交给槽位。
+  - Codex 按该模型支持的档位就近取(读 `models_cache.json`),Antigravity 的 ultra 取 max。
+  - 开发机 vm-02 实测 low / max / ultra 都按点名的档位运行,Responses 的 ultra 返回 200。
+- **Antigravity 账号被拒时 30 秒后才 502**:生产 vm-15 登录后请求全部在约 30 秒后返回 502「agy answered nothing」。agy 日志写的是「Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location」:消息根本没发出去,agy 停在输入框。Google 按槽位出口 IP 判断地区,生产 3 个出口都在阿联酋。
+  - 现在 TUI 和 CLI 两种模式都立即返回 403 `account_ineligible`,并写明原因和处理办法(换一个开放地区的代理)。
+  - 网关把该槽位标成「不可调度 · 资格被拒」,请求换到别的 Antigravity 槽。重新绑定代理或手动打开调度后恢复。
+- **槽位调用顺序**:
+  - Claude 槽:同一级别里按 7D 额度重置时间排,越早重置越先用;用满或没有空位时轮到下一个。原来同一天重置的账号之间是平均分配的。直接选号、开新席位、排序预览都一样。
+  - Codex / Antigravity 槽:原来只看「对话绑定的槽 > 最空闲」。现在和 Claude 槽同一套:对话绑定的槽 > 设为活跃 > 手动级别 / 临近重置的自动级别 > 同级里重置最早 > 最空闲。Codex 看 7D 窗口,Antigravity 看该模型所在的额度组。
+  - 两者都受「临近重置优先」开关控制(路由设置 → 号池 → 策略)。关闭时同级平均分配,和以前一样。
+- **Codex / Antigravity 的虚拟机页面**:
+  - Codex 只显示 7D:列表、机架卡片、详情的额度和费用、统计、计费窗口、「主动查询」提示都去掉了 5H。Antigravity 列表的 7D 列显示用量最高的模型组,原来两列都是「不适用」。
+  - 文案:「推理驱动」显示槽内真正运行的 CLI 和模式(Codex CLI · TUI 模式、Codex · API 模式、Antigravity CLI · TUI 模式 / CLI 模式),不再写「Claude Code CLI 驱动」。凭证说明、镜像标签、终端说明和快捷命令、重置对话框、机架卡片的悬停提示同步改。
+  - Codex / Antigravity 槽隐藏 Claude 专用的「出站协议」和 5h/7d 闸线设置。
+- 单测覆盖:
+  - 逐次计价、长调用单独按长上下文、加总对不上时退回、库里的 JSON 改价重算、请求记录落库往返。
+  - Codex 去重和多次调用列表,Antigravity 逐次用量,Codex 按模型取档位。
+  - Antigravity 账号被拒(真实日志格式)返回 403;网关停调度并换槽。
+  - 同级按重置先后(席位排序、直接选号、排序预览)、未知重置排最后、开关关闭时不变;Codex / Antigravity 槽的活跃、手动级别、重置先后和绑定槽。
+  - 前端:各处 5H 隐藏、推理驱动名称。
+
 ## 2.1.47 — 2026-12-03 · Codex / Antigravity 槽位：容量不足不再干等、多会话不再串号、模型表自动刷新、1 GiB 的 Codex 槽开 3 个会话
 
 开发机(Codex 槽 vm-02、Antigravity 槽 vm-03,都登录了可用账号)逐项复现后修复。

@@ -357,7 +357,11 @@ func (s *printShim) event(line []byte) {
 			if why == "" {
 				why = "agy ended the turn with an error"
 			}
-			s.fail(agyErrorStatus(why), why, agyErrorCode(why))
+			status, code := agyErrorStatus(why), agyErrorCode(why)
+			if code == CodeAccountIneligible {
+				why = agyIneligibleMessage(why)
+			}
+			s.fail(status, why, code)
 			s.text.Reset()
 			return
 		}
@@ -384,10 +388,31 @@ func (s *printShim) event(line []byte) {
 // not list (any more).
 var agyModelUnknown = regexp.MustCompile(`(?i)invalid model selection|not recognized as a known model`)
 
+// agyIneligible: Google refused the account before the message went out
+// (agy 1.5.20: "Eligibility check failed: Your current account is not
+// eligible for Antigravity, because it is not currently available in your
+// location"), which is the slot's egress country as often as the account's.
+var agyIneligible = regexp.MustCompile(`(?i)eligibility check failed|not eligible for antigravity|account ineligible`)
+
+// CodeAccountIneligible is the error code of a turn Google refused the
+// account for.
+const CodeAccountIneligible = "account_ineligible"
+
+// agyIneligibleMessage is the error a caller and the panel read for it.
+func agyIneligibleMessage(why string) string {
+	msg := "Antigravity 拒绝了该槽位的账号（" + strings.TrimSpace(why) + "）"
+	if strings.Contains(strings.ToLower(why), "location") {
+		msg += "：Google 按槽位出口 IP 判断地区，这个出口所在的国家/地区不在 Antigravity 开放范围内，请给该槽位换一个开放地区的代理"
+	}
+	return msg
+}
+
 // agyErrorCode is the error code an agy turn error reads as, "" for the one
 // its status implies.
 func agyErrorCode(why string) string {
 	switch {
+	case agyIneligible.MatchString(why):
+		return CodeAccountIneligible
 	case agyModelUnknown.MatchString(why):
 		return CodeModelNotSupported
 	case capacityRe.MatchString(why):
@@ -400,6 +425,8 @@ func agyErrorCode(why string) string {
 func agyErrorStatus(why string) int {
 	l := strings.ToLower(why)
 	switch {
+	case agyIneligible.MatchString(why):
+		return 403
 	case agyModelUnknown.MatchString(why):
 		return 400
 	case capacityRe.MatchString(why):

@@ -148,6 +148,10 @@ type turnMark struct {
 	// is the new one in its workdir holding it (not Codex's title thread,
 	// which quotes the message after its own prompt).
 	snip string
+	// codexTotal is the session's token total when the turn began (Codex's
+	// last token_count before offset): a token_count of the turn that still
+	// carries it is a rate-limit reading repeating the last call's usage.
+	codexTotal *codexTokens
 }
 
 type turnResult struct {
@@ -156,6 +160,10 @@ type turnResult struct {
 	input     int64
 	cacheRead int64
 	output    int64
+	// calls are the turn's model calls one by one (input is the uncached
+	// part): a long-context price applies to a call whose own prompt is
+	// long, never to the turn's sum.
+	calls []callUsage
 	// errStatus and errText make the turn an error (is_error); errCode is
 	// its error code when the status alone does not say it.
 	errStatus int
@@ -163,6 +171,33 @@ type turnResult struct {
 	errCode   string
 	// headers are rate-limit readings to pass on (Codex's windows).
 	headers map[string]string
+}
+
+// callUsage is one model call's tokens.
+type callUsage struct{ input, cacheRead, output int64 }
+
+// addCall counts one model call of the turn.
+func (r *turnResult) addCall(input, cacheRead, output int64) {
+	if input < 0 {
+		input = 0
+	}
+	r.input += input
+	r.cacheRead += cacheRead
+	r.output += output
+	r.calls = append(r.calls, callUsage{input, cacheRead, output})
+}
+
+// usageCalls is the turn's calls for the usage's kin_calls ([uncached input,
+// cache read, output] each), nil for a turn of one call (its usage says it).
+func (r *turnResult) usageCalls() [][3]int64 {
+	if len(r.calls) < 2 {
+		return nil
+	}
+	out := make([][3]int64, len(r.calls))
+	for i, c := range r.calls {
+		out[i] = [3]int64{c.input, c.cacheRead, c.output}
+	}
+	return out
 }
 
 type shim struct {
@@ -660,6 +695,9 @@ func (s *shim) answer(r *turnResult) {
 		"output_tokens":               r.output,
 		"cache_read_input_tokens":     r.cacheRead,
 		"cache_creation_input_tokens": 0,
+	}
+	if calls := r.usageCalls(); calls != nil {
+		usage["kin_calls"] = calls
 	}
 	headers := map[string]string{}
 	for k, v := range s.accountInfo {

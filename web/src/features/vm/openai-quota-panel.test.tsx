@@ -154,7 +154,7 @@ describe('openai-credits formatting and state', () => {
 describe('OpenaiQuotaPanel and OpenaiQuotaActions', () => {
   it('renders fresh positive credits separately from 0 reset vouchers with clarified button labels', () => {
     const panelHtml = renderToStaticMarkup(
-      <OpenaiQuotaPanel vm={makeVm()} u5={100} u7={16} now={NOW} />
+      <OpenaiQuotaPanel vm={makeVm()} u7={16} now={NOW} />
     )
     expect(panelHtml).toContain('Codex 积分余额')
     expect(panelHtml).toContain('62,408.90 积分')
@@ -187,7 +187,7 @@ describe('OpenaiQuotaPanel and OpenaiQuotaActions', () => {
       },
     })
     const panelHtml = renderToStaticMarkup(
-      <OpenaiQuotaPanel vm={staleVm} u5={100} u7={16} now={NOW} />
+      <OpenaiQuotaPanel vm={staleVm} u7={16} now={NOW} />
     )
     expect(panelHtml).toContain('62,408.90 积分')
     expect(panelHtml).toContain('余额待刷新（上次查询余额，待刷新）')
@@ -211,7 +211,7 @@ describe('OpenaiQuotaPanel and OpenaiQuotaActions', () => {
       },
     })
     const panelHtml = renderToStaticMarkup(
-      <OpenaiQuotaPanel vm={unlimitedVm} u5={100} u7={16} now={NOW} />
+      <OpenaiQuotaPanel vm={unlimitedVm} u7={16} now={NOW} />
     )
     expect(panelHtml).toContain('无限')
     expect(panelHtml).toContain('可用于续跑')
@@ -234,7 +234,7 @@ describe('OpenaiQuotaPanel and OpenaiQuotaActions', () => {
       reset_credits: { available_count: 0, credits: [] },
     })
     expect(toast.success).toHaveBeenCalledWith(
-      '已刷新额度（5h 100% / 7d 16%） · Codex 积分 62,408.90 积分 · 重置券 0 张'
+      '已刷新额度（7d 16%） · Codex 积分 62,408.90 积分 · 重置券 0 张'
     )
 
     expect(
@@ -258,8 +258,42 @@ describe('OpenaiQuotaPanel and OpenaiQuotaActions', () => {
       reset_credits: { available_count: 0, credits: [] },
     })
     expect(toast.success).toHaveBeenCalledWith(
-      '已刷新额度（5h 100% / 7d 16%） · Codex 积分 62,408.90 积分 · 重置券 0 张'
+      '已刷新额度（7d 16%） · Codex 积分 62,408.90 积分 · 重置券 0 张'
     )
+  })
+})
+
+describe('Codex shows the 7-day window only', () => {
+  it('drops the 5-hour window from the panel and the refresh toast', () => {
+    const vm = makeVm({
+      codex_usage: {
+        windows: [
+          { id: '5h', label: '5h', used_percent: 80, window_minutes: 300 },
+          { id: '7d', label: '7d', used_percent: 30, window_minutes: 10080 },
+        ],
+      },
+    })
+    const html = renderToStaticMarkup(
+      <OpenaiQuotaPanel vm={vm} u7={30} now={NOW} />
+    )
+    expect(html).toContain('7 天已用')
+    expect(html).not.toContain('5 小时')
+    expect(html).not.toMatch(/5h/i)
+
+    const fallback = renderToStaticMarkup(
+      <OpenaiQuotaPanel vm={makeVm()} u7={16} now={NOW} />
+    )
+    expect(fallback).toContain('7 天已用')
+    expect(fallback).toContain('7d 重置')
+    expect(fallback).not.toContain('5 小时')
+    expect(fallback).not.toContain('5h 重置')
+
+    expect(
+      formatOpenaiQuotaRefreshToast({
+        windows: vm.codex_usage?.windows,
+        quota: { utilization_5h: 0.8, utilization_7d: 0.3 },
+      })
+    ).toBe('已刷新额度（7d 30%）')
   })
 })
 
@@ -282,7 +316,6 @@ describe('OpenAI 24h window rendering (#1744)', () => {
             ],
           },
         })}
-        u5={0}
         u7={0}
         now={NOW}
       />

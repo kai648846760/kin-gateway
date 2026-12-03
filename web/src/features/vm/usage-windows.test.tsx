@@ -144,23 +144,33 @@ describe('Claude official quota observations', () => {
 })
 
 describe('Codex quota readings after a quota error', () => {
-  it('renders unknown readings as dashes, not fabricated 0% or 100%', () => {
+  it('renders an unknown weekly reading as a dash, not fabricated 0% or 100%', () => {
     const html = render(null, null)
-    expect(html.match(/>—</g)).toHaveLength(2)
+    expect(html.match(/>—</g)).toHaveLength(1)
+    expect(html).toContain('7D')
+    expect(html).not.toContain('5H')
     expect(html).not.toMatch(/>\d+%</)
   })
 
-  it('renders a measured cap and leaves out the window the account does not have', () => {
-    // e.g. a Pro account with only the weekly window: no 5H row at all
-    const html = render(100, null)
+  it('renders a measured weekly cap', () => {
+    const html = render(null, 100)
     expect(html).toContain('100%')
     expect(html.match(/>—</g)).toBeNull()
   })
 
+  it('never shows the 5-hour window, even when one is reported', () => {
+    const html = render(100, null)
+    expect(html).not.toContain('5H')
+    expect(html).not.toContain('100%')
+    expect(html).toContain('7D')
+    expect(html.match(/>—</g)).toHaveLength(1)
+  })
+
   it('renders real refreshed measurements normally', () => {
     const html = render(2, 32)
-    expect(html).toContain('2%')
-    expect(html).toContain('32%')
+    expect(html).toContain('>32%<')
+    expect(html).not.toContain('>2%<')
+    expect(html).not.toContain('5H')
     expect(html).not.toContain('>—<')
   })
 })

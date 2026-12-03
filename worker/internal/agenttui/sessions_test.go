@@ -213,6 +213,37 @@ func TestAgyOnAModelItsAccountLacksAnswersNothing(t *testing.T) {
 	}
 }
 
+// Production 2026-12-03: an Antigravity slot whose egress is in a country
+// Antigravity is not offered in. agy takes the message, logs that it will not
+// send it and waits at its prompt; the turn used to end 30 s later as "agy
+// answered nothing".
+func TestAgyRefusedAccountEndsTheTurnWith403(t *testing.T) {
+	const why = "Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location."
+	a, spec := agyAt(t, "gemini-4-hydrogen-low")
+	log := []string{
+		`I1203 22:28:09.817001 214 model_config_manager.go:375] Propagating selected model override to backend: label="Gemini 4 Hydrogen (Low)"`,
+		`I1203 22:28:10.391359 514 input_loop.go:104] HandleUserInput called with text: "hi"`,
+		"W1203 22:28:10.406990 488 server_oauth.go:133] Account ineligible: Your current account is not eligible for Antigravity, because it is not currently available in your location.",
+	}
+	writeFile(t, agyLogFile(spec.Workdir), strings.Join(log, "\n")+"\n")
+	if err := a.guard(""); err != nil {
+		t.Fatalf("a warning alone ends nothing: %v", err)
+	}
+	log = append(log,
+		"W1203 22:28:11.521432 516 conversation_manager.go:1042] Not sending user message: "+why,
+		"E1203 22:28:11.521567 516 input_loop.go:1247] SendUserMessage failed: send failed; already reported to the user: "+why,
+	)
+	writeFile(t, agyLogFile(spec.Workdir), strings.Join(log, "\n")+"\n")
+	err := a.guard("")
+	if statusOf(err) != 403 || codeOf(err) != CodeAccountIneligible || !strings.Contains(err.Error(), "not currently available in your location") || !strings.Contains(err.Error(), "代理") {
+		t.Fatalf("err=%v", err)
+	}
+	// -p says it in its result
+	if agyErrorStatus(why) != 403 || agyErrorCode(why) != CodeAccountIneligible {
+		t.Fatalf("status=%d code=%q", agyErrorStatus(why), agyErrorCode(why))
+	}
+}
+
 func TestAgyRetryingAModelAtCapacityEndsTheTurnWith529(t *testing.T) {
 	busy := func(n int) []agyRow {
 		rows := []agyRow{{Type: "USER_INPUT", Content: "hi"}}

@@ -232,8 +232,20 @@ export function calculateCost(usage = {}, model = null, at) {
     mode = 'fast'
   }
 
-  const prompt = inputTokens + cacheRead + cache5m + cache1h
-  const selected = selectBand(price, mode, prompt)
+  const calls = callsOf(u, { inputTokens, cacheRead, outputTokens })
+  let selected
+  let perCall = null
+  if (calls) {
+    // 一轮多次上游调用（Codex / Antigravity 槽位）：长上下文价逐次判断，按每次自己的提示长度
+    perCall = calls.map((c) => ({ ...c, band: selectBand(price, mode, c.input + c.cacheRead) }))
+    const unpriced = perCall.find((c) => c.band.unpriced)
+    const longest = perCall.reduce((a, b) => (b.input + b.cacheRead > a.input + a.cacheRead ? b : a))
+    selected = unpriced
+      ? { ...unpriced.band, long_context: perCall.some((c) => c.band.long_context) }
+      : { ...longest.band, long_context: perCall.some((c) => c.band.long_context) }
+  } else {
+    selected = selectBand(price, mode, inputTokens + cacheRead + cache5m + cache1h)
+  }
   if (selected.unpriced) {
     return emptyCost({
       model: mid || null,
@@ -249,9 +261,17 @@ export function calculateCost(usage = {}, model = null, at) {
   }
 
   const rates = selected.rates
-  const input_cost = usd(inputTokens, rates.input)
-  const output_cost = usd(outputTokens, rates.output)
-  const cache_read_cost = usd(cacheRead, rates.cache_read)
+  let input_cost = usd(inputTokens, rates.input)
+  let output_cost = usd(outputTokens, rates.output)
+  let cache_read_cost = usd(cacheRead, rates.cache_read)
+  if (perCall) {
+    input_cost = output_cost = cache_read_cost = 0
+    for (const c of perCall) {
+      input_cost += usd(c.input, c.band.rates.input)
+      output_cost += usd(c.output, c.band.rates.output)
+      cache_read_cost += usd(c.cacheRead, c.band.rates.cache_read)
+    }
+  }
   const cache_creation_5m_cost = usd(cache5m, rates.cache_5m)
   const cache_creation_1h_cost = usd(cache1h, rates.cache_1h)
   const cache_creation_cost = cache_creation_5m_cost + cache_creation_1h_cost
@@ -281,6 +301,36 @@ export function calculateCost(usage = {}, model = null, at) {
     web_search_cost: round8(web_search_cost),
     total_cost: round8(total_cost),
   }
+}
+
+/**
+ * usage.calls：一轮里每次上游调用的 {input_tokens（未缓存）, cache_read_input_tokens, output_tokens}。
+ * 只有两次以上、且逐次加总与整轮用量一致时才逐次计价；对不上就按整轮算，不猜。
+ */
+function callsOf(u, { inputTokens, cacheRead, outputTokens }) {
+  let raw = u.calls
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw)
+    } catch {
+      return null
+    }
+  }
+  if (!Array.isArray(raw) || raw.length < 2) return null
+  const calls = []
+  let sumIn = 0
+  let sumRead = 0
+  let sumOut = 0
+  for (const c of raw) {
+    if (!c || typeof c !== 'object') return null
+    const call = { input: n(c.input_tokens), cacheRead: n(c.cache_read_input_tokens), output: n(c.output_tokens) }
+    sumIn += call.input
+    sumRead += call.cacheRead
+    sumOut += call.output
+    calls.push(call)
+  }
+  if (sumIn !== inputTokens || sumRead !== cacheRead || sumOut !== outputTokens) return null
+  return calls
 }
 
 /** Raw billing band inputs, persisted so a later backfill re-prices with the same band. */

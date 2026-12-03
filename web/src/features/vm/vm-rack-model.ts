@@ -2,7 +2,7 @@ import type { UsageAccountRow } from '@/types/panel-usage'
 import type { Vm } from '@/types/panel-vm'
 import { usedPctOf } from '@/lib/format'
 import { windowProbed } from '@/lib/pool-quota'
-import { isCodexVm, vmKindOf } from '@/lib/vm-kind'
+import { hasFiveHourWindow, isCodexVm, vmKindOf } from '@/lib/vm-kind'
 import { fleetGroup, type FleetGroup } from '@/lib/vm-status'
 import { vmCostLedger, type VmLedgerRow } from '@/lib/vm-usage'
 
@@ -127,29 +127,68 @@ function clampCodexPercent(value: unknown): number | null {
   return Math.max(0, Math.min(100, n))
 }
 
-function hasCustomCodexWindows(vm: Vm): boolean {
-  const rows = vm.codex_usage?.windows
-  return Boolean(
-    isCodexVm(vm) &&
-    Array.isArray(rows) &&
-    rows.length > 0 &&
-    rows.some((w) => w?.id && w.id !== '5h' && w.id !== '7d')
-  )
+type CodexWindow = NonNullable<
+  NonNullable<Vm['codex_usage']>['windows']
+>[number]
+
+/** Codex 的 5 小时窗口：GPT 账号不看它，列表、卡片、详情都不显示。 */
+function isCodexFiveHour(w: CodexWindow): boolean {
+  return w?.id === '5h' || Number(w?.window_minutes) === 300
 }
 
-/** Codex 的窗口名：5 小时 → 5H，一周 → 7D，其他按分钟数。 */
+function isCodexWeek(w: CodexWindow): boolean {
+  return w?.id === '7d' || Number(w?.window_minutes) === 10080
+}
+
+/** Codex 的窗口名：一周 → 7D，其他按分钟数。 */
 function codexWindowLabel(id: string, minutes: number | null | undefined) {
   const m = Number(minutes)
-  if (m === 300 || id === '5h') return '5H'
   if (m === 10080 || id === '7d') return '7D'
   if (m > 0) return m % 1440 === 0 ? `${m / 1440}D` : `${Math.round(m / 60)}H`
   return id.toUpperCase()
 }
 
 /**
+ * Codex 只看 7 天窗口：有实测读数就用实测（账号另有的非 5 小时窗口也列出），
+ * 否则用账号存的 7D 读数。5 小时窗口一律不显示。
+ */
+function codexWindows(vm: Vm): WindowReadout[] {
+  const rows = (vm.codex_usage?.windows || []).filter(
+    (w) => !isCodexFiveHour(w)
+  )
+  const measured = rows.filter((w) => clampCodexPercent(w.used_percent) != null)
+  const custom = rows.some((w) => w?.id && !isCodexWeek(w))
+  if (measured.length || custom) {
+    return (measured.length ? measured : rows).map((w) => {
+      const id = String(w.id || w.label || 'window')
+      const week = isCodexWeek(w)
+      return {
+        key: week ? '7d' : id,
+        label: measured.length
+          ? codexWindowLabel(id, w.window_minutes)
+          : String(w.label || id).toUpperCase(),
+        pct: vm.has_token ? clampCodexPercent(w.used_percent) : null,
+        note: null,
+        reset: w.reset_at ?? (week ? vm.reset_7d : null),
+        windowMinutes: w.window_minutes ?? null,
+      }
+    })
+  }
+  return [
+    {
+      key: '7d',
+      label: '7D',
+      pct: vm.has_token && windowProbed(vm, '7d') ? usedPctOf(vm, '7d') : null,
+      note: null,
+      reset: vm.reset_7d,
+    },
+  ]
+}
+
+/**
  * 卡片上的用量窗口，各账号体系用自己的：
  * - Antigravity：agy /usage 的模型组（Gemini / Claude & GPT…，每周）；
- * - Codex：账号实际有的窗口（有的只有每周）；
+ * - Codex：只有 7D（账号另有的非 5 小时窗口也列出）；
  * - Claude：5H → 7D（+ Team 高级席位的 Fable 7D）。
  */
 export function vmWindows(vm: Vm): WindowReadout[] {
@@ -166,42 +205,7 @@ export function vmWindows(vm: Vm): WindowReadout[] {
       windowMinutes: g.window_minutes ?? null,
     }))
   }
-  const codexRows = isCodexVm(vm)
-    ? (vm.codex_usage?.windows || []).filter(
-        (w) => clampCodexPercent(w.used_percent) != null
-      )
-    : []
-  if (codexRows.length) {
-    return codexRows.map((w) => {
-      const id = String(w.id || w.label || 'window')
-      return {
-        key: id,
-        label: codexWindowLabel(id, w.window_minutes),
-        pct: vm.has_token ? clampCodexPercent(w.used_percent) : null,
-        note: null,
-        reset:
-          w.reset_at ??
-          (id === '5h' ? vm.reset_5h : id === '7d' ? vm.reset_7d : null),
-        windowMinutes: w.window_minutes ?? null,
-      }
-    })
-  }
-  if (hasCustomCodexWindows(vm)) {
-    return (vm.codex_usage?.windows || []).map((w) => {
-      const id = String(w.id || w.label || 'window')
-      const pct = vm.has_token ? clampCodexPercent(w.used_percent) : null
-      return {
-        key: id,
-        label: String(w.label || id).toUpperCase(),
-        pct,
-        note: null,
-        reset:
-          w.reset_at ??
-          (id === '5h' ? vm.reset_5h : id === '7d' ? vm.reset_7d : null),
-        windowMinutes: w.window_minutes ?? null,
-      }
-    })
-  }
+  if (isCodexVm(vm)) return codexWindows(vm)
   const probed = (w: '5h' | '7d') =>
     vm.has_token && windowProbed(vm, w) ? usedPctOf(vm, w) : null
   const windows: WindowReadout[] = [
@@ -245,16 +249,10 @@ export function bladeState(vm: Vm): BladeState {
   const zone = zoneOf(vm)
   if (zone === 'dead') return 'dead'
   if (zone === 'none' || !vm.has_token) return 'vacant'
-  const anyCodex = Boolean(
-    vm.codex_usage?.windows?.some(
-      (w) => clampCodexPercent(w.used_percent) != null
-    )
-  )
-  const anyAgy = Boolean(
-    vm.agy_quota?.groups?.some((g) => clampCodexPercent(g.used_percent) != null)
-  )
-  if (!windowProbed(vm, '5h') && !windowProbed(vm, '7d') && !anyCodex && !anyAgy)
-    return 'unprobed'
+  // Codex 只看 7D、Antigravity 看模型组：有一个读数就算已探测。
+  if (vmKindOf(vm) !== 'claude')
+    return vmWindows(vm).some((w) => w.pct != null) ? 'live' : 'unprobed'
+  if (!windowProbed(vm, '5h') && !windowProbed(vm, '7d')) return 'unprobed'
   return 'live'
 }
 
@@ -311,7 +309,7 @@ export type RackTotals = {
   groups: Record<FleetGroup, number>
   seatsUsed: number
   seatsMax: number
-  /** 5H / 7D / 总计，逐行与单台 `vmCostLedger` 同口径相加。 */
+  /** 5H / 7D / 总计，逐行与单台 `vmCostLedger` 同口径相加；5H 只算 Claude 槽，没有 Claude 槽时不列。 */
   ledger: VmLedgerRow[]
 }
 
@@ -349,8 +347,13 @@ export function rackTotals(
       : vm.account_uuid || vm.id
     const countTotal = !vm.lifetime_usage || !seenAccounts.has(accountKey)
     if (vm.lifetime_usage) seenAccounts.add(accountKey)
+    // 5H 只算 Claude 槽：Codex / Antigravity 没有 5 小时窗口。
     const mixed = rows.map(({ note: _note, ...r }) =>
-      r.key === 'total' ? { ...r, label: '总费用' } : r
+      r.key === 'total'
+        ? { ...r, label: '总费用' }
+        : r.key === '5h' && !hasFiveHourWindow(vm)
+          ? { ...r, cost: 0, tokens: 0 }
+          : r
     )
     t.ledger = t.ledger.length
       ? t.ledger.map((r, i) => ({
@@ -361,5 +364,8 @@ export function rackTotals(
         }))
       : mixed
   }
+  // 整个机架没有 Claude 槽时不列 5H。
+  if (!vms.some(hasFiveHourWindow))
+    t.ledger = t.ledger.filter((r) => r.key !== '5h')
   return t
 }

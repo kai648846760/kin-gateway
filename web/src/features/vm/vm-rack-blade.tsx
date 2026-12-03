@@ -325,8 +325,8 @@ export function BladeCallout({
       <Callout tone='none' title={`${platformLabel(vm)} 已登录`} action={null}>
         <span>
           {vm.agent === 'codex'
-            ? '5 小时 / 7 天额度在每次请求后从 Codex 的回答里更新。'
-            : '不报告额度窗口，用量看请求日志。'}
+            ? '7 天额度在每次请求后从 Codex 的回答里更新。'
+            : '额度按模型组计，每 5 分钟自动读一次，也可在详情页点「主动查询」。'}
         </span>
       </Callout>
     )

@@ -3,9 +3,9 @@ import type { Vm } from '@/types/panel-vm'
 import { fmtNum, fmtUsd } from '@/lib/format'
 import { expiresAtToMs, fmtResetClock, resetCountdown } from '@/lib/quota-time'
 import { cn } from '@/lib/utils'
-import { isAgyVm, isCodexVm } from '@/lib/vm-kind'
+import { isAgyVm, isCodexVm, vmKindOf } from '@/lib/vm-kind'
 import { AgyQuotaAction } from '@/features/vm/agent-usage-card'
-import { vmCostLedger } from '@/lib/vm-usage'
+import { vmCostLedgerRows } from '@/lib/vm-usage'
 import { useNow } from '@/hooks/use-now'
 import { ActiveUsageAction } from '@/features/vm/active-usage-action'
 import { ClaudeResetActions } from '@/features/vm/claude-reset-actions'
@@ -106,7 +106,8 @@ function observationPercent(value: number | null | undefined) {
 export function ClaudeQuotaObservations({ vm, now }: { vm: Vm; now: number }) {
   const observations = vm.quota_observations
   const official = observations?.official
-  if (isCodexVm(vm) || !official) return null
+  // 5H / 7D 的官方侧存储只有 Claude 账号有。
+  if (vmKindOf(vm) !== 'claude' || !official) return null
   const windows = ['5h', '7d'] as const
   const isStale = (
     sample: { reset?: string | null; stale?: boolean } | null | undefined
@@ -225,8 +226,8 @@ const LEDGER_GRID =
   'grid grid-cols-[max-content_minmax(max-content,1fr)_max-content] items-center gap-x-2.5 gap-y-1'
 
 /**
- * 成本账：5H / 7D / 总计 × 费用 · token。整页每台槽位的费用与 token
- * 只在这里出现一次，官方价口径。
+ * 成本账：5H / 7D / 总计 × 费用 · token（Codex / Antigravity 没有 5H 行）。
+ * 整页每台槽位的费用与 token 只在这里出现一次，官方价口径。
  */
 export function VmCostLedger({
   vm,
@@ -239,7 +240,7 @@ export function VmCostLedger({
 }) {
   return (
     <div className={cn(LEDGER_GRID, 'min-w-0', className)}>
-      {vmCostLedger(vm, accounts).map((r) => {
+      {vmCostLedgerRows(vm, accounts).map((r) => {
         const total = r.key === 'total'
         return (
           <div
@@ -357,7 +358,7 @@ export function WindowBar({
   )
 }
 
-/** 列表行内：5H / 7D 横排，每格百分比 + 条 + 倒计时。 */
+/** 列表行内：各窗口横排（Claude 5H / 7D，Codex 7D，Antigravity 模型组），每格百分比 + 条 + 倒计时。 */
 export function VmUsageWindowsInline({ vm, now }: { vm: Vm; now: number }) {
   const hasToken = Boolean(vm.has_token)
   return (

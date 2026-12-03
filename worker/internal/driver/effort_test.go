@@ -59,6 +59,24 @@ func TestThinkingOptionsFollowTheUpstreamRules(t *testing.T) {
 	}
 }
 
+// Codex's levels go on past max to ultra: a Codex or Antigravity session is
+// asked for ultra as the caller named it (each agent clamps it to what the
+// model offers); Claude Code's sessions still take max.
+func TestAgentSessionsKeepUltra(t *testing.T) {
+	msgs := []any{map[string]any{"role": "user", "content": "hi"}}
+	for _, c := range []struct {
+		level, want string
+	}{{"ultra", "ultra"}, {" ULTRA ", "ultra"}, {"max", ""}, {"high", ""}, {"", ""}} {
+		payload := map[string]any{"thinking": map[string]any{"type": "adaptive"}, "output_config": map[string]any{"effort": c.level}, "messages": msgs}
+		if got := agentEffort(payload); got != c.want {
+			t.Errorf("%q: agentEffort=%q, want %q", c.level, got, c.want)
+		}
+	}
+	if agentEffort(map[string]any{"messages": msgs}) != "" {
+		t.Fatal("no output_config: thinkingOptions' level")
+	}
+}
+
 func TestThinkingDisplayPolicy(t *testing.T) {
 	asked := map[string]any{"thinking": map[string]any{"type": "adaptive", "display": "omitted"}}
 	if got := thinkingDisplayFor("summarized", asked); got != "summarized" {

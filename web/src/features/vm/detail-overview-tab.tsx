@@ -12,7 +12,7 @@ import type {
   VmCostSummary,
 } from '@/lib/quota-time'
 import { fmtNum, fmtUsd } from '@/lib/format'
-import { isCodexVm } from '@/lib/vm-kind'
+import { isCodexVm, vmKindOf } from '@/lib/vm-kind'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { TabsContent } from '@/components/ui/tabs'
 import { VmCostByModel } from '@/features/vm/detail-cost-by-model'
@@ -59,8 +59,8 @@ function OpenaiWindowStats({
 }: {
   billing?: Record<string, unknown> | null
 }) {
+  // Codex 只看 7 天窗口，不列 5 小时
   const windows = [
-    ['5h', periodOf(billing, 'window_5h')],
     ['7d', periodOf(billing, 'window_7d')],
     ['今日', periodOf(billing, 'today')],
   ] as const
@@ -68,11 +68,9 @@ function OpenaiWindowStats({
     <Card>
       <CardHeader className='pb-2'>
         <CardTitle className='text-sm'>计费窗口</CardTitle>
-        <p className='text-xs text-muted-foreground'>
-          官方价 · 5 小时、7 天和今日
-        </p>
+        <p className='text-xs text-muted-foreground'>官方价 · 7 天和今日</p>
       </CardHeader>
-      <CardContent className='grid gap-3 sm:grid-cols-3'>
+      <CardContent className='grid gap-3 sm:grid-cols-2'>
         {windows.map(([label, row]) => (
           <div key={label} className='rounded-md border px-3 py-2'>
             <div className='text-xs text-muted-foreground'>{label}</div>
@@ -102,7 +100,10 @@ export function VmOverviewTab(props: VmOverviewTabProps) {
       <VmStatusBoard vm={vm} kernel={kernel} billing={billing} {...board} />
       {isCodexVm(vm) ? <OpenaiWindowStats billing={billing} /> : null}
       <VmCostByModel rows={costByModel} />
-      {isCodexVm(vm) ? null : <VmPersonaEditor id={vm.id} vm={vm} />}
+      {/* 出站协议是 Claude Code 的 system 提示词方案，Codex / Antigravity 没有 */}
+      {vmKindOf(vm) === 'claude' ? (
+        <VmPersonaEditor id={vm.id} vm={vm} />
+      ) : null}
     </TabsContent>
   )
 }

@@ -32,19 +32,16 @@ function creditStatusTone(statusKey: CodexCreditsStatusKey): string {
   }
 }
 
+/** Codex 额度：只看 7 天窗口（账号另有的非 5 小时窗口也列出），5 小时窗口不显示。 */
 export function OpenaiQuotaPanel({
   vm,
-  u5,
   u7,
   now,
-  cost5 = 0,
   cost7 = 0,
 }: {
   vm: Vm
-  u5: number
   u7: number
   now: number
-  cost5?: number
   cost7?: number
 }) {
   const qc = useQueryClient()
@@ -94,10 +91,10 @@ export function OpenaiQuotaPanel({
   })
 
   const busy = queryQuota.isPending || resetQuota.isPending
-  const rawWindows = Array.isArray(vm.codex_usage?.windows)
-    ? vm.codex_usage.windows
-    : []
-  // the windows this account has (a Pro account may have the weekly one only)
+  const rawWindows = (
+    Array.isArray(vm.codex_usage?.windows) ? vm.codex_usage.windows : []
+  ).filter((w) => w?.id !== '5h' && Number(w?.window_minutes) !== 300)
+  // the windows this account has, without the 5-hour one
   const measured = rawWindows.filter(
     (w) => w?.used_percent != null && Number.isFinite(Number(w.used_percent))
   )
@@ -115,17 +112,13 @@ export function OpenaiQuotaPanel({
             w.used_percent != null && Number.isFinite(Number(w.used_percent))
               ? Math.max(0, Math.min(100, Number(w.used_percent)))
               : 0
-          const reset =
-            w.reset_at ??
-            (id === '5h' ? vm.reset_5h : id === '7d' ? vm.reset_7d : null)
+          const reset = w.reset_at ?? (id === '7d' ? vm.reset_7d : null)
           const hint =
-            id === '5h'
-              ? quotaHint(vm.status_5h, cost5, vm.estimate_5h)
-              : id === '7d'
-                ? quotaHint(vm.status_7d, cost7, vm.estimate_7d)
-                : w.used_percent == null
-                  ? '未探测'
-                  : undefined
+            id === '7d'
+              ? quotaHint(vm.status_7d, cost7, vm.estimate_7d)
+              : w.used_percent == null
+                ? '未探测'
+                : undefined
           return (
             <div key={id} className='grid gap-1.5'>
               <Meter
@@ -141,14 +134,6 @@ export function OpenaiQuotaPanel({
         })
       ) : (
         <>
-          <Meter
-            label='5 小时已用'
-            value={u5}
-            hint={quotaHint(vm.status_5h, cost5, vm.estimate_5h)}
-          />
-          <div className='text-[11px] text-muted-foreground'>
-            5h 重置 <ResetAt value={vm.reset_5h} now={now} />
-          </div>
           <Meter
             label='7 天已用'
             value={u7}
@@ -261,7 +246,7 @@ function codexWindowMeterLabel(
 function quotaHint(
   status: unknown,
   cost: number,
-  est: Vm['estimate_5h']
+  est: Vm['estimate_7d']
 ): string {
   const bits: string[] = []
   const text = String(status || '').trim()

@@ -157,3 +157,60 @@ test('the active slot ranks above every manual and automatic level', async (t) =
   })
   assert.equal(effectiveScheduleLevel({ vm: { id: 'vm-02' }, now: NOW }), 1)
 })
+
+// 临近重置优先 inside one level: the day levels only rank by whole days, so
+// accounts resetting the same day are told apart by the exact time.
+test('inside one level the soonest weekly reset goes first; unknown resets last; off is a tie', async () => {
+  const { compareResetProximity, soonestResetCandidates } = await import('../../src/lib/pool/credential-weight.mjs')
+  const a = { id: 'a', resetAt: NOW + 3 * 3600_000 }
+  const b = { id: 'b', resetAt: NOW + 9 * 3600_000 }
+  const c = { id: 'c', resetAt: null }
+  try {
+    assert.equal(automaticScheduleLevel(a.resetAt, NOW), automaticScheduleLevel(b.resetAt, NOW))
+    assert.deepEqual(
+      [b, c, a].sort((l, r) => compareResetProximity(l.resetAt, r.resetAt)).map((x) => x.id),
+      ['a', 'b', 'c'],
+    )
+    assert.deepEqual(
+      soonestResetCandidates([b, c, a]).map((x) => x.id),
+      ['a'],
+    )
+    assert.deepEqual(
+      soonestResetCandidates([c, { id: 'd', resetAt: undefined }]).map((x) => x.id),
+      ['c', 'd'],
+    )
+
+    setResetPriorityEnabled(false)
+    assert.equal(compareResetProximity(a.resetAt, b.resetAt), 0)
+    assert.deepEqual(
+      soonestResetCandidates([b, c, a]).map((x) => x.id),
+      ['b', 'c', 'a'],
+    )
+  } finally {
+    setResetPriorityEnabled(true)
+  }
+})
+
+test('the scheduler gives a request to the soonest-reset account of the top level, then the next', () => {
+  const scheduler = new PoolScheduler({ config: {} })
+  const candidate = (accountId, resetAt, extra = {}) => ({
+    accountId,
+    vmId: `vm-${accountId}`,
+    priority: 7,
+    resetAt,
+    loadRatio: 0,
+    lastUsedAt: 0,
+    ...extra,
+  })
+  const far = candidate('far', NOW + 20 * 3600_000)
+  const soon = candidate('soon', NOW + 2 * 3600_000, { loadRatio: 0.5 })
+  const unknown = candidate('unknown', null)
+  const picked = scheduler.pick([far, unknown, soon])
+  assert.equal(picked.accountId, 'soon')
+  assert.equal(picked.selectionReason, 'reset-soonest')
+  // the soonest has no room (the caller leaves it out): the next soonest
+  assert.equal(scheduler.pick([far, unknown]).accountId, 'far')
+  // a higher level still wins over a sooner reset
+  assert.equal(scheduler.pick([far, soon, candidate('manual', NOW + 6 * DAY_MS, { priority: 9 })]).accountId, 'manual')
+  assert.equal(scheduler.peekRank([far, unknown, soon]).accountId, 'soon')
+})

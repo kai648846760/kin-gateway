@@ -7,7 +7,7 @@ import {
   usageAccountForVm,
   vmTotalCost,
 } from '@/lib/vm-usage'
-import { vmCostLedger } from './vm-usage'
+import { vmCostLedger, vmCostLedgerRows } from './vm-usage'
 
 describe('billingRowSlot', () => {
   const byId = new Map<string, Vm>([
@@ -113,5 +113,22 @@ describe('vm cost ledger labels', () => {
     // 可见标签本身必须能区分两种口径：`note` 走 `title`，触屏无悬停、
     // 这两处又是不可聚焦的 `<td>`/`<span>`，不能让它承载唯一的区分。
     expect(retained[2].label).not.toBe(archived[2].label)
+  })
+})
+
+describe('displayed cost ledger rows', () => {
+  it('drops the 5H row for Codex and Antigravity slots, keeps it for Claude', () => {
+    const keys = (vm: object) =>
+      vmCostLedgerRows({ id: 'vm-1', ...vm } as never).map((r) => r.key)
+    expect(keys({ platform: 'anthropic' })).toEqual(['5h', '7d', 'total'])
+    expect(keys({ platform: 'openai', family: 'codex' })).toEqual([
+      '7d',
+      'total',
+    ])
+    expect(keys({ platform: 'google', family: 'agy' })).toEqual(['7d', 'total'])
+    // positional callers still get all three rows
+    expect(
+      vmCostLedger({ id: 'vm-1', platform: 'openai' } as never)
+    ).toHaveLength(3)
   })
 })

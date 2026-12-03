@@ -4,7 +4,7 @@ import type { Vm } from '@/types/panel-vm'
 import { fmtNum, fmtUsd } from '@/lib/format'
 import { resetCountdown } from '@/lib/quota-time'
 import { cn } from '@/lib/utils'
-import { vmCostLedger } from '@/lib/vm-usage'
+import { vmCostLedgerRows } from '@/lib/vm-usage'
 import { RISK_SOLID, riskFg, riskLevel } from '@/features/vm/usage-meter'
 import { VmAccountIdentity } from '@/features/vm/vm-account-identity'
 import {
@@ -86,7 +86,7 @@ const NOTE: Record<string, string> = {
   unprobed: '额度未探测',
 }
 
-/** 小档单元：一屏看全队。重置在横条悬停提示里，5H / 7D / 总计成本在总计的提示里。 */
+/** 小档单元：一屏看全队。重置在横条悬停提示里，5H / 7D / 总计成本在总计的提示里（Codex / Antigravity 无 5H）。 */
 export const VmUnit = memo(function VmUnit({
   vm,
   accounts,
@@ -99,7 +99,7 @@ export const VmUnit = memo(function VmUnit({
   const open = useOpenOnKey(vm)
   const state = bladeState(vm)
   const windows = vmWindows(vm)
-  const ledger = vmCostLedger(vm, accounts)
+  const ledger = vmCostLedgerRows(vm, accounts)
   const total = ledger[ledger.length - 1]
   const stateNote = NOTE[state]
   return (

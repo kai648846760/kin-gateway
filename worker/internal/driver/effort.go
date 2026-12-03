@@ -33,6 +33,17 @@ func effortOf(value string) string {
 	return ""
 }
 
+// agentEffort is the level a Codex or Antigravity session is asked for in
+// the request's output_config, as the agent names it: Claude Code's levels
+// stop at max, Codex's go on to ultra. "" leaves thinkingOptions' level.
+func agentEffort(payload map[string]any) string {
+	config, _ := payload["output_config"].(map[string]any)
+	if level := strings.ToLower(strings.TrimSpace(stringValue(config["effort"]))); level == "ultra" {
+		return level
+	}
+	return ""
+}
+
 // effortOfBudget is the level nearest to a thinking budget.
 func effortOfBudget(budget int) string {
 	switch {

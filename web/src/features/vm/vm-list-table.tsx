@@ -37,7 +37,13 @@ import {
   SLOT_BG,
   type SlotState,
 } from '@/lib/vm-health'
-import { clipLabel, formatSlotEmail, slotRawEmail } from '@/lib/vm-kind'
+import {
+  clipLabel,
+  formatSlotEmail,
+  hasFiveHourWindow,
+  isAgyVm,
+  slotRawEmail,
+} from '@/lib/vm-kind'
 import {
   claudeTier,
   poolStatus,
@@ -70,6 +76,7 @@ import {
 import { VmRowDetail } from '@/features/vm/vm-row-detail'
 import { schedulingPriorityTextClass } from '@/features/vm/vm-type-visual'
 import { windowTiming } from '@/features/vm/window-timing'
+import { slotDriverOf } from '@/features/wrap/cli-mode'
 import { CliModeTag } from '@/features/wrap/cli-mode-tag'
 
 /** 行内点到这些元素时不切换展开。 */
@@ -353,11 +360,27 @@ type RowData = {
   total: number
 }
 
+/**
+ * Antigravity 的 7D 列：按模型组计的每周额度里用得最多的那一组（组名在悬停提示里）；
+ * 还没读到额度时是「未探测」，只有非每周的组时为空（不适用）。
+ */
+function agyWeekReadout(windows: WindowReadout[]): WindowReadout | undefined {
+  if (windows.length === 1 && windows[0].key === 'agy') return windows[0]
+  let top: WindowReadout | undefined
+  for (const w of windows) {
+    if (w.windowMinutes !== 10080) continue
+    if (!top || (w.pct ?? -1) > (top.pct ?? -1)) top = w
+  }
+  return top
+}
+
 function rowData(vm: Vm, accounts?: UsageAccountRow[]): RowData {
   const [, d7, total] = vmCostLedger(vm, accounts)
   const week = vmWeekOutcome(vm, accounts)
   const win: RowData['win'] = {}
-  for (const w of vmWindows(vm)) win[w.key] = w
+  const windows = vmWindows(vm)
+  for (const w of windows) win[w.key] = w
+  if (isAgyVm(vm)) win['7d'] = agyWeekReadout(windows)
   const h = healthSummary(vm.health_24h)
   return {
     vm,
@@ -415,8 +438,8 @@ type Col = {
   w: string
   /** 轨道最小宽度，用来算表格最小宽度。 */
   min: number
-  /** 只在有账号用得上时显示（Fable 周额度）。 */
-  optional?: 'fable'
+  /** 只在有账号用得上时显示：Fable 周额度；5H 只有 Claude 账号有。 */
+  optional?: 'fable' | '5h'
   title?: string
   sort?: SortKey
   num?: boolean
@@ -442,13 +465,19 @@ const COLS: Col[] = [
     label: '5H',
     w: 'minmax(100px,0.55fr)',
     min: 100,
+    optional: '5h',
+    title: 'Claude 账号的 5 小时额度；Codex、Antigravity 没有 5 小时窗口',
     sort: '5h',
-    cell: (r, now) => <QuotaCell vm={r.vm} w={r.win['5h']} now={now} />,
+    cell: (r, now) =>
+      hasFiveHourWindow(r.vm) ? (
+        <QuotaCell vm={r.vm} w={r.win['5h']} now={now} />
+      ) : null,
   },
   {
     label: '7D',
     w: 'minmax(100px,0.55fr)',
     min: 100,
+    title: '7 天额度；Antigravity 按模型组计，这里是用得最多的那一组',
     sort: '7d',
     cell: (r, now) => <QuotaCell vm={r.vm} w={r.win['7d']} now={now} />,
   },
@@ -562,6 +591,7 @@ function ProdCell({ vm }: { vm: Vm }) {
   const registration = credentialRegistrationOf(vm)
   const node = vm.node_name || vm.node_id || 'local'
   const email = slotRawEmail(vm)
+  const driver = slotDriverOf(vm)
   return (
     <div className='grid min-w-0 flex-1 gap-0.5'>
       <div className='flex min-w-0 items-center gap-1.5'>
@@ -583,7 +613,7 @@ function ProdCell({ vm }: { vm: Vm }) {
             {plan}
           </span>
         ) : null}
-        <CliModeTag mode={vm.resolved_cli_mode} inherited={!vm.cli_mode} />
+        <CliModeTag mode={driver.mode} inherited={driver.inherited} />
         <span
           className={cn(
             'ms-auto min-w-0 truncate text-[11px] text-muted-foreground',
@@ -814,11 +844,17 @@ export function VmTable({
   }, [vms, accounts, sort])
 
   const total = useMemo(() => aggregate(rows), [rows])
-  // Fable 列只在有账号带 Fable 周额度时出现。
+  // Fable 列只在有账号带 Fable 周额度时出现；5H 列只在列表里有 Claude 槽时出现。
   const hasFable = rows.some((r) => r.win.fable)
+  const hasFiveHour = rows.some((r) => hasFiveHourWindow(r.vm))
   const cols = useMemo(
-    () => COLS.filter((c) => c.optional !== 'fable' || hasFable),
-    [hasFable]
+    () =>
+      COLS.filter(
+        (c) =>
+          (c.optional !== 'fable' || hasFable) &&
+          (c.optional !== '5h' || hasFiveHour)
+      ),
+    [hasFable, hasFiveHour]
   )
   const grid = useMemo(() => gridOf(cols), [cols])
   const sections = grouped

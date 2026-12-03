@@ -10,6 +10,7 @@ import {
   compactEmail,
   clipLabel,
   formatSlotEmail,
+  hasFiveHourWindow,
   slotAccountLabel,
   slotCredentialLabel,
   slotDisplayTitle,
@@ -161,5 +162,13 @@ describe('catalogForVm', () => {
     expect(catalogForVm(items, vm).map((m) => m.id)).toEqual([
       'claude-sonnet-5',
     ])
+  })
+})
+
+describe('hasFiveHourWindow', () => {
+  it('is true for Claude accounts only', () => {
+    expect(hasFiveHourWindow({ id: 'vm-1', platform: 'anthropic' })).toBe(true)
+    expect(hasFiveHourWindow({ id: 'vm-2', platform: 'openai' })).toBe(false)
+    expect(hasFiveHourWindow({ id: 'vm-3', family: 'agy' })).toBe(false)
   })
 })

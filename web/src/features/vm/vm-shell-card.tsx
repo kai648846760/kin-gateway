@@ -2,10 +2,12 @@ import { useMemo, useState } from 'react'
 import type { Vm } from '@/types/panel-vm'
 import { api } from '@/lib/api'
 import { fmtResetClock, resetCountdown } from '@/lib/quota-time'
+import { vmKindOf } from '@/lib/vm-kind'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { type SlashCommand, WsTerminal } from '@/components/ws-terminal-lazy'
 import { probeSourceLabel } from '@/features/vm/probe-status'
+import { slotDriverOf } from '@/features/wrap/cli-mode'
 
 const RED = '\x1b[31m'
 const GREEN = '\x1b[32m'
@@ -117,6 +119,10 @@ export function VmShellCard({
       ''
   )
 
+  // Codex / Antigravity 槽跑自己的 CLI：同步 Claude 凭证、Claude 用量与探测都不适用
+  const claude = vmKindOf(vm) === 'claude'
+  const cli = slotDriverOf(vm).cli
+
   const commands = useMemo<SlashCommand[]>(
     () => [
       {
@@ -157,6 +163,10 @@ export function VmShellCard({
     ],
     [id, onChanged]
   )
+  const shown = useMemo(
+    () => (claude ? commands : commands.filter((c) => c.name === '/reload')),
+    [claude, commands]
+  )
 
   return (
     <Card>
@@ -180,7 +190,7 @@ export function VmShellCard({
               key={`${id}:${vm.resolved_dataplane}`}
               ticketPath={`/api/panel/vms/${encodeURIComponent(id)}/shell-ticket`}
               socketPath={`/api/panel/vms/${encodeURIComponent(id)}/shell`}
-              commands={commands}
+              commands={shown}
             />
           </div>
         ) : (
@@ -190,9 +200,9 @@ export function VmShellCard({
             </Button>
             <span className='text-xs text-muted-foreground'>
               进入 <span className='font-mono'>{container || id}</span>{' '}
-              容器，终端与 Claude Code CLI 共用槽位隔离环境。凭证自动同步，也可输入 /sync
-              手动修复链接。空行输入 <span className='font-mono'>/help</span>{' '}
-              查看快捷指令
+              容器，终端与 {cli} 共用槽位隔离环境。
+              {claude ? '凭证自动同步，也可输入 /sync 手动修复链接。' : null}
+              空行输入 <span className='font-mono'>/help</span> 查看快捷指令
             </span>
           </div>
         )}

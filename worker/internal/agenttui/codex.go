@@ -4,12 +4,14 @@ package agenttui
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -120,6 +122,62 @@ func codexEffort(e string) string {
 	return ""
 }
 
+// codexLevels are Codex's reasoning levels, least first.
+var codexLevels = []string{"low", "medium", "high", "xhigh", "max", "ultra"}
+
+// codexModelEffort is effort as model takes it: a level the account's model
+// list (CODEX_HOME/models_cache.json) does not offer for the model becomes
+// the highest it offers below it (gpt-6-luna stops at max). Unknown: as is.
+func codexModelEffort(home, model, effort string) string {
+	rank := slices.Index(codexLevels, effort)
+	if rank < 0 || model == "" {
+		return effort
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "models_cache.json"))
+	if err != nil {
+		return effort
+	}
+	var cache struct {
+		Models []struct {
+			Slug   string `json:"slug"`
+			Levels []struct {
+				Effort string `json:"effort"`
+			} `json:"supported_reasoning_levels"`
+		} `json:"models"`
+	}
+	if json.Unmarshal(raw, &cache) != nil {
+		return effort
+	}
+	for _, m := range cache.Models {
+		if m.Slug != model || len(m.Levels) == 0 {
+			continue
+		}
+		best, lowest := "", ""
+		for _, l := range m.Levels {
+			at := slices.Index(codexLevels, l.Effort)
+			if at < 0 {
+				continue
+			}
+			if at == rank {
+				return effort
+			}
+			if at < rank && (best == "" || at > slices.Index(codexLevels, best)) {
+				best = l.Effort
+			}
+			if lowest == "" || at < slices.Index(codexLevels, lowest) {
+				lowest = l.Effort
+			}
+		}
+		if best != "" {
+			return best
+		}
+		if lowest != "" {
+			return lowest
+		}
+	}
+	return effort
+}
+
 func (c *codex) args(spec Spec) []string {
 	system, projectDocs := spec.System, "project_doc_max_bytes=0"
 	if c.callerInstructions {
@@ -168,7 +226,7 @@ func (c *codex) args(spec Spec) []string {
 			"-c", "mcp_servers."+mcpbridge.ServerName+`.default_tools_approval_mode="approve"`,
 		)
 	}
-	if e := codexEffort(spec.Effort); e != "" {
+	if e := codexModelEffort(c.home, spec.Model, codexEffort(spec.Effort)); e != "" {
 		args = append(args, "-c", "model_reasoning_effort="+tomlString(e))
 	}
 	if spec.Model != "" {
@@ -303,6 +361,7 @@ func (c *codex) mark(text string) turnMark {
 	m := turnMark{file: c.file, snip: snip(text)}
 	if fi, err := os.Stat(c.file); err == nil {
 		m.offset = fi.Size()
+		m.codexTotal = lastCodexTotal(c.file, m.offset)
 	}
 	return m
 }
@@ -414,14 +473,46 @@ type rolloutPayload struct {
 		Text string `json:"text"`
 	} `json:"content"`
 	Info *struct {
-		Last *struct {
-			Input     int64 `json:"input_tokens"`
-			Cached    int64 `json:"cached_input_tokens"`
-			Output    int64 `json:"output_tokens"`
-			Reasoning int64 `json:"reasoning_output_tokens"`
-		} `json:"last_token_usage"`
+		Last  *codexTokens `json:"last_token_usage"`
+		Total *codexTokens `json:"total_token_usage"`
 	} `json:"info"`
 	RateLimits map[string]json.RawMessage `json:"rate_limits"`
+}
+
+// codexTokens is a token_count's usage (input counts the cached part too).
+type codexTokens struct {
+	Input     int64 `json:"input_tokens"`
+	Cached    int64 `json:"cached_input_tokens"`
+	Output    int64 `json:"output_tokens"`
+	Reasoning int64 `json:"reasoning_output_tokens"`
+}
+
+// lastCodexTotal is the session's token total as of the rollout's first upTo
+// bytes: the last token_count's total_token_usage there, nil for none.
+func lastCodexTotal(path string, upTo int64) *codexTokens {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var total *codexTokens
+	br := bufio.NewReaderSize(io.LimitReader(f, upTo), 1<<20)
+	for {
+		line, err := br.ReadBytes('\n')
+		if err != nil {
+			return total
+		}
+		// a pasted history is one long line: only token_count lines are read
+		if !bytes.Contains(line, []byte(`"token_count"`)) {
+			continue
+		}
+		var l rolloutLine
+		var p rolloutPayload
+		if json.Unmarshal(line, &l) == nil && json.Unmarshal(l.Payload, &p) == nil &&
+			p.Type == "token_count" && p.Info != nil && p.Info.Total != nil {
+			total = p.Info.Total
+		}
+	}
 }
 
 func (c *codex) outcome(m turnMark, text string, readyFor time.Duration) (*turnResult, error) {
@@ -437,13 +528,22 @@ func (c *codex) outcome(m turnMark, text string, readyFor time.Duration) (*turnR
 	if _, err := fh.Seek(m.offset, io.SeekStart); err != nil {
 		return nil, nil
 	}
-	return readCodexTurn(fh, readyFor), nil
+	return readCodexTurnAfter(fh, readyFor, m.codexTotal), nil
 }
 
 // readCodexTurn reads a turn's rollout lines: nil until task_complete (or an
 // error the screen has settled on).
 func readCodexTurn(r io.Reader, readyFor time.Duration) *turnResult {
+	return readCodexTurnAfter(r, readyFor, nil)
+}
+
+// readCodexTurnAfter is readCodexTurn for a turn that began at the session's
+// token total base. Codex writes a token_count each time its rate-limit
+// readings move (an error's response headers, a retry) with the last call's
+// usage again: only one whose total moved is a call of its own.
+func readCodexTurnAfter(r io.Reader, readyFor time.Duration, base *codexTokens) *turnResult {
 	res := &turnResult{}
+	seen := base
 	var texts []string
 	last, done, errText, errInfo := "", false, "", ""
 	br := bufio.NewReaderSize(r, 1<<20)
@@ -482,10 +582,12 @@ func readCodexTurn(r io.Reader, readyFor time.Duration) *turnResult {
 			switch p.Type {
 			case "token_count":
 				if p.Info != nil && p.Info.Last != nil {
-					cached := p.Info.Last.Cached
-					res.input += p.Info.Last.Input - cached
-					res.cacheRead += cached
-					res.output += p.Info.Last.Output
+					total := p.Info.Total
+					if total == nil || seen == nil || *total != *seen {
+						cached := p.Info.Last.Cached
+						res.addCall(p.Info.Last.Input-cached, cached, p.Info.Last.Output)
+					}
+					seen = total
 				}
 				if h := codexRateHeaders(p.RateLimits); len(h) > 0 {
 					res.headers = h

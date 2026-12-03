@@ -1805,3 +1805,23 @@ test('a global waiter places its new seat by priority, not by the VM pumped firs
   assert.equal(granted.vmId, 'vm-02')
   granted.release()
 })
+
+// 临近重置优先: inside one level a new seat opens on the account whose weekly
+// window resets soonest, before the occupancy ranking spreads them.
+test('a new seat goes to the soonest weekly reset of the level, unknown resets last', async () => {
+  const { setResetPriorityEnabled } = await import('../../src/lib/pool/credential-weight.mjs')
+  const now = Date.parse('2026-09-01T12:00:00.000Z')
+  const open = { busy: 3, idle: 0, other: 0 }
+  const seat = (vmId, resetAt, priority = 5) => ({ vmId, accountId: vmId, seatCap: 5, priority, resetAt })
+  const ranked = (list) =>
+    rankSeatCandidates(list, { strategy: 'balanced', openOf: (id) => open[id] }).map((c) => c.vmId)
+  const list = [seat('idle', now + 30 * 3600_000), seat('other', null), seat('busy', now + 4 * 3600_000)]
+  try {
+    assert.deepEqual(ranked(list), ['busy', 'idle', 'other'])
+    assert.deepEqual(ranked([...list, seat('top', null, 6)]), ['top', 'busy', 'idle', 'other'])
+    setResetPriorityEnabled(false)
+    assert.equal(ranked(list)[2], 'busy')
+  } finally {
+    setResetPriorityEnabled(true)
+  }
+})

@@ -1,5 +1,6 @@
 import type { Vm } from '@/types/panel-vm'
 import { type CredType, credTypeLabel } from '@/lib/cred-type'
+import { isAgentCliVm, platformLabel } from '@/lib/vm-kind'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -19,6 +20,7 @@ import {
 } from '@/features/vm/dataplane-contract'
 import { TestChatResultCard } from '@/features/vm/test-chat-result-card'
 import type { TestChatResult } from '@/features/vm/test-chat-types'
+import { slotDriverOf } from '@/features/wrap/cli-mode'
 
 type VmTestTabProps = {
   vm: Vm
@@ -85,6 +87,9 @@ export function VmTestPanel(props: VmTestTabProps & { className?: string }) {
     canRefreshModels = true,
     schedule,
   } = props
+  // Codex / Antigravity 槽：槽内跑它们自己的 CLI，不是 Claude Code
+  const agentCli = isAgentCliVm(vm)
+  const driver = slotDriverOf(vm)
 
   return (
     <>
@@ -157,18 +162,30 @@ export function VmTestPanel(props: VmTestTabProps & { className?: string }) {
           <div className='space-y-1'>
             <Label>凭证</Label>
             <p className='text-xs text-muted-foreground'>
-              {isCodex
-                ? 'GPT OAuth · Codex kernel / OpenAI Responses'
-                : credType === 'none'
-                  ? '无凭证 · 测试会被拒绝，请先导入凭证'
-                  : `${credTypeLabel(credType)}${
-                      credType === 'setup-token' || credType === 'apikey'
-                        ? ' · 按 inference 入站，不走官方 Claude Code 四门'
-                        : ' · 官方 Claude Code 入站'
-                    }`}
+              {agentCli
+                ? vm.has_token
+                  ? `${isCodex ? 'ChatGPT' : 'Google'} 账号 · 槽内 ${driver.cli} 登录`
+                  : `无凭证 · 测试会被拒绝，请先在「账号」页登录 ${driver.cli}`
+                : isCodex
+                  ? 'GPT OAuth · Codex kernel / OpenAI Responses'
+                  : credType === 'none'
+                    ? '无凭证 · 测试会被拒绝，请先导入凭证'
+                    : `${credTypeLabel(credType)}${
+                        credType === 'setup-token' || credType === 'apikey'
+                          ? ' · 按 inference 入站，不走官方 Claude Code 四门'
+                          : ' · 官方 Claude Code 入站'
+                      }`}
             </p>
           </div>
-          {isCodex ? null : (
+          {agentCli ? (
+            <div className='space-y-1'>
+              <Label>推理驱动</Label>
+              <p className='text-xs text-muted-foreground'>
+                {driver.title}。槽内运行官方 {driver.cli}，所有{' '}
+                {platformLabel(vm)} 槽位都跟随推理驱动页的设置。
+              </p>
+            </div>
+          ) : isCodex ? null : (
             <div className='space-y-1'>
               <Label>内核</Label>
               <p className='text-xs text-muted-foreground'>

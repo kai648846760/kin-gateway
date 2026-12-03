@@ -49,6 +49,7 @@ const EFFORT_TO_BUDGET = {
   high: 16384,
   xhigh: 32768,
   max: 32768,
+  ultra: 32768,
 }
 
 const DEFAULT_FALLBACK_BUDGET = 4096

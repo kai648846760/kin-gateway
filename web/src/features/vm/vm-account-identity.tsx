@@ -13,7 +13,7 @@ import {
 } from '@/lib/vm-kind'
 import { claudeTier } from '@/lib/vm-status'
 import { ActiveVmBadge } from '@/features/vm/active-vm-badge'
-import { cliModeShort } from '@/features/wrap/cli-mode'
+import { slotDriverOf } from '@/features/wrap/cli-mode'
 import { CliModeTag } from '@/features/wrap/cli-mode-tag'
 
 export function PlatformMark({ vm }: { vm: Vm }) {
@@ -36,7 +36,7 @@ export function PlatformMark({ vm }: { vm: Vm }) {
 
 /**
  * 卡片抬头：名称 + 等级徽标一行；邮箱单独一行（长了截断，悬停看全）；
- * 运行时 · 凭证 · 节点 一行灰字。所有槽都是 Claude Code CLI 驱动，不再单独挂标签。
+ * 运行时 · 凭证 · 节点 一行灰字。推理驱动（槽内 CLI 与模式）放在这一行的悬停提示里。
  */
 export function VmAccountIdentity({
   vm,
@@ -49,6 +49,7 @@ export function VmAccountIdentity({
   const registration = credentialRegistrationOf(vm)
   const node = vm.node_name || vm.node_id || 'local'
   const tier = claudeTier(vm)
+  const driver = slotDriverOf(vm)
   const meta = [
     vm.runtime_type === 'kvm' ? 'kvm' : 'vm',
     registration === 'none' ? '无凭证' : registration,
@@ -68,7 +69,7 @@ export function VmAccountIdentity({
         {/* 窄卡放不下时套餐徽标先截断，槽位号和 TUI / CLI 始终完整。 */}
         <span className='ms-auto flex min-w-0 items-center justify-end gap-1'>
           {compact ? null : (
-            <CliModeTag mode={vm.resolved_cli_mode} inherited={!vm.cli_mode} />
+            <CliModeTag mode={driver.mode} inherited={driver.inherited} />
           )}
           {tier.label && tier.label !== '—' ? (
             <span
@@ -94,14 +95,14 @@ export function VmAccountIdentity({
       </div>
       <div
         className='flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground'
-        title={`推理驱动：Claude Code CLI${vm.resolved_cli_mode ? ` · ${cliModeShort(vm.resolved_cli_mode)}` : ''} · ${meta}`}
+        title={`推理驱动：${driver.title} · ${meta}`}
       >
         <span className='min-w-0 truncate'>{meta}</span>
         {/* 小卡第一行放不下槽位号 + 活跃 + 驱动 + 套餐，驱动标签放到这一行。 */}
         {compact ? (
           <CliModeTag
-            mode={vm.resolved_cli_mode}
-            inherited={!vm.cli_mode}
+            mode={driver.mode}
+            inherited={driver.inherited}
             className='ms-auto'
           />
         ) : null}

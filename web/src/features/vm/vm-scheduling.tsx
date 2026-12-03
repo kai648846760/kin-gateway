@@ -5,7 +5,7 @@ import { SlidersHorizontal } from 'lucide-react'
 import { toast } from 'sonner'
 import { patchVm, type VmPatch } from '@/lib/api'
 import { cn } from '@/lib/utils'
-import { isCodexVm } from '@/lib/vm-kind'
+import { isCodexVm, vmKindOf } from '@/lib/vm-kind'
 import { seatTitle } from '@/lib/vm-status'
 import { Button } from '@/components/ui/button'
 import {
@@ -262,7 +262,8 @@ function patchOf(vm: Vm, draft: Draft): VmPatch {
         }
       : null
   }
-  if (!isCodexVm(vm)) {
+  // 5h / 7d 配额闸只对 Claude 账号有意义
+  if (vmKindOf(vm) === 'claude') {
     const next: VmQuotaOverride = {}
     for (const { key } of QUOTA_FIELDS) {
       const k = draft.quota[key]
@@ -344,6 +345,7 @@ export function VmSchedulingBlock({
   rpm?: { n: number; max: number } | null
 }) {
   const codex = isCodexVm(vm)
+  const claude = vmKindOf(vm) === 'claude'
   const inherited = vm.scheduling_inherited
   const inf = conc?.inf ?? (Number(vm.inflight) || 0)
   const concMax = conc?.max ?? Number(vm.max_concurrency ?? 0)
@@ -510,7 +512,8 @@ export function VmSchedulingBlock({
               : '跟随全局：24h 接单'
           }
         />
-        {codex || !policy
+        {/* 5h / 7d 配额闸只对 Claude 账号有意义：Codex 只看 7 天，Antigravity 按模型组计 */}
+        {!claude || !policy
           ? null
           : QUOTA_FIELDS.map(({ key, label }) => (
               <Tile
@@ -584,6 +587,7 @@ export function VmSchedulingEditor({ vm }: { vm: Vm }) {
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState(() => draftOf(vm))
   const codex = isCodexVm(vm)
+  const claude = vmKindOf(vm) === 'claude'
   const inherited = vm.scheduling_inherited
   const quotaBase = vm.quota_inherited
 
@@ -987,7 +991,8 @@ export function VmSchedulingEditor({ vm }: { vm: Vm }) {
               </KnobRow>
             </section>
 
-            {codex || !quotaBase ? null : (
+            {/* 5h / 7d 配额闸只对 Claude 账号有意义 */}
+            {!claude || !quotaBase ? null : (
               <section className='space-y-2'>
                 <h4 className='text-xs font-medium text-muted-foreground'>
                   配额闸

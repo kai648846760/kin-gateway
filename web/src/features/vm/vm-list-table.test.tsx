@@ -148,3 +148,69 @@ describe('VM list summary and toggles', () => {
     expect(html).toContain('data-pin="false"')
   })
 })
+
+describe('quota columns per slot kind', () => {
+  const table = (vms: Vm[]) =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <VmTable vms={vms} />
+      </QueryClientProvider>,
+    )
+
+  it('drops the 5H column when no Claude slot is listed and tags the agent driver', () => {
+    const html = table([
+      {
+        id: 'vm-02',
+        platform: 'openai',
+        family: 'codex',
+        agent: 'codex',
+        agent_driver: 'api',
+        resolved_cli_mode: 'interactive',
+        has_token: true,
+        codex_usage: {
+          windows: [
+            { id: '5h', used_percent: 80, window_minutes: 300 },
+            { id: '7d', used_percent: 30, window_minutes: 10080 },
+          ],
+        },
+      },
+    ])
+    expect(html).not.toContain('>5H<')
+    expect(html).toContain('>7D<')
+    expect(html).toContain('7D 用量 30%')
+    expect(html).not.toContain('80%')
+    expect(html).toContain('data-cli-mode="API"')
+    expect(html).not.toContain('data-cli-mode="TUI"')
+  })
+
+  it('shows the busiest weekly Antigravity model group in the 7D column', () => {
+    const html = table([
+      {
+        id: 'vm-03',
+        platform: 'google',
+        family: 'agy',
+        agent: 'agy',
+        has_token: true,
+        agy_quota: {
+          groups: [
+            { id: 'g1', label: 'Gemini', used_percent: 70, window_minutes: 10080 },
+            { id: 'g2', label: 'Other', used_percent: 40, window_minutes: 10080 },
+          ],
+        },
+      },
+    ])
+    expect(html).not.toContain('>5H<')
+    expect(html).toContain('Gemini 用量 70%')
+    expect(html).not.toContain('不适用')
+  })
+
+  it('keeps the 5H column for Claude and leaves Codex rows blank there', () => {
+    const html = table([
+      { id: 'vm-01', platform: 'anthropic', has_token: true },
+      { id: 'vm-02', platform: 'openai', family: 'codex', has_token: true },
+    ])
+    expect(html).toContain('>5H<')
+    // Claude: 5H + 7D unprobed; Codex: 7D only
+    expect(html.match(/未探测/g)).toHaveLength(3)
+  })
+})

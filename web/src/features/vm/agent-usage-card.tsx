@@ -45,7 +45,7 @@ function useRefresh(vm: Vm) {
 
 /**
  * Codex / Antigravity 槽的额度，各自的展示方式：
- * - Codex：账号有的窗口（有的只有每周，没有 5 小时）、积分余额、重置卡；
+ * - Codex：7 天窗口（不显示 5 小时窗口）、积分余额、重置卡；
  *   每几分钟用槽内 CLI 的登录读一次 ChatGPT 用量，请求后也从回答里更新。
  * - Antigravity：`agy /usage` 的模型组额度（Gemini / Claude & GPT…，每周）。
  */
@@ -53,8 +53,12 @@ export function AgentUsageCard({ vm }: { vm: Vm }) {
   const kind = vmKindOf(vm)
   const perms = useVmPerms()
   const refresh = useRefresh(vm)
+  // Codex 只看 7 天窗口：5 小时窗口不显示
   const codexWindows = (vm.codex_usage?.windows || []).filter(
-    (w) => w.used_percent != null
+    (w) =>
+      w.used_percent != null &&
+      w.id !== '5h' &&
+      Number(w.window_minutes) !== 300
   )
   const groups = vm.agy_quota?.groups || []
   const balance = formatCodexCreditBalance(vm.codex_credits?.balance)

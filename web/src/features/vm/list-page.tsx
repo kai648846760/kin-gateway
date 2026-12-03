@@ -11,6 +11,7 @@ import {
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import { isAgentCliVm } from '@/lib/vm-kind'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -60,6 +61,7 @@ import {
   type VmKindFilter,
   type VmSortKey,
 } from '@/features/vm/vm-table'
+import { slotDriverOf } from '@/features/wrap/cli-mode'
 import { resetNotice } from './reset-start-copy'
 
 const SORT_CHIPS = [
@@ -435,7 +437,9 @@ export function VmListPage() {
                 </span>
               </p>
               <p className='mt-2'>
-                本地槽和集群槽都换成当前 Claude Code CLI 驱动与 Go 遥测的容器。
+                {isAgentCliVm(resetTarget)
+                  ? `本地槽和集群槽都换成当前镜像的容器，槽内运行 ${slotDriverOf(resetTarget).cli}。`
+                  : '本地槽和集群槽都换成当前 Claude Code CLI 驱动与 Go 遥测的容器。'}
               </p>
             </>
           ) : (

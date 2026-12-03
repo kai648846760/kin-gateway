@@ -891,7 +891,8 @@ function responsesToClaude(body, opts) {
   }
   const caps = getCapabilities(out.model)
   const normalizedEffort = typeof requestedEffort === 'string' ? requestedEffort.trim() : requestedEffort
-  const effort = normalizedEffort === 'minimal' ? 'low' : normalizedEffort
+  // ultra 是 Codex 在 max 之上的一档；Claude 到 max 为止
+  const effort = normalizedEffort === 'minimal' ? 'low' : normalizedEffort === 'ultra' ? 'max' : normalizedEffort
   if (effort != null && !['none', 'off', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) {
     invalidResponses('reasoning.effort', 'unsupported reasoning effort')
   }

@@ -51,6 +51,38 @@ export function automaticScheduleLevel(resetAt, now = Date.now()) {
   return Math.max(MIN_LEVEL, Math.min(MAX_AUTO_LEVEL, MAX_AUTO_LEVEL - fullDaysRemaining))
 }
 
+/**
+ * Reset proximity inside one level: with `reset_priority` on, the account
+ * whose weekly (7D) window resets soonest is used first, then the next, and
+ * so on. The day-sized levels above only rank by whole days, so accounts that
+ * reset on the same day used to be spread evenly between. Values are epoch ms;
+ * an unknown reset goes after every known one. 0 when off or equal.
+ */
+export function compareResetProximity(leftMs, rightMs) {
+  if (!resetPriorityEnabled) return 0
+  const l = Number.isFinite(leftMs) ? leftMs : Infinity
+  const r = Number.isFinite(rightMs) ? rightMs : Infinity
+  return l === r ? 0 : l < r ? -1 : 1
+}
+
+/** Candidates whose weekly window resets soonest (all of them when off or none is known). */
+export function soonestResetCandidates(candidates, resetOf = (candidate) => candidate.resetAt) {
+  if (!resetPriorityEnabled || candidates.length < 2) return candidates
+  let soonest = Infinity
+  for (const candidate of candidates) {
+    const ms = resetOf(candidate)
+    if (Number.isFinite(ms) && ms < soonest) soonest = ms
+  }
+  if (!Number.isFinite(soonest)) return candidates
+  return candidates.filter((candidate) => resetOf(candidate) === soonest)
+}
+
+/** Epoch ms of the account's weekly reset, or null. */
+export function weeklyResetMs(unified = {}, now = Date.now()) {
+  const ms = parseResetMs(weeklyResetAt(unified, now))
+  return Number.isFinite(ms) ? ms : null
+}
+
 export function weeklyResetAt(unified = {}, now = Date.now()) {
   const header = headerWindowOrEmpty(unified, '7d', { now })
   const headerReset = header.reset ?? header.resets_at ?? null

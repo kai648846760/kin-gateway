@@ -171,21 +171,19 @@ export function formatOpenaiQuotaRefreshToast(
   if (!data) return '已刷新额度和积分'
   const parts: string[] = []
 
+  // Codex 只看 7 天窗口：5 小时窗口不写进提示。
   const quotaBits: string[] = []
   const windows = Array.isArray(data.windows) ? data.windows : []
   for (const w of windows) {
     if (w?.used_percent == null || !Number.isFinite(Number(w.used_percent)))
       continue
+    if (w.id === '5h' || Number(w.window_minutes) === 300) continue
     const tag = String(w.label || w.id || '').trim()
     if (!tag) continue
     quotaBits.push(`${tag} ${Math.round(Number(w.used_percent))}%`)
   }
   if (!quotaBits.length) {
-    const u5 = data.quota?.utilization_5h
     const u7 = data.quota?.utilization_7d
-    if (u5 != null && Number.isFinite(Number(u5))) {
-      quotaBits.push(`5h ${Math.round(Number(u5) * 100)}%`)
-    }
     if (u7 != null && Number.isFinite(Number(u7))) {
       quotaBits.push(`7d ${Math.round(Number(u7) * 100)}%`)
     }

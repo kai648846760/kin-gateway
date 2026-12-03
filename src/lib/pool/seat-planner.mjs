@@ -21,6 +21,8 @@
  * as taken and cannot jump the queue.
  */
 
+import { compareResetProximity } from './credential-weight.mjs'
+
 export const SEAT_STRATEGIES = Object.freeze(['balanced', 'fill'])
 
 /** Float slack so a headroom exactly on the reserve line still opens. */
@@ -63,6 +65,9 @@ export function rankSeatCandidates(candidates, { strategy = 'balanced', openOf }
   return [...candidates].sort((left, right) => {
     const priority = (Number(right.priority) || 0) - (Number(left.priority) || 0)
     if (priority) return priority
+    // 临近重置优先 inside one level: the soonest 7D reset first
+    const reset = compareResetProximity(left.resetAt, right.resetAt)
+    if (reset) return reset
     const lo = occupancy(openOf(left.vmId), left.seatCap)
     const ro = occupancy(openOf(right.vmId), right.seatCap)
     if (lo !== ro) return fill ? ro - lo : lo - ro

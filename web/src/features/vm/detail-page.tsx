@@ -106,6 +106,7 @@ import {
   vmDetailTabs,
 } from '@/features/vm/vm-perms'
 import { VmTestSchedule } from '@/features/vm/vm-test-schedule'
+import { slotDriverOf } from '@/features/wrap/cli-mode'
 import { resetNotice } from './reset-start-copy'
 
 function postVm<T = unknown>(id: string, path: string, body?: unknown) {
@@ -781,7 +782,9 @@ function VmDetailBody({
                 {id}
               </p>
               <p className='mt-2'>
-                本地槽和集群槽都换成当前 Claude Code CLI 驱动与 Go 遥测的容器。
+                {isAgentCliVm(vm)
+                  ? `本地槽和集群槽都换成当前镜像的容器，槽内运行 ${slotDriverOf(vm).cli}。`
+                  : '本地槽和集群槽都换成当前 Claude Code CLI 驱动与 Go 遥测的容器。'}
               </p>
             </>
           }

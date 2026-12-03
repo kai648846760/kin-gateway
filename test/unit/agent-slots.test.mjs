@@ -556,6 +556,40 @@ test('a model agy does not know on a slot: its list is read again and another sl
   assert.match(none.replied.payload.error.message, /this account has no model/)
 })
 
+// agy 1.5.20 holds the message back ("Eligibility check failed: … not
+// currently available in your location"): the slot answers 403
+// account_ineligible at once, leaves scheduling, and another slot answers.
+test('a slot whose account Antigravity refused leaves scheduling; the request moves on', async (t) => {
+  const marked = []
+  const refused = {
+    ok: false,
+    status: 403,
+    body: {
+      type: 'error',
+      error: {
+        type: 'permission_error',
+        code: 'account_ineligible',
+        message: 'Antigravity 拒绝了该槽位的账号（Eligibility check failed: not currently available in your location）',
+      },
+    },
+    headers: {},
+  }
+  const ok = { ok: true, status: 200, body: { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }] }, headers: {} }
+  const seen = []
+  const { replied } = await runAgent(t, {
+    protocol: 'anthropic.messages',
+    body: { model: 'gemini-3.1-pro-low', max_tokens: 10, messages: [{ role: 'user', content: 'hi' }] },
+    vms: agyVms,
+    ops: { markUnschedulable: (_root, id, reason, detail) => marked.push([id, reason, detail.message]) },
+    worker: async (opts) => (seen.push(opts.exec.vmId), seen.length === 1 ? refused : ok),
+  })
+  assert.equal(replied.status, 200)
+  assert.equal(seen.length, 2)
+  assert.deepEqual(marked, [[seen[0], 'account_ineligible', refused.body.error.message]])
+  const parked = { platform: 'google', status: 'running', has_token: true, schedulable: false }
+  assert.equal(agentSlotBlock({ ...parked, unschedulable: { reason: 'account_ineligible' } }), 'unschedulable')
+})
+
 test('a streamed turn that waits keeps the caller connection alive and may still move to another slot', async (t) => {
   const failed = { ok: false, status: 502, body: { type: 'error', error: { code: 'native_cli_error', message: 'boom' } }, headers: {} }
   const seen = []
@@ -616,4 +650,57 @@ test('Codex and Antigravity slots are sized by their CLI, not by Claude Code', a
   assert.equal(slotsForLimits({ memoryMiB: 2048, pids: 448, agent: 'agy' }), 6)
   // a Claude slot of the same 1 GiB holds 2
   assert.equal(effectiveSlotCount({ id: 'vm-y', machine: { memory: '1g', pids_limit: 448 }, claude: {} }), 2)
+})
+
+// Codex / Antigravity slots line up as the Claude pool does: the slot set as
+// active, the level (manual, or nearer the reset), then inside a level the
+// soonest reset (Codex's 7D window, the model's agy quota group); the
+// conversation's bound slot keeps its CLI.
+test('agent slots: active first, then level, then the soonest reset; the bound slot stays first', async (t) => {
+  const { setActiveVmResolver, setResetPriorityEnabled } = await import('../../src/lib/pool/credential-weight.mjs')
+  t.after(() => {
+    setActiveVmResolver(null)
+    setResetPriorityEnabled(true)
+  })
+  const hours = (h) => new Date(Date.now() + h * 3600_000).toISOString()
+  const codex = (id, reset7d, extra = {}) => ({
+    id,
+    platform: 'openai',
+    status: 'running',
+    has_token: true,
+    reset_7d: reset7d,
+    ...extra,
+  })
+  const vms = [codex('far', hours(40)), codex('none', null), codex('soon', hours(30)), codex('later', hours(35))]
+  const order = (opts = {}) => orderAgentSlots(vms, { agent: 'codex', ...opts }).ids
+  assert.deepEqual(order(), ['soon', 'later', 'far', 'none'])
+  // a manual level outranks the reset
+  vms[1].schedule_level_manual = 9
+  assert.deepEqual(order(), ['none', 'soon', 'later', 'far'])
+  // the active slot outranks every level
+  setActiveVmResolver(() => 'far')
+  assert.deepEqual(order(), ['far', 'none', 'soon', 'later'])
+  assert.deepEqual(order({ boundVmId: 'later' }), ['later', 'far', 'none', 'soon'])
+  setActiveVmResolver(null)
+  delete vms[1].schedule_level_manual
+  // 临近重置优先 off: the least busy, as before
+  setResetPriorityEnabled(false)
+  assert.equal(new Set(order()).size, 4)
+
+  setResetPriorityEnabled(true)
+  const agy = (id, geminiReset, claudeReset) => ({
+    id,
+    platform: 'google',
+    status: 'running',
+    has_token: true,
+    agy_quota: {
+      groups: [
+        { name: 'Gemini models', used_percent: 10, reset_at: geminiReset },
+        { name: 'Claude and GPT models', used_percent: 10, reset_at: claudeReset },
+      ],
+    },
+  })
+  const slots = [agy('g1', hours(5), hours(1)), agy('g2', hours(2), hours(4))]
+  assert.deepEqual(orderAgentSlots(slots, { agent: 'agy', model: 'gemini-3.1-pro-low' }).ids, ['g2', 'g1'])
+  assert.deepEqual(orderAgentSlots(slots, { agent: 'agy', model: 'agy/claude-opus-5-5' }).ids, ['g1', 'g2'])
 })

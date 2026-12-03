@@ -167,6 +167,7 @@ const SUMMARY_COLUMNS = [
   'vm_owner_user_id',
   'image_model',
   'image_usage',
+  'usage_calls',
   'image_input_tokens',
   'image_output_tokens',
   'image_cost',
@@ -765,6 +766,8 @@ export class UsageLogsRepo {
       web_search_requests: row.web_search_requests,
       service_tier: row.service_tier,
       speed: row.speed,
+      // 逐次调用的用量（JSON）；calculateCost 自己解析，坏数据按整轮计价
+      calls: row.usage_calls || null,
     }
   }
 
@@ -886,7 +889,7 @@ export class UsageLogsRepo {
       SELECT id, created_at, model, upstream_model, requested_model,
              input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
              cache_creation_5m_tokens, cache_creation_1h_tokens, web_search_requests,
-             rate_multiplier, service_tier, speed, protocol, image_model, image_usage,
+             rate_multiplier, service_tier, speed, protocol, image_model, image_usage, usage_calls,
              input_cost, output_cost, cache_read_cost, cache_creation_cost, web_search_cost,
              image_cost, total_cost, pricing_model, price_source, price_version, long_context
       FROM usage_logs
@@ -907,7 +910,7 @@ export class UsageLogsRepo {
         SELECT id, created_at, model, upstream_model, requested_model,
                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
                cache_creation_5m_tokens, cache_creation_1h_tokens, web_search_requests,
-               rate_multiplier, service_tier, speed, protocol, image_model, image_usage,
+               rate_multiplier, service_tier, speed, protocol, image_model, image_usage, usage_calls,
                input_cost, output_cost, cache_read_cost, cache_creation_cost, web_search_cost,
                image_cost, total_cost, pricing_model, price_source, price_version, long_context
         FROM usage_logs ${where}
@@ -935,7 +938,7 @@ export class UsageLogsRepo {
       SELECT rowid AS _rowid, id, created_at, model, upstream_model, requested_model,
              input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
              cache_creation_5m_tokens, cache_creation_1h_tokens, web_search_requests,
-             rate_multiplier, service_tier, speed, protocol, image_model, image_usage,
+             rate_multiplier, service_tier, speed, protocol, image_model, image_usage, usage_calls,
              input_cost, output_cost, cache_read_cost, cache_creation_cost, web_search_cost,
              image_cost, total_cost, pricing_model, price_source, price_version, long_context
       FROM usage_logs ${where}

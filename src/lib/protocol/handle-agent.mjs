@@ -10,7 +10,14 @@
  */
 import crypto from 'node:crypto'
 import { queueKeepaliveDelayMs, resolveStreamIdleTimeoutMs } from '../core/config.mjs'
-import { agyQuotaExhaustedUntil, persistAgyPlan, refreshAgyModels } from '../vm/agy-quota.mjs'
+import { agyGroupFor, agyQuotaExhaustedUntil, persistAgyPlan, refreshAgyModels } from '../vm/agy-quota.mjs'
+import {
+  ACTIVE_SCHEDULE_LEVEL,
+  compareResetProximity,
+  isActiveVm,
+  resolveCredentialScheduleLevel,
+} from '../pool/credential-weight.mjs'
+import { parseResetMs } from '../pool/quota-window.mjs'
 import {
   toClaudeMessages,
   isClientStream,
@@ -24,13 +31,13 @@ import {
   createResponsesStreamState,
   claudeSSELineToResponsesEvents,
 } from './convert.mjs'
-import { getVm, listVms, persistCodexUsage } from '../vm/vm-registry.mjs'
+import { getVm, listVms, markUnschedulable, persistCodexUsage } from '../vm/vm-registry.mjs'
 import { normalizeVmKind } from '../vm/vm-kind.mjs'
 import { slotExec } from '../vm/slot-runtime.mjs'
 import { keyAllowsVm, keyScopeFromRequest } from '../admin/key-scope.mjs'
 import { ownerScopeFromRequest, pinnedVmIdFromRequest, vmMatchesOwnerScope } from '../admin/resource-owner.mjs'
 import { extractCallerSession } from '../identity/identity-rewrite.mjs'
-import { sessionIdForLog } from './log-fields.mjs'
+import { firstNonEmptyEffort, isEmptyEffortValue, sessionIdForLog } from './log-fields.mjs'
 import { streamGoWorker } from '../transport/go-worker-client.mjs'
 import { ensureRustKernel } from '../transport/rust-kernel-supervisor.mjs'
 import { createDownstreamKeepalive } from './stream-keepalive.mjs'
@@ -40,6 +47,8 @@ const STICKY_PLATFORM = { codex: 'openai', agy: 'google' }
 const MAX_ATTEMPTS = 3
 /** The slot CLI's answer to a model its account does not have (agent-tui, agy -p). */
 const MODEL_NOT_SUPPORTED = 'model_not_supported'
+/** Antigravity refused the slot's account (agy's eligibility check; agent-tui and agy -p). */
+const ACCOUNT_INELIGIBLE = 'account_ineligible'
 /** How long a hop waits for a slot's `agy models` after agy did not know a model. */
 const MODELS_REFRESH_MS = 30_000
 /** The worker's rate-limit side event: read by the hop, never shown to the caller. */
@@ -65,9 +74,23 @@ export function agentSlotBlock(vm) {
 }
 
 /**
- * Candidate slots in order: a pin alone; else the conversation's bound slot
- * first, then the least busy. Rows are listVms summaries.
+ * 槽位额度下次重置的时间（毫秒）：Codex 取 7D 窗口，Antigravity 取该模型所在额度组；未知为 null。
  */
+export function agentResetMs(vm, model = '', now = Date.now()) {
+  const kind = normalizeVmKind(vm).kind
+  let at = null
+  if (kind === 'codex') at = vm?.reset_7d ?? vm?.codex_usage?.quota?.reset_7d ?? null
+  else if (kind === 'agy') at = agyGroupFor(vm?.agy_quota?.groups || vm?.agy?.quota?.groups, model)?.reset_at ?? null
+  const ms = parseResetMs(at)
+  return Number.isFinite(ms) && ms > now ? ms : null
+}
+
+/** 和 Claude 槽同一套级别：设为活跃 > 手动级别 / 临近重置的自动级别。 */
+export function agentScheduleLevel(vm, resetMs) {
+  if (isActiveVm(vm?.id)) return ACTIVE_SCHEDULE_LEVEL
+  return resolveCredentialScheduleLevel({ manualLevel: vm?.schedule_level_manual ?? null, resetAt: resetMs }).level
+}
+
 /**
  * Whether the slot's account can serve model: its own model list (Codex's
  * catalog cache, agy's `agy models`) when known, and the slot's whitelist.
@@ -109,10 +132,27 @@ export function orderAgentSlots(
     else ready.push(vm)
   }
   if (!ready.length) return { error: Object.keys(blocked).length ? 'no_ready_slot' : 'candidates_exhausted', ids: [], blocked }
+  // The conversation's bound slot first (its CLI holds the conversation), then
+  // as the Claude pool ranks: the slot set as active, the level (manual, or
+  // nearer the reset), the soonest reset inside a level, the least busy.
+  const now = Date.now()
+  const rank = new Map(
+    ready.map((vm) => {
+      const resetMs = agentResetMs(vm, model, now)
+      return [vm.id, { resetMs, level: agentScheduleLevel(vm, resetMs), tie: Math.random() }]
+    }),
+  )
   ready.sort((a, b) => {
     if (a.id === boundVmId) return -1
     if (b.id === boundVmId) return 1
-    return (inflight.get(a.id) || 0) - (inflight.get(b.id) || 0) || Math.random() - 0.5
+    const ra = rank.get(a.id)
+    const rb = rank.get(b.id)
+    return (
+      rb.level - ra.level ||
+      compareResetProximity(ra.resetMs, rb.resetMs) ||
+      (inflight.get(a.id) || 0) - (inflight.get(b.id) || 0) ||
+      ra.tie - rb.tie
+    )
   })
   return { ids: ready.map((vm) => vm.id), blocked }
 }
@@ -130,6 +170,40 @@ export function conversationKey(agent, body = {}) {
 /** 'quota_exhausted' when an Antigravity slot's quota group for the model is used up (agy /usage). */
 export function agentQuotaBlock(vm, model) {
   return normalizeVmKind(vm).kind === 'agy' && agyQuotaExhaustedUntil(vm, model) ? 'quota_exhausted' : ''
+}
+
+const AGENT_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+
+/**
+ * 调用方用 OpenAI 协议点名的思考强度，原样交给 Codex / Antigravity 槽位。
+ * 转成 Claude 请求时它会变成 thinking 预算，worker 再按预算反推档位：max 会被读成
+ * xhigh，ultra 不在预算表里会退回 medium（Responses 协议还会直接 400）。
+ * 所以这里取原值写进 output_config.effort，由 worker 按槽位所用 CLI 的档位处理。
+ */
+export function agentRequestedEffort(protocol, body) {
+  if (!body || typeof body !== 'object') return ''
+  let raw
+  if (protocol === 'openai.chat' || protocol === 'openai.completions') {
+    raw = firstNonEmptyEffort(body.reasoning_effort, body.reasoning?.effort)
+  } else if (protocol === 'openai.responses') {
+    raw = firstNonEmptyEffort(body.reasoning?.effort, body.reasoning_effort)
+    const input = Array.isArray(body.input) ? body.input : Array.isArray(body.messages) ? body.messages : []
+    for (const item of input) {
+      if (item?.type === 'configuration_update' && !isEmptyEffortValue(item.reasoning?.effort)) {
+        raw = item.reasoning.effort
+      }
+    }
+  }
+  const level = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+  return AGENT_EFFORTS.has(level) ? level : ''
+}
+
+/** 把调用方点名的强度写进转换后的请求（关闭思考的请求不动）。 */
+export function withAgentEffort(claudeBody, protocol, body) {
+  const effort = agentRequestedEffort(protocol, body)
+  const thinking = claudeBody?.thinking?.type
+  if (!effort || thinking === 'disabled' || thinking === 'between_tools') return claudeBody
+  return { ...claudeBody, output_config: { ...(claudeBody.output_config || {}), effort } }
 }
 
 /** The family's default effort (推理驱动 page) for a request that names none. */
@@ -253,11 +327,54 @@ function errorCodeOf(result) {
 function usageOf(result) {
   const u = result?.usage || result?.body?.usage || null
   if (!u) return null
-  return {
+  const usage = {
     input_tokens: Number(u.input_tokens) || 0,
     output_tokens: Number(u.output_tokens) || 0,
     cache_read_input_tokens: Number(u.cache_read_input_tokens) || 0,
     cache_creation_input_tokens: Number(u.cache_creation_input_tokens) || 0,
+  }
+  const calls = usageCallsOf(u)
+  if (calls) usage.calls = calls
+  return usage
+}
+
+/**
+ * 一轮里每次上游调用各自的用量（worker 的 usage.kin_calls：[未缓存输入, 缓存读, 输出]）。
+ * Codex / Antigravity 一轮常调用模型多次，长上下文价按单次调用的提示长度判断，
+ * 不能按整轮加总判断。两次以上才有意义，否则 null。
+ */
+export function usageCallsOf(usage) {
+  const raw = usage?.kin_calls
+  if (!Array.isArray(raw) || raw.length < 2) return null
+  const calls = []
+  for (const row of raw) {
+    if (!Array.isArray(row)) return null
+    const [input, cacheRead, output] = row.map((n) => Math.max(0, Number(n) || 0))
+    calls.push({ input_tokens: input, cache_read_input_tokens: cacheRead, output_tokens: output })
+  }
+  return calls
+}
+
+/** 发给 Anthropic 协议调用方前去掉网关内部的 kin_calls。 */
+export function withoutKinCalls(message) {
+  if (!message?.usage || !('kin_calls' in message.usage)) return message
+  const { kin_calls: _, ...usage } = message.usage
+  return { ...message, usage }
+}
+
+export function publicAgentSseLine(line) {
+  const text = String(line)
+  if (!text.includes('"kin_calls"') || !text.startsWith('data:')) return text
+  try {
+    const event = JSON.parse(text.slice(5))
+    let next = event
+    if (event?.usage && 'kin_calls' in event.usage) next = withoutKinCalls(event)
+    if (next?.message?.usage && 'kin_calls' in next.message.usage) {
+      next = { ...next, message: withoutKinCalls(next.message) }
+    }
+    return next === event ? text : `data: ${JSON.stringify(next)}`
+  } catch {
+    return text
   }
 }
 
@@ -319,7 +436,10 @@ export async function handleAgentProtocol({
     logBag.error_message = error.body.error.message || null
     return json(res, error.status || 400, error.body)
   }
-  const claudeBody = withDefaultEffort({ ...converted.claude, model: requestedModel }, routing?.inference?.agents?.[agent])
+  const claudeBody = withDefaultEffort(
+    withAgentEffort({ ...converted.claude, model: requestedModel }, protocol, ctx.body),
+    routing?.inference?.agents?.[agent],
+  )
   const stream = isClientStream(inbound || ctx.body, req.headers) && ctx.body?.stream !== false
   logBag.stream = stream
   stats.requests++
@@ -456,7 +576,8 @@ export async function handleAgentProtocol({
             if (String(line).includes(HEADERS_EVENT)) return
             if (protocol === 'anthropic.messages') {
               if (!res.headersSent) writeSSEHeaders(res)
-              res.write(String(line).endsWith('\n') ? String(line) : String(line) + '\n')
+              const text = publicAgentSseLine(line)
+              res.write(text.endsWith('\n') ? text : text + '\n')
               midEvent = String(line).trim() !== ''
               keepalive?.observeLine(String(line))
               return
@@ -522,6 +643,7 @@ export async function handleAgentProtocol({
         logBag.output_tokens = usage?.output_tokens ?? null
         logBag.cache_read_tokens = usage?.cache_read_input_tokens ?? null
         logBag.cache_creation_tokens = usage?.cache_creation_input_tokens ?? null
+        logBag.usage_calls = usage?.calls || null
         logBag.upstream_model = result.model || requestedModel
         logBag.final_state = result.terminalState || 'verified'
         logBag.stop_reason = result.stopReason || null
@@ -538,7 +660,7 @@ export async function handleAgentProtocol({
           if (protocol !== 'anthropic.messages') res.write('data: [DONE]\n\n')
           return res.end()
         }
-        const message = result.body
+        const message = withoutKinCalls(result.body)
         const output =
           protocol === 'openai.chat'
             ? fromClaudeToOpenAIChat(message, requestedModel, vmId, converted.mode)
@@ -561,6 +683,17 @@ export async function handleAgentProtocol({
         if (!res.headersSent) writeSSEHeaders(res)
         writeSseError(errorBody(protocol, err.status, err.code, err.message))
         return res.end()
+      }
+      if (errorCodeOf(result) === ACCOUNT_INELIGIBLE) {
+        // Google refused the slot's account (agy: "Eligibility check failed",
+        // by the exit's country as a rule): every request there fails the
+        // same way, so the slot leaves scheduling until its proxy is rebound
+        // or an operator turns it on again. The request moves on (403).
+        try {
+          ;(ops.markUnschedulable || markUnschedulable)(projectRoot, vmId, ACCOUNT_INELIGIBLE, {
+            message: String(result?.body?.error?.message || '').slice(0, 300),
+          })
+        } catch {}
       }
       if (errorCodeOf(result) === MODEL_NOT_SUPPORTED) {
         // The slot's account does not have the model (agy says so in its log,

@@ -52,6 +52,9 @@ type agy struct {
 	modelSet     string
 	modelMissing bool
 	modelWaited  bool
+	// ineligible is why Google refused the account, from the log: agy then
+	// sends nothing and waits at its prompt.
+	ineligible string
 }
 
 // agyCapacityTries is how many "no capacity" errors in a row end a turn with
@@ -62,6 +65,9 @@ var (
 	agyCreated      = regexp.MustCompile(`Created conversation ([0-9a-fA-F-]{36})`)
 	agyModelMissing = regexp.MustCompile(`Failed to resolve model flag `)
 	agyModelSet     = regexp.MustCompile(`Propagating selected model override to backend: label="([^"]*)"`)
+	// agy logs, as it holds the message back: "Not sending user message:
+	// Eligibility check failed: Your current account is not eligible …"
+	agyNotSent = regexp.MustCompile(`(?:Not sending user message|SendUserMessage failed)[^:]*: (?:send failed; already reported to the user: )?((?i:eligibility check failed).*)`)
 )
 
 // agyBundledSkills are agy's own skills, kept out of a session (the plugin's
@@ -158,6 +164,9 @@ func agyEffort(e string) string {
 		return strings.ToLower(strings.TrimSpace(e))
 	case "minimal", "none":
 		return "low"
+	case "ultra":
+		// Codex's level above max; agy's levels stop at max
+		return "max"
 	}
 	return ""
 }
@@ -217,6 +226,9 @@ func (a *agy) readLog() {
 			return
 		}
 		a.logOffset += int64(len(line))
+		if m := agyNotSent.FindStringSubmatch(line); m != nil && a.ineligible == "" {
+			a.ineligible = strings.TrimSpace(m[1])
+		}
 		if m := agyCreated.FindStringSubmatch(line); m != nil && a.convID == "" {
 			a.convID = strings.ToLower(m[1])
 		}
@@ -264,10 +276,13 @@ func (a *agy) conversation() string {
 // its account does not list (logging "Failed to resolve model flag"), and
 // the answer would be billed as the model asked for.
 func (a *agy) guard(string) error {
+	a.readLog()
+	if a.ineligible != "" {
+		return &statusError{status: 403, msg: agyIneligibleMessage(a.ineligible), code: CodeAccountIneligible}
+	}
 	if a.model == "" {
 		return nil
 	}
-	a.readLog()
 	if !a.modelWaited {
 		// agy resolves the flag a moment after its prompt is up
 		a.modelWaited = true
@@ -497,9 +512,9 @@ func agyTurn(rows []agyRow, readyFor time.Duration) *turnResult {
 			if r.Model != "" {
 				res.model = r.Model
 			}
-			res.input += count(r.Input)
-			res.cacheRead += count(r.CacheRead)
-			res.output += count(r.Output)
+			if in, cached, out := count(r.Input), count(r.CacheRead), count(r.Output); in+cached+out > 0 {
+				res.addCall(in, cached, out)
+			}
 			noCapacity = 0
 		case strings.Contains(r.Type, "ERROR") || strings.EqualFold(r.Status, "ERROR"):
 			if r.Error != "" {

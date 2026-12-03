@@ -37,7 +37,12 @@ import { isSlotProxyDesynced, readWorkerProxyEndpoint, readWorkerEgressMode } fr
 import { slotAllowsModel } from './slot-model-gate.mjs'
 import { isClaudeVm, normalizeVmKind } from '../vm/vm-kind.mjs'
 import { detectInboundPlatform } from '../protocol/platform-detect.mjs'
-import { effectiveScheduleLevel, setResetPriorityEnabled } from './credential-weight.mjs'
+import {
+  effectiveScheduleLevel,
+  setResetPriorityEnabled,
+  soonestResetCandidates,
+  weeklyResetMs,
+} from './credential-weight.mjs'
 import { PLATFORM_SCOPE, normalizeOwnerId, vmMatchesOwnerScope, vmOwnerId } from '../admin/resource-owner.mjs'
 import { keyAllowsVm } from '../admin/key-scope.mjs'
 import {
@@ -2072,6 +2077,8 @@ export class PoolScheduler extends EventEmitter {
         state,
         model: normalizeModel(model),
         priority: priorityOf(vm, eligibility.account, now),
+        // the weekly (7D) reset: inside one level, the soonest is used first
+        resetAt: weeklyResetMs(eligibility.account?.unified || {}, now),
         weight: weightOf(vm, state),
         inflight,
         maxConcurrency,
@@ -2668,6 +2675,13 @@ export class PoolScheduler extends EventEmitter {
       const preferred = pool.find((candidate) => candidate.vmId === deviceVm && this.isReservable(candidate))
       if (preferred) return { ...preferred, selectionReason: reasonFor('device-affinity') }
     }
+    // 临近重置优先: the account whose 7D window resets soonest takes the
+    // request while it has room (a miss moves on to the next soonest)
+    const soonest = soonestResetCandidates(pool)
+    if (soonest.length === 1 && soonest.length < pool.length) {
+      return { ...soonest[0], selectionReason: reasonFor('reset-soonest') }
+    }
+    pool = soonest
     const minLoad = Math.min(...pool.map((candidate) => candidate.loadRatio))
     pool = pool.filter((candidate) => candidate.loadRatio === minLoad)
     if (pool.every((candidate) => candidate.external)) {
@@ -2716,7 +2730,7 @@ export class PoolScheduler extends EventEmitter {
 
   peekRank(candidates = []) {
     if (!candidates.length) return null
-    let pool = highestPriorityCandidates(candidates)
+    let pool = soonestResetCandidates(highestPriorityCandidates(candidates))
     const minLoad = Math.min(...pool.map((candidate) => candidate.loadRatio))
     pool = pool.filter((candidate) => candidate.loadRatio === minLoad)
     pool.sort((left, right) => left.lastUsedAt - right.lastUsedAt || left.accountId.localeCompare(right.accountId))

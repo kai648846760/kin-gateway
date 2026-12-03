@@ -53,6 +53,14 @@ export function isAgentCliVm(vm: Vm | undefined): boolean {
   return kind === 'agy' || (kind === 'codex' && vm?.codex_driver !== 'kernel')
 }
 
+/**
+ * 只有 Claude 账号有 5 小时额度窗口。Codex 只看 7 天窗口；
+ * Antigravity 按模型组（多为每周）计额度。
+ */
+export function hasFiveHourWindow(vm: Vm | undefined): boolean {
+  return vmKindOf(vm) === 'claude'
+}
+
 export type PlatformLabel = 'Claude' | 'Codex' | 'Antigravity'
 
 export function platformLabel(vm: Vm | undefined): PlatformLabel {

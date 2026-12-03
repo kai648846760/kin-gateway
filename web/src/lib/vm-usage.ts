@@ -3,6 +3,7 @@ import type { WindowEstimate } from '@/types/panel-pricing'
 import type { UsageAccountRow } from '@/types/panel-usage'
 import type { Vm, VmClosedWindow } from '@/types/panel-vm'
 import { fmtNum, fmtUsd } from '@/lib/format'
+import { hasFiveHourWindow } from '@/lib/vm-kind'
 
 function num(v: unknown): number {
   const n = Number(v)
@@ -297,6 +298,19 @@ export function vmCostLedger(
       tokens: vmTotalTokens(vm, accounts),
     },
   ]
+}
+
+/**
+ * 显示用的成本账：没有 5 小时窗口的槽（Codex / Antigravity）去掉 5H 行。
+ * 需要按位置取行的地方仍用 `vmCostLedger`（固定 5H / 7D / 总计三行）。
+ */
+export function vmCostLedgerRows(
+  vm: Vm,
+  accounts?: UsageAccountRow[]
+): VmLedgerRow[] {
+  return vmCostLedger(vm, accounts).filter(
+    (r) => r.key !== '5h' || hasFiveHourWindow(vm)
+  )
 }
 
 export const ESTIMATE_STATUS_ZH: Record<WindowEstimate['status'], string> = {

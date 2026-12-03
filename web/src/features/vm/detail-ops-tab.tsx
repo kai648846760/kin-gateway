@@ -12,6 +12,7 @@ import { VmEnvironmentCard } from '@/features/vm/environment-card'
 import { NodeChip } from '@/features/vm/node-chip'
 import { VmPhysicalFeaturesCard } from '@/features/vm/physical-features-card'
 import { VmShellCard } from '@/features/vm/vm-shell-card'
+import { slotDriverOf } from '@/features/wrap/cli-mode'
 
 type VmOpsTabProps = {
   vm: Vm
@@ -60,13 +61,7 @@ export function VmOpsTab(props: VmOpsTabProps) {
             <CardTitle className='text-sm'>推理驱动</CardTitle>
           </CardHeader>
           <CardContent className='space-y-1 pt-0 text-sm'>
-            <div className='font-medium'>
-              {vm.agent_driver === 'api'
-                ? 'API 模式'
-                : vm.agent_driver === 'print'
-                  ? 'CLI 模式'
-                  : 'TUI 模式'}
-            </div>
+            <div className='font-medium'>{slotDriverOf(vm).title}</div>
             <p className='text-xs text-muted-foreground'>
               所有 {platformLabel(vm)} 槽位共用一个设置，在
               <Link to='/wrap' className='mx-1 underline underline-offset-4'>

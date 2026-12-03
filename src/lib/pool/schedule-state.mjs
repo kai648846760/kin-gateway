@@ -30,6 +30,8 @@ const UNSCHEDULABLE_REASONS = Object.freeze({
   proxy_desynced: '代理失配',
   runtime_start_failed: '启动失败',
   circuit_escalated: '熔断升级',
+  // Antigravity: Google refused the account (as a rule by the exit's country)
+  account_ineligible: '资格被拒',
   legacy_unknown: '待确认',
   vm_stopped: '已关机',
   vm_dead: '进程已退出',

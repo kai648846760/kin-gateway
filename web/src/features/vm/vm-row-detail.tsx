@@ -12,6 +12,7 @@ import {
   SLOT_BG,
   SLOT_LABEL,
 } from '@/lib/vm-health'
+import { hasFiveHourWindow } from '@/lib/vm-kind'
 import {
   usageAccountForVm,
   vmCacheHitPct,
@@ -332,12 +333,17 @@ function CostCard({ vm, accounts }: { vm: Vm; accounts?: UsageAccountRow[] }) {
       tokens: today.tok,
       cost: today.today,
     },
-    {
-      label: '5H',
-      req: Number(acc.window_5h_requests ?? 0) || null,
-      tokens: ledger[0].tokens,
-      cost: ledger[0].cost,
-    },
+    // Codex / Antigravity 没有 5 小时窗口，不列 5H。
+    ...(hasFiveHourWindow(vm)
+      ? [
+          {
+            label: '5H',
+            req: Number(acc.window_5h_requests ?? 0) || null,
+            tokens: ledger[0].tokens,
+            cost: ledger[0].cost,
+          },
+        ]
+      : []),
     {
       label: '7 天额度窗口',
       req: week.req || null,

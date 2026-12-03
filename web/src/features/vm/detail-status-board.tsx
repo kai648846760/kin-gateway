@@ -13,7 +13,12 @@ import {
   type RpmInfo,
   type VmCostSummary,
 } from '@/lib/quota-time'
-import { isAgentCliVm, isAgyVm, isCodexVm } from '@/lib/vm-kind'
+import {
+  hasFiveHourWindow,
+  isAgentCliVm,
+  isAgyVm,
+  isCodexVm,
+} from '@/lib/vm-kind'
 import {
   accountStatus,
   accountUsable,
@@ -36,7 +41,6 @@ import { StatusMark } from '@/components/status-mark'
 import { ActiveUsageAction } from '@/features/vm/active-usage-action'
 import { ClaudeResetActions } from '@/features/vm/claude-reset-actions'
 import { CodexKernelHealthFields } from '@/features/vm/codex-kernel-health-card'
-import { kernelRouteLabel } from '@/features/vm/dataplane-contract'
 import { CircuitField } from '@/features/vm/detail-circuit-field'
 import {
   Field,
@@ -54,6 +58,7 @@ import { RuntimeChip } from '@/features/vm/runtime-chip'
 import { ClaudeQuotaObservations } from '@/features/vm/usage-windows'
 import { VmMemoryBlock } from '@/features/vm/vm-memory-block'
 import { VmSchedulingBlock } from '@/features/vm/vm-scheduling'
+import { slotDriverOf } from '@/features/wrap/cli-mode'
 import { telemetryEnabled } from './telemetry-policy'
 import { telemetryStatusLabel } from './telemetry-status'
 
@@ -210,6 +215,8 @@ export function VmStatusBoard(props: Props) {
   const hostKernel = isCodexVm(vm) && vm.codex_driver === 'kernel'
   // Codex / Antigravity on their own CLI in the slot
   const agentCli = isAgentCliVm(vm)
+  // only Claude accounts have a 5-hour window
+  const fiveHour = hasFiveHourWindow(vm)
   const reset5 = acc.reset_5h ?? vm.reset_5h
   const reset7 = acc.reset_7d ?? vm.reset_7d
   const cost5 = money(acc.window_5h_cost ?? vm.window_5h_cost ?? cost.w)
@@ -229,8 +236,9 @@ export function VmStatusBoard(props: Props) {
   const spend7 = formatWindowSpend(cost7, vm.estimate_7d)
   const telemetry = kernel?.telemetry
   const topology = kernel?.process_topology
-  const route = kernelRouteLabel(vm.resolved_dataplane)
-  const rust = wrapHealthLabel(kernel?.rust_health, route, { agentCli })
+  // 槽内跑的 CLI：Claude Code CLI / Codex CLI / Antigravity CLI
+  const driver = slotDriverOf(vm)
+  const rust = wrapHealthLabel(kernel?.rust_health, driver.cli, { agentCli })
 
   return (
     <section className='rounded-lg border bg-card'>
@@ -292,7 +300,10 @@ export function VmStatusBoard(props: Props) {
                       <span>{String(vm.kernel || '—')}</span>
                       <RuntimeChip vm={vm} />
                     </div>
-                    <KernelFeatTags kernel={vm.kernel} />
+                    <KernelFeatTags
+                      kernel={vm.kernel}
+                      cli={agentCli ? driver.cli : undefined}
+                    />
                   </div>
                 </Field>
                 <Field label='Worker' compact>
@@ -325,22 +336,8 @@ export function VmStatusBoard(props: Props) {
             {isAgyVm(vm) ? (
               <AgyQuotaPanel vm={vm} />
             ) : isCodexVm(vm) ? (
-              <>
-                <OpenaiQuotaPanel
-                  vm={vm}
-                  u5={u5}
-                  u7={u7}
-                  now={now}
-                  cost5={cost5}
-                  cost7={cost7}
-                />
-                {/* 上个 5H 只对有 5 小时窗口的账号有意义 */}
-                {vm.codex_usage?.windows?.some(
-                  (w) => w.id === '5h' && w.used_percent != null
-                ) ? (
-                  <PrevWindowMeter w={billing?.prev_window_5h} />
-                ) : null}
-              </>
+              // Codex 只看 7 天窗口，不显示 5H 与上个 5H
+              <OpenaiQuotaPanel vm={vm} u7={u7} now={now} cost7={cost7} />
             ) : (
               <>
                 <Meter
@@ -412,10 +409,10 @@ export function VmStatusBoard(props: Props) {
             </div>
             <div>
               <div className='text-xs text-muted-foreground'>
-                {agentCli ? '7 天' : '5h 窗口'}
+                {fiveHour ? '5h 窗口' : '7 天'}
               </div>
               <div className='mt-0.5 text-lg font-semibold tabular-nums'>
-                {fmtUsd(agentCli ? cost7 : cost.w, 2)}
+                {fmtUsd(fiveHour ? cost.w : cost7, 2)}
               </div>
               <div className='text-[11px] text-muted-foreground'>
                 {fmtNum(cost.tok)} tok
@@ -450,7 +447,7 @@ export function VmStatusBoard(props: Props) {
                   {rust}
                 </Field>
                 <Field label='推理驱动' compact>
-                  {agentDriverLabel(vm)}
+                  {driver.title}
                 </Field>
               </>
             ) : (
@@ -459,7 +456,7 @@ export function VmStatusBoard(props: Props) {
                   {rust}
                 </Field>
                 <Field label='推理驱动' compact>
-                  {kernelRouteLabel(vm.resolved_dataplane)}
+                  {driver.cli}
                 </Field>
                 <Field label='拓扑' compact>
                   {topologyLabel(topology)}
@@ -485,16 +482,4 @@ function fablePct(vm: Vm): number | null {
   const raw = vm.utilization_7d_fable
   if (raw == null || !Number.isFinite(Number(raw))) return null
   return Math.max(0, Math.min(100, Number(raw) * 100))
-}
-
-/** Codex / Antigravity：这一类槽位现在的推理驱动（推理驱动页的设置）。 */
-function agentDriverLabel(vm: Vm): string {
-  switch (vm.agent_driver) {
-    case 'api':
-      return 'API 模式（直连 Codex 接口）'
-    case 'print':
-      return 'CLI 模式（agy -p）'
-    default:
-      return 'TUI 模式（CLI 交互界面）'
-  }
 }

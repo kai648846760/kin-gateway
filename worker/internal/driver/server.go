@@ -806,6 +806,9 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	effort, thinkOff := thinkingOptions(payload)
+	if level := agentEffort(payload); agent != "" && level != "" {
+		effort = level
+	}
 	policy := s.currentPolicy()
 	cacheTTL := normalizeCacheTTL(envelope.CacheTTL)
 	if cacheTTL == "" {
