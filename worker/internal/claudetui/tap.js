@@ -94,6 +94,15 @@
   // calls are the side requests' replies, with the usage each reported
   // (read), for the helper to tell as the CLI's own calls
   const calls = [];
+  // written is how many of calls have reached the file
+  let written = 0;
+  const flushCall = () => {
+    if (written >= calls.length) return;
+    try {
+      fs.appendFileSync(callsFile, JSON.stringify(calls[written]) + "\n");
+      written++;
+    } catch {}
+  };
   // StartValueMax (tap.go)
   const envValueMax = 16384;
   // body is a request's body with the guard file's safeguards and effort:
@@ -214,7 +223,13 @@
     } catch (err) {
       put({ s, end: "cut" });
     }
-    if (side) calls.push({ class: side.class, path: side.path, usage, ended: "done" });
+    if (side) {
+      calls.push({ class: side.class, path: side.path, usage, ended: "done" });
+      // written as its reply ends: a -p run's turn is over at its result,
+      // which comes before the process exits, and the worker reads the
+      // file then
+      flushCall();
+    }
   };
   class FetchSession extends Real {
     async fetch(input, init) {
@@ -272,20 +287,12 @@
   // goes in, one a line, as each reply ends: the helper reads it at the
   // end of a turn and the process's end, and the worker reports it
   if (callsFile) {
-    let written = 0;
     // one line at a time, so the reader never sees half a line; the worker
-    // removes the file once it has read it, and the next line makes a new
-    // one, so a side call is never lost to that
-    const flushOne = () => {
-      if (written >= calls.length) return;
-      try {
-        fs.appendFileSync(callsFile, JSON.stringify(calls[written]) + "\n");
-        written++;
-      } catch {}
-    };
-    setInterval(flushOne, 200).unref?.();
+    // takes the file away once it has read it, and the next line makes a
+    // new one, so a side call is never lost to that
+    setInterval(flushCall, 200).unref?.();
     process.on("exit", () => {
-      while (written < calls.length) flushOne();
+      while (written < calls.length) flushCall();
     });
   }
 })();
