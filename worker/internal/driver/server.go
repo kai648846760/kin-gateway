@@ -2339,6 +2339,13 @@ func driverError(err error) (int, string, string) {
 	if strings.Contains(lowered, "not logged in") || strings.Contains(lowered, "authentication") {
 		status = http.StatusUnauthorized
 	}
+	// The CLI reports an over-long prompt as a bare result error. The API answers
+	// it with a 400, and so does this slot: it is the caller's request, and every
+	// other slot would refuse it alike.
+	if code == "native_cli_error" && strings.Contains(lowered, "prompt is too long") {
+		status = http.StatusBadRequest
+		code = anthropicErrorType(status)
+	}
 	if len(message) > 300 {
 		message = message[:300]
 	}

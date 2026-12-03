@@ -222,6 +222,23 @@ export function isUnconfirmedAuthFailure(result = {}) {
 }
 
 const TIMEOUT_PATTERNS = /timeout|deadline|response header|timed out/i
+/** The prompt does not fit the model's context window: every seat answers alike. */
+const PROMPT_TOO_LONG = /\bprompt is too long\b/i
+/**
+ * The slot's CLI could not take this request as written: the interactive mode
+ * dropped part of the pasted message, or the argv for a cold start was too big.
+ * Another seat may still take it (one holding the transcript resumes instead of
+ * pasting), but the seat itself is healthy and must not count toward its circuit.
+ */
+const REQUEST_SHAPED_CLI_FAILURE = /can't be pasted into Claude Code's interactive mode|argument list too long/i
+
+export function isPromptTooLongMessage(text) {
+  return PROMPT_TOO_LONG.test(String(text || ''))
+}
+
+export function isRequestShapedCliFailure(text) {
+  return REQUEST_SHAPED_CLI_FAILURE.test(String(text || ''))
+}
 const PROXY_PATTERNS =
   /proxy|socks|dial|dns|tls|connect|splice_rst|reset by peer|econnrefused|ehostunreach|enetunreach/i
 const PRE_FIRST_FRAME_TRANSPORT_CODES = new Set([
@@ -760,6 +777,19 @@ function classifyUpstreamResultRaw(
     const combinedHay = providerMessage
       ? `${hay} ${result?.providerResult?.error?.type || ''} ${result?.providerResult?.error?.code || ''} ${providerMessage}`
       : hay
+    // Older workers wrap the CLI's "Prompt is too long" as a 502. It is the
+    // caller's request: hopping only fails it on every seat, and counting it
+    // opened healthy seats' circuits and released the conversations pinned there.
+    if (isPromptTooLongMessage(combinedMessage)) {
+      return { scope: 'request', action: 'stop', reason: 'prompt_too_long', cooldownUntil: null }
+    }
+    if (isRequestShapedCliFailure(combinedMessage)) {
+      return continueWithoutCooldown({
+        scope: 'worker',
+        reason: 'request_shaped_cli_failure',
+        retrySameAccount: false,
+      })
+    }
     // The VM's native Claude process died before answering (cgroup OOM or pids
     // limit, crash). The account is fine: try another unit, open no circuit.
     if (isWorkerProcessExit(workerCode, combinedHay) || result?.providerResult?.error?.type === 'process_error') {

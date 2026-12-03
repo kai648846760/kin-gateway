@@ -52,6 +52,8 @@ test('risk-audit and request-level codes never change the slot state', () => {
     'usage_policy_refusal',
     ErrorCode.THIRD_PARTY_CLIENT,
     'invalid_request',
+    'prompt_too_long',
+    'request_shaped_cli_failure',
     'entitlement_required',
     'signature_repairable',
     'http_404',

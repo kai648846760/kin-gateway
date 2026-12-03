@@ -144,6 +144,24 @@ func TestArgTooLongIsDetectedAndIsARequestError(t *testing.T) {
 	}
 }
 
+// The CLI reports an over-long prompt as a bare result error. It is the
+// caller's request, answered as the API answers it, not a 502 that the control
+// plane would retry on every slot.
+func TestAPromptTooLongIsTheCallersRequest(t *testing.T) {
+	status, code, message := driverError(errors.New("Prompt is too long"))
+	if status != http.StatusBadRequest || code != "invalid_request_error" || message != "Prompt is too long" {
+		t.Fatalf("status=%d code=%s message=%q", status, code, message)
+	}
+	status, code, _ = driverError(&cliAPIError{message: "Prompt is too long", status: http.StatusBadRequest})
+	if status != http.StatusBadRequest || code != "invalid_request_error" {
+		t.Fatalf("with the API status: status=%d code=%s", status, code)
+	}
+	status, code, _ = driverError(errors.New("Claude CLI exited: exit status 1"))
+	if status != http.StatusBadGateway || code != "native_cli_error" {
+		t.Fatalf("an unrelated CLI failure: status=%d code=%s", status, code)
+	}
+}
+
 // Every process of a slot can be parked at a tool call at once; one whose
 // caller never returned must not refuse every new request (the 529
 // slot_busy outage). It is reclaimed once parkedLimit passes.
