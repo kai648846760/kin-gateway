@@ -728,6 +728,10 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	// process left its caller; anything else runs in a new one (place).
 	results, rest := toolResults(payload)
 	conversation := key[strings.LastIndex(key, "#")+1:]
+	if envelope.RequestID != "" {
+		// the gateway's request id, to find the request's usage row
+		conversation += " request " + shortID(envelope.RequestID)
+	}
 	placed, err := s.place(key, options, payload, results, rest, "")
 	if err != nil {
 		writeDriverError(w, err)
@@ -909,6 +913,79 @@ func (s *cliSession) continues(o sessionOptions) bool {
 		s.display == o.display && s.agent == o.agent && s.agentMode == o.agentMode
 }
 
+// turnDiffers is what of the request a turn parked at its tool calls cannot
+// go on with, none when it takes the results. The turn keeps the system
+// prompt it started with, as it keeps its tools and its level: a caller's
+// prompt that moved mid-turn (a tool it loaded, a section that follows its
+// tools) is the next turn's, and a new process could not take the results
+// of calls it never made — it would be told the whole turn again.
+func (s *cliSession) turnDiffers(o sessionOptions) []string {
+	var out []string
+	for _, d := range s.turnOptionsDiffer(o) {
+		if !strings.HasPrefix(d, "system") {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// differs names the options of the request matches finds differ from the
+// process's, for the log: never the request's content — a system prompt is
+// told by its length, where it first differs and a short hash.
+func (s *cliSession) differs(o sessionOptions) []string {
+	out := s.turnOptionsDiffer(o)
+	if len(out) > 0 {
+		return out
+	}
+	signature := ""
+	if s.tools != nil {
+		signature = s.tools.signature
+	}
+	if signature != o.toolSignature() {
+		out = append(out, "tools")
+	}
+	if s.interactive != o.interactive {
+		out = append(out, fmt.Sprintf("interactive %t -> %t", s.interactive, o.interactive))
+	}
+	if s.interactive && s.effort != o.effort {
+		out = append(out, fmt.Sprintf("effort %q -> %q", s.effort, o.effort))
+	}
+	return out
+}
+
+// turnOptionsDiffer names the options of the request continues finds differ
+// from the process's (differs).
+func (s *cliSession) turnOptionsDiffer(o sessionOptions) []string {
+	var out []string
+	if err := s.err(); err != nil {
+		out = append(out, "its process failed")
+	}
+	if o.model != "" && s.model != o.model {
+		out = append(out, fmt.Sprintf("model %s -> %s", s.model, o.model))
+	}
+	if o.system != "" && !sameSystem(s.system, o.system) {
+		a, b := withoutBillingHeader(s.system), withoutBillingHeader(o.system)
+		at := 0
+		for at < len(a) && at < len(b) && a[at] == b[at] {
+			at++
+		}
+		out = append(out, fmt.Sprintf("system %d chars #%s -> %d chars #%s, first differs at %d", len(a), sha256Hex(a)[:8], len(b), sha256Hex(b)[:8], at))
+	}
+	if s.thinkOff != o.thinkOff {
+		out = append(out, fmt.Sprintf("thinking off %t -> %t", s.thinkOff, o.thinkOff))
+	}
+	if (s.effort != "") != (o.effort != "") {
+		out = append(out, fmt.Sprintf("effort %q -> %q", s.effort, o.effort))
+	}
+	if s.display != o.display {
+		out = append(out, fmt.Sprintf("thinking display %q -> %q", s.display, o.display))
+	}
+	if s.agent != o.agent || s.agentMode != o.agentMode {
+		out = append(out, fmt.Sprintf("agent %q/%q -> %q/%q", s.agent, s.agentMode, o.agent, o.agentMode))
+	}
+	return out
+}
+
 // sameSystem compares system prompts without a caller's billing header line,
 // which changes on every request of the same conversation.
 func sameSystem(a, b string) bool {
@@ -976,8 +1053,8 @@ func (s *cliSession) takes(o sessionOptions, answered map[string]any, results ma
 				return false, "the request doesn't answer every tool call its process showed"
 			}
 		}
-		if !s.continues(o) {
-			return false, "the request's options differ from its parked turn's"
+		if differ := s.turnDiffers(o); len(differ) > 0 {
+			return false, "the request's options differ from its parked turn's: " + strings.Join(differ, ", ")
 		}
 		return true, ""
 	}
@@ -985,7 +1062,7 @@ func (s *cliSession) takes(o sessionOptions, answered map[string]any, results ma
 		return false, "the request carries tool results its process never asked for"
 	}
 	if !s.matches(o) {
-		return false, "the request's options differ from its process's"
+		return false, "the request's options differ from its process's: " + strings.Join(s.differs(o), ", ")
 	}
 	if s.agent != "" {
 		// an agent's process goes on with what its caller says next
@@ -1158,7 +1235,14 @@ func (s *cliSession) inPlace(payload map[string]any, lastUser int, results map[s
 		// the caller came back for its turn: the seat is in use again, not
 		// abandoned, so its parked clock starts over
 		s.parkWaiting()
-		p := placement{session: s, deliver: func() { s.tools.deliver(results) }, how: fmt.Sprintf("in place: results for the %d tool call(s) its process showed", len(results))}
+		// system turns the caller put beside the results go with them
+		messages, _ := payload["messages"].([]any)
+		notes := append(systemNotes(messages, previousTurn(messages, lastUser)+1, lastUser), systemNotes(messages, lastUser+1, len(messages))...)
+		s.stateMu.Lock()
+		shown := s.shown
+		s.stateMu.Unlock()
+		delivered := resultsWithSystemNotes(results, shown, notes)
+		p := placement{session: s, deliver: func() { s.tools.deliver(delivered) }, how: fmt.Sprintf("in place: results for the %d tool call(s) its process showed", len(results))}
 		if len(rest) > 0 {
 			// words the user added beside the results arrive as a user message
 			// of their own, as Claude Code itself queues them
@@ -1895,6 +1979,14 @@ func cliInputFrom(payload map[string]any, cli string, from int) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The caller's system turns after the user turn came with it; those
+	// before it since the turn the process last saw are told with it too,
+	// unless the history told below holds them.
+	var before []string
+	if from < 0 || from >= lastUser {
+		before = systemNotes(messages, previousTurn(messages, lastUser)+1, lastUser)
+	}
+	currentContent = withSystemNotes(currentContent, before, systemNotes(messages, lastUser+1, len(messages)))
 	// A fresh native session cannot accept synthetic assistant turns through
 	// Claude Code's stream-json protocol (it deliberately accepts user turns
 	// only). Preserve an API caller's pre-existing transcript as explicit
@@ -1914,8 +2006,10 @@ func cliInputFrom(payload map[string]any, cli string, from int) (any, error) {
 		if role == "" {
 			return nil, &capabilityError{message: fmt.Sprintf("messages[%d] has no role", index)}
 		}
-		// The caller's environment turns are in the system prompt already.
+		// A system turn is told where the caller put it; the opening ones
+		// are the system prompt, the environment report is no turn.
 		if role == "system" || role == "developer" {
+			history = append(history, systemNotes(messages, index, index+1)...)
 			continue
 		}
 		text, renderErr := renderHistoryContent(message["content"], cli)
@@ -2058,8 +2152,9 @@ func normalizeContent(content any, cli string) (any, error) {
 }
 
 // requestSystem is the instructions the CLI starts with: the caller's top-level
-// system, any system turn of its own that is not just its repeated environment
-// report, and the note saying the sandbox is not the caller's machine.
+// system, the system turns it opens the conversation with (an OpenAI-shaped
+// caller's system prompt) that are not just its environment report, and the
+// note saying the sandbox is not the caller's machine.
 //
 // Claude Code repeats its environment turn on every request, and an
 // "# Environment update" turn when the directory changes. Those are a report
@@ -2067,26 +2162,29 @@ func normalizeContent(content any, cli string) (any, error) {
 // system prompt (a prompt that changes every turn would restart the session
 // and lose the conversation), and the request's own system field stays the
 // system prompt of the conversation.
+//
+// A system turn later in the conversation — the context left after a tool
+// call ("<total_tokens>"), a new date, "the user hasn't heard from you" —
+// belongs where the caller put it, as the API reads it: it is told with the
+// turn it came with (systemNotes), never put in the system prompt. A caller
+// that adds one at every tool call would otherwise change the prompt on every
+// request, and each would start a new process that writes the whole
+// conversation to the cache again.
 func requestSystem(payload map[string]any, callerCwd string) string {
 	parts := make([]string, 0, 3)
 	if text := strings.TrimSpace(systemPrompt(payload["system"])); text != "" {
 		parts = append(parts, text)
 	}
-	if messages, ok := payload["messages"].([]any); ok {
-		for _, item := range messages {
-			message, ok := item.(map[string]any)
-			if !ok || isCallerEnvironmentTurn(message) {
-				continue
-			}
-			role := strings.TrimSpace(stringValue(message["role"]))
-			if role != "system" && role != "developer" {
-				continue
-			}
-			// A trailing system turn that carries only the turn's controls is not
-			// instructions; its effort is read by thinkingOptions.
-			if text := strings.TrimSpace(renderSystemTurn(message["content"])); text != "" {
-				parts = append(parts, text)
-			}
+	messages, _ := payload["messages"].([]any)
+	for _, item := range messages[:openingSystemTurns(messages)] {
+		message, _ := item.(map[string]any)
+		if isCallerEnvironmentTurn(message) {
+			continue
+		}
+		// A system turn that carries only the turn's controls is not
+		// instructions; its effort is read by thinkingOptions.
+		if text := strings.TrimSpace(renderSystemTurn(message["content"])); text != "" {
+			parts = append(parts, text)
 		}
 	}
 	return systemWithCallerEnvironment(strings.Join(parts, "\n\n"), callerCwd)

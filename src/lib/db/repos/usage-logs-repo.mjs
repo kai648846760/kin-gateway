@@ -338,6 +338,13 @@ function filterCond({ since = null, until = null, vmId = null, accountId = null,
   return { cond: parts.length ? `WHERE ${parts.join(' AND ')}` : '', params }
 }
 
+/** 套餐校准的 fable 口径(见 listVmSpendRows):'exclude' | 'include' | 'only'。 */
+function spendFableCond(fable) {
+  if (fable === 'only') return " AND lower(COALESCE(model, '')) LIKE 'claude-fable%'"
+  if (fable === 'include') return ''
+  return " AND lower(COALESCE(model, '')) NOT LIKE 'claude-fable%'"
+}
+
 /** Select a percentile from sorted values by nearest rank. */
 export function percentile(sorted, p) {
   if (!sorted.length) return null
@@ -455,21 +462,35 @@ export class UsageLogsRepo {
    */
   listVmSpendRows(vmId, sinceIso, { fable = 'exclude' } = {}) {
     if (!vmId) return []
-    const fableCond =
-      fable === 'only'
-        ? " AND lower(COALESCE(model, '')) LIKE 'claude-fable%'"
-        : fable === 'include'
-          ? ''
-          : " AND lower(COALESCE(model, '')) NOT LIKE 'claude-fable%'"
     return this.db
       .prepare(
-        `SELECT created_at, duration_ms, total_cost FROM usage_logs WHERE vm_id = ? AND created_at >= ? AND total_cost > 0${fableCond}`,
+        `SELECT created_at, duration_ms, total_cost FROM usage_logs WHERE vm_id = ? AND created_at >= ? AND total_cost > 0${spendFableCond(fable)}`,
       )
       .all(String(vmId), String(sinceIso || ''))
       .map((r) => {
         const start = Date.parse(r.created_at)
         const dur = Math.max(0, Number(r.duration_ms) || 0)
         return { start, end: start + dur, cost: Number(r.total_cost) || 0 }
+      })
+      .filter((r) => Number.isFinite(r.start))
+  }
+
+  /**
+   * 套餐校准用:某 VM 报错且没记花费、跑了至少 minDurationMs 的请求的起止时间
+   * ({ start, end })。CLI 跑了、官方额度用了,日志却是 $0 —— 这些请求所在的那段
+   * 网关看不全花费。fable 口径同 listVmSpendRows。
+   */
+  listVmFailedRows(vmId, sinceIso, { fable = 'exclude', minDurationMs = 5000 } = {}) {
+    if (!vmId) return []
+    return this.db
+      .prepare(
+        `SELECT created_at, duration_ms FROM usage_logs WHERE vm_id = ? AND created_at >= ? AND COALESCE(total_cost, 0) = 0
+           AND COALESCE(error_code, '') <> '' AND COALESCE(duration_ms, 0) >= ?${spendFableCond(fable)}`,
+      )
+      .all(String(vmId), String(sinceIso || ''), Math.max(0, Math.round(Number(minDurationMs) || 0)))
+      .map((r) => {
+        const start = Date.parse(r.created_at)
+        return { start, end: start + Math.max(0, Number(r.duration_ms) || 0) }
       })
       .filter((r) => Number.isFinite(r.start))
   }

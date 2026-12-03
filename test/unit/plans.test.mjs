@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import fs from 'node:fs'
 import { createDatabase } from '../../src/lib/db/database.mjs'
-import { pooledCap, seriesCap, weightedQuantile, windowCrossings } from '../../src/lib/admin/plan-calibration.mjs'
+import { cleanCrossings, pooledCap, seriesCap, weightedQuantile, windowCrossings } from '../../src/lib/admin/plan-calibration.mjs'
 
 /** 单个窗口推算 + 汇总(正式 / 初步),替代旧的 bestCapEstimate。 */
 function estimate(points, rows, opts) {
@@ -643,18 +643,18 @@ test('跨越点估计:用「首次出现」的时刻,不把同一比例停留期
   assert.ok(Math.abs(pooled.cap - 100) < 1e-6, JSON.stringify(pooled))
 })
 
-test('多窗口汇总:以额度低的号为准(五个高级号 1000/1200/1100/1500/1700 → 1000)', () => {
+test('多窗口汇总:同类账号之间取中位数(五个高级号 1000/1200/1100/1500/1700 → 1200)', () => {
   const five = pooledCap(
     [1000, 1200, 1100, 1500, 1700].map((cap, i) => ({ cap, span: 0.2, spend: cap * 0.2, account_id: `acc-${i}` })),
   )
   assert.equal(five.quality, 'solid')
-  assert.equal(five.cap, 1000)
-  assert.equal(five.low_account, 'acc-0')
+  assert.equal(five.cap, 1200)
+  assert.equal(five.median_account, 'acc-1')
   assert.equal(five.accounts, 5)
   assert.deepEqual(five.by_account.map((x) => x.cap), [1000, 1100, 1200, 1500, 1700])
 })
 
-test('多窗口汇总:每个号先取自己窗口的中位数,再在号之间取最低;跨度不够的不参与;初步推算打折', () => {
+test('多窗口汇总:每个号先取自己窗口的中位数,再在号之间取中位数(两个号取低的);跨度不够的不参与;初步推算打折', () => {
   const solid = pooledCap([
     { cap: 1300, span: 0.1, spend: 130, account_id: 'a' },
     { cap: 1000, span: 0.1, spend: 100, account_id: 'b' }, // b 的偶然偏低窗口
@@ -663,8 +663,8 @@ test('多窗口汇总:每个号先取自己窗口的中位数,再在号之间取
     { cap: 500, span: 0.02, spend: 10, account_id: 'c' }, // 跨度不够,不参与
   ])
   assert.equal(solid.quality, 'solid')
-  assert.equal(solid.cap, 1200, 'b 的中位数 1200 < a 的 1300')
-  assert.equal(solid.low_account, 'b')
+  assert.equal(solid.cap, 1200, 'b 的中位数 1200 < a 的 1300,两个号取低的')
+  assert.equal(solid.median_account, 'b')
   assert.equal(solid.series, 4)
   assert.equal(solid.accounts, 2)
   const prov = pooledCap([{ cap: 120, span: 0.03, spend: 3.6 }])
@@ -811,19 +811,231 @@ test('日志覆盖:窗口开始前就有这个号的日志时,起点按 0% 算;�
   assert.equal(seriesCap(pruned), null, '只剩一个点:不出推算,而不是算出一个偏低的总额')
 })
 
-test('多窗口汇总:同类 ≥ 3 个号时,低于中位数一半的号视为数据被污染,不参与取最低', () => {
+test('多窗口汇总:被污染的号偏低,中位数不受少数几个影响,也不再单独排除;偶数个取较低的那个', () => {
   // 测试服务器上标准号 5 小时:两个号有网关看不到的用量,比例涨了花费没记上
   const std = pooledCap(
     [3.96, 9.35, 28.09, 29.01, 50.79].map((cap, i) => ({ cap, span: 0.3, spend: cap * 0.3, account_id: `vm-${i}` })),
   )
   assert.equal(std.cap, 28.09)
-  assert.equal(std.low_account, 'vm-2')
-  assert.deepEqual(std.excluded, ['vm-0', 'vm-1'])
+  assert.equal(std.median_account, 'vm-2')
   assert.equal(std.accounts, 5)
-  // 真实差异照样以低的为准
-  const real = pooledCap([1000, 1700, 1200].map((cap, i) => ({ cap, span: 0.3, spend: cap * 0.3, account_id: `p${i}` })))
-  assert.equal(real.cap, 1000)
-  assert.deepEqual(real.excluded, [])
+  assert.equal(std.excluded, undefined)
+  // 线上高级号 5 小时(清洗后):vm-13 仍偏低。偶数个取较低的中位数 $144.51;若再排除
+  // 低于中位数一半的号,只剩五个号,中位数会被推高到 $191.01。
+  const prem = pooledCap(
+    [55.68, 140.69, 144.51, 191.01, 195.39, 210.38].map((cap, i) => ({
+      cap,
+      span: 0.3,
+      spend: cap * 0.3,
+      account_id: `p${i}`,
+    })),
+  )
+  assert.equal(prem.cap, 144.51)
+  assert.equal(prem.median_account, 'p2')
+  // 真实差异取中间的那个号
+  assert.equal(
+    pooledCap([1000, 1700, 1200].map((cap, i) => ({ cap, span: 0.3, spend: cap * 0.3, account_id: `r${i}` }))).cap,
+    1200,
+  )
   // 只有两个号:无从判断哪个被污染,保守取低
   assert.equal(pooledCap([{ cap: 10, span: 0.3, spend: 3, account_id: 'a' }, { cap: 100, span: 0.3, spend: 30, account_id: 'b' }]).cap, 10)
+})
+
+test('清洗:报错没记花费的请求在跑的段整段剪掉,后面的点扣掉这段的比例和花费', () => {
+  const ws = 1_000_000_000_000
+  // 真实总额 $100(每 1% 花 $1)。4%–6% 这三段网关的请求都报错了:CLI 跑了、额度用了,日志记 $0。
+  const rows = []
+  const failed = []
+  const points = []
+  let t = ws + MIN
+  for (let pp = 1; pp <= 12; pp++) {
+    if (pp >= 4 && pp <= 6) failed.push({ start: t, end: t + 60_000 })
+    else rows.push({ start: t, end: t + 1000, cost: 1 })
+    t += 10 * MIN
+    points.push({ u: pp / 100, first: t })
+  }
+  const raw = windowCrossings(points, rows, { windowStart: ws, windowMs: 5 * H })
+  assert.ok(seriesCap(raw).cap < 80, '不清洗:报错那三段比例涨了、花费没记上,总额被拉低')
+  const clean = cleanCrossings(raw, { rows, failed, windowStart: ws })
+  assert.ok(Math.abs(clean.dropped - 0.03) < 1e-9, JSON.stringify(clean.dropped))
+  assert.equal(clean.crossings.length, raw.length - 3)
+  // 剪掉的段之后的点扣掉了 3 个百分点和那三段的花费,其余各段首尾相接
+  assert.ok(Math.abs(clean.crossings.at(-1).u - 0.09) < 1e-9)
+  assert.ok(Math.abs(clean.crossings.at(-1).s - 9) < 1e-9)
+  assert.equal(clean.crossings.at(-1).t, raw.at(-1).t)
+  const est = seriesCap(clean.crossings)
+  assert.ok(Math.abs(est.cap - 100) < 1e-6, JSON.stringify(est))
+  assert.ok(Math.abs(est.span - 0.09) < 1e-9)
+  // 报错请求只要和段有重叠就算:跨在两段交界上的,两段都剪;只碰到端点的不算
+  const four = [
+    { u: 0, s: 0, t: ws },
+    { u: 0.1, s: 10, t: ws + H },
+    { u: 0.11, s: 11, t: ws + 2 * H },
+    { u: 0.2, s: 20, t: ws + 3 * H },
+    { u: 0.3, s: 30, t: ws + 4 * H },
+  ]
+  const busy = [{ start: ws, end: ws + 4 * H, cost: 30 }]
+  const straddle = cleanCrossings(four, { rows: busy, failed: [{ start: ws + 2 * H - MIN, end: ws + 2 * H + MIN }] })
+  assert.deepEqual(
+    straddle.crossings.map((p) => [Math.round(p.u * 100), Math.round(p.s)]),
+    [
+      [0, 0],
+      [10, 10],
+      [20, 20],
+    ],
+  )
+  assert.ok(Math.abs(straddle.dropped - 0.1) < 1e-9)
+  const touching = cleanCrossings(four, { rows: busy, failed: [{ start: ws + 4 * H, end: ws + 5 * H }] })
+  assert.equal(touching.dropped, 0)
+})
+
+test('清洗:比例涨了 ≥ 2 个百分点而网关没有计费请求在跑的段剪掉;1 个百分点的取整抖动保留', () => {
+  const ws = 1_000_000_000_000
+  // 0%→10%:网关花 $10;10%→15%:号在别处被用,网关没在跑;15%→25%:网关花 $10;
+  // 25%→26%:网关没在跑,但只涨 1 个百分点(读数取整),保留。
+  const rows = [
+    { start: ws - 2 * H, end: ws + 2.5 * H, cost: 3 }, // 窗口开始前的请求:不算这个窗口在跑
+    { start: ws + 0.5 * H, end: ws + 0.6 * H, cost: 10 },
+    { start: ws + 2.5 * H, end: ws + 2.6 * H, cost: 10 },
+  ]
+  const crossings = [
+    { u: 0, s: 0, t: ws },
+    { u: 0.1, s: 10, t: ws + H },
+    { u: 0.15, s: 10, t: ws + 2 * H },
+    { u: 0.25, s: 20, t: ws + 3 * H },
+    { u: 0.26, s: 20, t: ws + 4 * H },
+  ]
+  assert.ok(seriesCap(crossings).cap < 90)
+  const clean = cleanCrossings(crossings, { rows, windowStart: ws })
+  assert.ok(Math.abs(clean.dropped - 0.05) < 1e-9)
+  assert.deepEqual(
+    clean.crossings.map((p) => [Math.round(p.u * 100), Math.round(p.s)]),
+    [
+      [0, 0],
+      [10, 10],
+      [20, 20],
+      [21, 20],
+    ],
+  )
+  assert.ok(Math.abs(seriesCap(clean.crossings).cap - 100) < 1e-6)
+  // 有计费请求跨着这段在跑:不剪
+  const busy = cleanCrossings(crossings, {
+    rows: [...rows, { start: ws + 1.5 * H, end: ws + 1.7 * H, cost: 0.01 }],
+    windowStart: ws,
+  })
+  assert.equal(busy.dropped, 0)
+  assert.equal(busy.crossings.length, crossings.length)
+})
+
+test('清洗:reset 与上一个窗口矛盾(间隔不到一个窗口长)的窗口整个不用;失败请求按同一口径取', (t) => {
+  const s = store(t)
+  const now = Date.now()
+  const ws = now - 20 * H
+  const r1 = ws + 5 * H
+  const r2 = r1 + 2 * H // 离上一个 reset 只有 2 小时:5 小时窗口不可能这样
+  const r3 = r2 + 5 * H
+  const insert = s.db.prepare(
+    'INSERT INTO plan_usage_readings (account_id, window_key, window_reset, util_bp, first_at, last_at) VALUES (?, ?, ?, ?, ?, ?)',
+  )
+  const read = (reset, u, at) => insert.run('acc-x', '5h', reset, Math.round(u * 1e4), at, at)
+  // 窗口 1:每 1% $1
+  read(r1, 0.1, ws + H)
+  read(r1, 0.3, ws + 3 * H)
+  // 窗口 2(矛盾):比例涨到 90%,网关只花了 $1 —— 不剔掉的话跨度最大,把这个号拉到 $1 左右
+  read(r2, 0.2, r1 + 0.25 * H)
+  read(r2, 0.9, r1 + 1.5 * H)
+  // 窗口 3:离窗口 2 的 reset 正好 5 小时,正常
+  read(r3, 0.1, r2 + 0.5 * H)
+  read(r3, 0.2, r2 + 1.5 * H)
+  const spend = [
+    { start: ws + 0.5 * H, end: ws + 0.5 * H + MIN, cost: 10 },
+    { start: ws + 2 * H, end: ws + 2 * H + MIN, cost: 20 },
+    { start: r1 + 0.1 * H, end: r1 + 0.1 * H + MIN, cost: 0.3 },
+    { start: r1 + H, end: r1 + H + MIN, cost: 0.7 },
+    { start: r2 + 0.25 * H, end: r2 + 0.25 * H + MIN, cost: 10 },
+    { start: r2 + H, end: r2 + H + MIN, cost: 10 },
+  ]
+  const calls = []
+  const usageRepo = {
+    listVmSpendRows: (vm, since) => spend.filter((r) => r.start >= Date.parse(since)),
+    listVmFailedRows: (vm, since, opts) => {
+      calls.push({ vm, opts })
+      return []
+    },
+  }
+  const account = { account_id: 'acc-x', vm_id: 'vm-x', unified: {} }
+  const series = s.calibration.seriesFor(account, '5h', { usageRepo, now })
+  assert.equal(series.length, 2, JSON.stringify(series))
+  assert.deepEqual(
+    series.map((x) => Math.round(x.cap)),
+    [100, 100],
+  )
+  assert.ok(series.every((x) => x.dropped === 0))
+  assert.deepEqual(calls, [{ vm: 'vm-x', opts: { fable: 'exclude', minDurationMs: 5000 } }])
+  assert.ok(s.calibration.rebuild('acc-x', [account], { usageRepo, now }))
+  assert.equal(s.calibration.get('acc-x', '5h').cap_usd, 100)
+
+  // 窗口 3 里有一笔报错没记花费的请求跨着 10%→20%:这段剪掉,窗口 3 只剩起点一段
+  usageRepo.listVmFailedRows = () => [{ start: r2 + 0.75 * H, end: r2 + 0.8 * H }]
+  const cut = s.calibration.seriesFor(account, '5h', { usageRepo, now })
+  assert.equal(cut.length, 2)
+  assert.ok(Math.abs(cut[1].dropped - 0.1) < 1e-9, JSON.stringify(cut[1]))
+  assert.ok(Math.abs(cut[1].span - 0.1) < 1e-9)
+})
+
+test('listVmFailedRows:报错、没记花费、跑够 5 秒的请求;fable 口径同 listVmSpendRows', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-plans-failed-'))
+  const db = createDatabase({ dbPath: path.join(dir, 'plans.db') })
+  t.after(() => db.close?.())
+  const logs = new UsageLogsRepo(db)
+  const now = Date.now()
+  const at = (agoMin) => new Date(now - agoMin * 60e3).toISOString()
+  let n = 0
+  const row = (fields) => {
+    n++
+    logs.insertSummary({
+      id: `f${n}`,
+      request_id: `f${n}`,
+      vm_id: 'vm-02',
+      model: 'claude-opus-5-5',
+      status: 502,
+      ...fields,
+    })
+  }
+  row({ created_at: at(60), duration_ms: 60_000, total_cost: 0, error_code: 'native_cli_error' }) // 算
+  row({ created_at: at(50), duration_ms: 5000, error_code: 'worker_timeout' }) // 花费为空也算,正好 5 秒
+  row({ created_at: at(40), duration_ms: 4999, total_cost: 0, error_code: 'slot_busy' }) // 太短
+  row({ created_at: at(30), duration_ms: 60_000, total_cost: 0.5, error_code: 'native_cli_error' }) // 记了花费
+  row({ created_at: at(20), duration_ms: 60_000, total_cost: 0, status: 200 }) // 没报错
+  row({ created_at: at(20), duration_ms: 60_000, total_cost: 0, error_code: '' }) // 空错误码
+  row({
+    created_at: at(10),
+    duration_ms: 30_000,
+    total_cost: 0,
+    error_code: 'native_cli_error',
+    model: 'claude-fable-5-2',
+  })
+  row({ created_at: at(10), duration_ms: 60_000, total_cost: 0, error_code: 'native_cli_error', vm_id: 'vm-03' }) // 别的 VM
+  row({ created_at: at(200), duration_ms: 60_000, total_cost: 0, error_code: 'native_cli_error' }) // 早于起点
+  const since = at(120)
+  const failed = logs.listVmFailedRows('vm-02', since)
+  assert.deepEqual(
+    failed.map((r) => [r.start, r.end - r.start]).sort((a, b) => a[0] - b[0]),
+    [
+      [Date.parse(at(60)), 60_000],
+      [Date.parse(at(50)), 5000],
+    ],
+  )
+  assert.equal(logs.listVmFailedRows('vm-02', since, { fable: 'include' }).length, 3)
+  assert.deepEqual(
+    logs.listVmFailedRows('vm-02', since, { fable: 'only' }).map((r) => r.end - r.start),
+    [30_000],
+  )
+  assert.equal(logs.listVmFailedRows('vm-02', since, { minDurationMs: 4999 }).length, 3)
+  assert.deepEqual(logs.listVmFailedRows('', since), [])
+  // 计费行仍只给 listVmSpendRows
+  assert.deepEqual(
+    logs.listVmSpendRows('vm-02', since).map((r) => r.cost),
+    [0.5],
+  )
 })

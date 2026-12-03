@@ -1234,8 +1234,11 @@ function accountReadingMs(account) {
 // plan types instead of single accounts; v4: per-account median, then the lowest
 // account of the type — not every account reaches the high totals; v5: the
 // window start counts as 0% when the slot's logs cover it, readings before the
-// first log are dropped).
-const PLAN_CALIBRATION_RULE = 5
+// first log are dropped; v6: segments overlapped by a failed unbilled request,
+// or rising ≥2pp while the gateway ran nothing, are cut out before the fit,
+// windows with a contradictory reset are skipped, and the type total is the
+// median account instead of the lowest).
+const PLAN_CALIBRATION_RULE = 6
 const PLAN_CALIBRATION_RULE_KEY = 'plan_calibration_rule'
 let planCalibrationRuleChecked = false
 function rebuildPlanCalibrationsOnce() {

@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/kai648846760/kin-gateway/worker/internal/mcpbridge"
 )
 
 // The inference process runs in a slot sandbox; the caller's tools run on the
@@ -115,4 +117,123 @@ func isCallerEnvironmentTurn(message map[string]any) bool {
 		return false
 	}
 	return callerEnvironmentUpdate(renderSystemTurn(message["content"]))
+}
+
+// isSystemTurn says whether a message is one of the caller's system (or
+// developer) turns rather than a turn of the conversation.
+func isSystemTurn(message map[string]any) bool {
+	role := strings.TrimSpace(stringValue(message["role"]))
+	return role == "system" || role == "developer"
+}
+
+// openingSystemTurns is how many messages open the conversation as system
+// turns, before its first user or assistant turn: an OpenAI-shaped caller's
+// system prompt, which requestSystem reads. Every later system turn is told
+// where it is in the conversation (systemNotes).
+func openingSystemTurns(messages []any) int {
+	for index, item := range messages {
+		message, ok := item.(map[string]any)
+		if !ok || !isSystemTurn(message) {
+			return index
+		}
+	}
+	return len(messages)
+}
+
+// systemNotes are the words of the caller's system turns in messages[from:to]
+// past the opening ones, each as the model is told it in the turn it came
+// with: not the environment report, nor a turn with no words (only the
+// turn's controls).
+func systemNotes(messages []any, from, to int) []string {
+	if open := openingSystemTurns(messages); from < open {
+		from = open
+	}
+	if to > len(messages) {
+		to = len(messages)
+	}
+	var notes []string
+	for index := from; index < to; index++ {
+		message, ok := messages[index].(map[string]any)
+		if !ok || !isSystemTurn(message) || isCallerEnvironmentTurn(message) {
+			continue
+		}
+		if text := strings.TrimSpace(renderSystemTurn(message["content"])); text != "" {
+			notes = append(notes, systemMark+text)
+		}
+	}
+	return notes
+}
+
+// systemMark opens a system turn's words where they are told with a turn of
+// the conversation, as the history marks each turn by its role.
+const systemMark = "System:\n"
+
+// withSystemNotes is a turn's content with the system turns that came before
+// and after it: words before and after a string, text blocks around blocks.
+func withSystemNotes(content any, before, after []string) any {
+	if len(before) == 0 && len(after) == 0 {
+		return content
+	}
+	if text, ok := content.(string); ok {
+		parts := append(append(append([]string{}, before...), text), after...)
+		kept := parts[:0]
+		for _, part := range parts {
+			if strings.TrimSpace(part) != "" {
+				kept = append(kept, part)
+			}
+		}
+		return strings.Join(kept, "\n\n")
+	}
+	blocks, ok := content.([]any)
+	if !ok {
+		return content
+	}
+	out := make([]any, 0, len(blocks)+2)
+	if len(before) > 0 {
+		out = append(out, map[string]any{"type": "text", "text": strings.Join(before, "\n\n")})
+	}
+	out = append(out, blocks...)
+	if len(after) > 0 {
+		out = append(out, map[string]any{"type": "text", "text": strings.Join(after, "\n\n")})
+	}
+	return out
+}
+
+// previousTurn is the index of the last user or assistant turn before index,
+// -1 when none is.
+func previousTurn(messages []any, index int) int {
+	for i := index - 1; i >= 0; i-- {
+		message, ok := messages[i].(map[string]any)
+		if ok && !isSystemTurn(message) {
+			return i
+		}
+	}
+	return -1
+}
+
+// resultsWithSystemNotes are a parked turn's tool results with the system
+// turns that came with them, told after the last result the process waits
+// on, where the caller put them: after the results. The caller's map is not
+// changed.
+func resultsWithSystemNotes(results map[string]mcpbridge.Result, shown []string, notes []string) map[string]mcpbridge.Result {
+	if len(notes) == 0 || len(results) == 0 {
+		return results
+	}
+	last := ""
+	for _, id := range shown {
+		if _, ok := results[id]; ok {
+			last = id
+		}
+	}
+	if last == "" {
+		return results
+	}
+	out := make(map[string]mcpbridge.Result, len(results))
+	for id, result := range results {
+		out[id] = result
+	}
+	result := out[last]
+	result.Content = append(append([]map[string]any(nil), result.Content...), map[string]any{"type": "text", "text": strings.Join(notes, "\n\n")})
+	out[last] = result
+	return out
 }

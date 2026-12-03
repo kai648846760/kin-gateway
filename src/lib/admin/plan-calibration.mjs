@@ -5,11 +5,14 @@
  * 第一次出现的时刻」,取那一刻网关在该账号上已完成请求的累计花费,得到一串
  * (百分比, 累计花费) 点;两点之间的斜率 = 每 1% 额度对应的美元。
  *
- * - 单个窗口:所有点两两求斜率,按百分比跨度加权取中位数(加权 Theil–Sen)。网关外
- *   的用量(本人直接用 Claude Code)让一段比例上涨而网关没花钱,只会拉低少数几对,
- *   中位数不受影响;跨度小的点对取整误差大,权重也小。
- * - 多个窗口(同一账号的历史窗口,或同一套餐类型的所有账号):按跨度加权取上四分位。
- *   被本人大量直接使用的账号整体偏低,取上四分位排除它们,又不像取最大值那样追噪声。
+ * - 先清洗(cleanCrossings):网关看不全花费的段整段剪掉 —— 段内有报错没记花费的请求
+ *   在跑(CLI 跑了、官方额度用了,日志记 $0),或比例涨了 ≥ 2 个百分点而网关没有一笔
+ *   计费请求在跑(号在别处被用)。剪掉的段的比例增量和花费从后面所有点里扣掉,其余各段
+ *   首尾相接。reset 与上一个窗口矛盾(间隔不到一个窗口长)的窗口整个不用。
+ * - 单个窗口:清洗后的点两两求斜率,按百分比跨度加权取中位数(加权 Theil–Sen)。漏网的
+ *   网关外用量只会拉低少数几对,中位数不受影响;跨度小的点对取整误差大,权重也小。
+ * - 同一账号的多个窗口:按跨度加权取中位数;同一套餐类型的所有账号:各账号的值再取中位数
+ *   (偶数个取较低的那个)。取最低会挑中数据被污染得最厉害的号,系统性偏低。
  * - 跨度 ≥ 5 个百分点算正式推算;1–4 个百分点是初步推算,按 跨度/(跨度+1%) 保守打折。
  *
  * 旧算法(所有阶段对取最大、终点取「该比例最后一次见到」)每段多算了近 1 个百分点的
@@ -33,17 +36,15 @@ export const ANCHOR_MAX_FIRST_DELAY = 0.1
 const ANCHOR_MIN_DELAY_MS = 30 * 60_000
 /** 同一窗口 reset 的抖动容差(官方 resets_at 带请求时刻的亚秒尾数)。 */
 const RESET_TOLERANCE_MS = 10 * 60_000
+/** 报错且没记花费的请求跑了这么久以上,视为用掉了网关看不到的官方额度。 */
+export const CALIBRATION_FAILED_MIN_MS = 5000
+/** 一段比例涨了这么多、网关却没有计费请求在跑:号在别处被用,这段剪掉。 */
+export const CALIBRATION_UNSEEN_DU = 0.02
 const DAY_MS = 24 * 3600_000
 /** 读数保留多久(推算用这段时间里的所有窗口)。 */
 const RETENTION_MS = { '5h': 7 * DAY_MS, '7d': 28 * DAY_MS, fable: 28 * DAY_MS }
-/** 同一个号多个窗口的汇总取的分位数(中位数);同类账号之间再取最低。 */
+/** 同一个号多个窗口的汇总、同类账号之间的汇总都取这个分位数(中位数)。 */
 export const ACCOUNT_QUANTILE = 0.5
-/**
- * 同类 ≥ 3 个号时,推算低于中位数这个比例的号不参与取最低:那不是额度真的小,而是这个号
- * 有网关看不到的用量(号主直接用、或另一套系统也在用),比例涨了花费没记上。真实差异
- * (同类号 $1000 vs $1700)远在这条线以上。
- */
-export const ACCOUNT_OUTLIER_RATIO = 0.5
 
 function windowMs(key) {
   return key === '5h' ? WINDOW_5H_MS : WINDOW_7D_MS
@@ -173,6 +174,38 @@ export function windowCrossings(points, rows, { windowStart, windowMs: spanMs = 
   return out
 }
 
+/**
+ * 剪掉网关看不全花费的段:相邻跨越点 [a, b] 之间
+ *   - 有报错没记花费的请求在跑(failed:{ start, end },已按时长筛过):CLI 跑了、官方
+ *     额度用了,日志却是 $0;
+ *   - 或比例涨了 ≥ 2 个百分点,而这个窗口没有一笔计费请求(rows)在跑:号在别处被用。
+ * 剪掉的段的比例增量和花费从后面所有点里扣掉,其余各段首尾相接,再交给 seriesCap。
+ * 返回 { crossings, dropped }(dropped = 剪掉的比例增量,0..1)。
+ */
+export function cleanCrossings(
+  crossings,
+  { rows = [], failed = [], windowStart = 0, unseenDu = CALIBRATION_UNSEEN_DU } = {},
+) {
+  if (!Array.isArray(crossings) || crossings.length < 2) return { crossings: crossings || [], dropped: 0 }
+  const own = rows.filter((r) => r.start >= windowStart)
+  const out = [crossings[0]]
+  let cutU = 0
+  let cutS = 0
+  for (let k = 1; k < crossings.length; k++) {
+    const a = crossings[k - 1]
+    const b = crossings[k]
+    const du = b.u - a.u
+    const overlaps = (r) => r.start < b.t && r.end > a.t
+    if (failed.some(overlaps) || (du >= unseenDu - 1e-9 && !own.some(overlaps))) {
+      cutU += du
+      cutS += b.s - a.s
+      continue
+    }
+    out.push({ ...b, u: b.u - cutU, s: b.s - cutS })
+  }
+  return { crossings: out, dropped: cutU }
+}
+
 /** 一个窗口的总额推算:{ cap, span, spend, n, from, to };没有信息量时 null。 */
 export function seriesCap(crossings, { minDu = CALIBRATION_MIN_DU } = {}) {
   if (!Array.isArray(crossings) || crossings.length < 2) return null
@@ -196,16 +229,18 @@ export function seriesCap(crossings, { minDu = CALIBRATION_MIN_DU } = {}) {
 }
 
 /**
- * 多个窗口汇总,以额度低的号为准(不是所有号都能跑到高额度):
+ * 多个窗口汇总:
  *   1. 有正式推算(跨度 ≥ 5 个百分点)就只用正式的;否则用初步推算并打折。
  *   2. 每个号自己的多个窗口取(按跨度加权的)中位数 —— 单个窗口有取整误差(±20%),
  *      中位数避免被一个偶然偏低 / 偏高的窗口带偏。
- *   3. 同类账号之间取最低:五个号分别 $1000 / $1200 / $1100 / $1500 / $1700 → $1000。
- *      同类 ≥ 3 个号时,低于中位数一半的号视为数据被污染,不参与(见 ACCOUNT_OUTLIER_RATIO)。
- * series: [{ cap, span, spend, account_id? }]。
- * 返回 { cap, quality, series, accounts, span, spend, low_account, by_account, excluded } 或 null。
+ *   3. 同类账号之间再取中位数,偶数个取较低的那个:五个号 $1000 / $1200 / $1100 / $1500 /
+ *      $1700 → $1200;两个号 $10 / $100 → $10(保守)。清洗剪不干净的号(网关看不到的用量)
+ *      整体偏低,取最低正好挑中被污染最重的号;中位数不受少数几个这样的号影响,也就不再
+ *      单独排除偏低的号(排除只会去掉低值,偶数个号时把中位数往上推)。
+ * series: [{ cap, span, spend, dropped?, account_id? }]。
+ * 返回 { cap, quality, series, accounts, span, spend, dropped, median_account, by_account } 或 null。
  */
-export function pooledCap(series, { eps = CALIBRATION_EPS, solidDu = CALIBRATION_SOLID_DU, outlierRatio = ACCOUNT_OUTLIER_RATIO } = {}) {
+export function pooledCap(series, { eps = CALIBRATION_EPS, solidDu = CALIBRATION_SOLID_DU } = {}) {
   const valid = (series || []).filter((x) => x && x.cap > 0 && x.span > 0)
   if (!valid.length) return null
   const solid = valid.filter((x) => x.span >= solidDu - 1e-9)
@@ -223,21 +258,18 @@ export function pooledCap(series, { eps = CALIBRATION_EPS, solidDu = CALIBRATION
   }
   if (!byAccount.length) return null
   byAccount.sort((a, b) => a.cap - b.cap)
-  let kept = byAccount
-  if (byAccount.length >= 3) {
-    const median = weightedQuantile(byAccount.map((x) => [x.cap, 1]), 0.5)
-    kept = byAccount.filter((x) => x.cap >= median * outlierRatio - 1e-9)
-  }
+  // 每个号同权的中位数(= weightedQuantile(…, 0.5) 取到的那个号)。
+  const mid = byAccount[Math.max(0, Math.ceil(byAccount.length * ACCOUNT_QUANTILE) - 1)]
   return {
-    cap: kept[0].cap,
+    cap: mid.cap,
     quality: solid.length ? 'solid' : 'provisional',
     series: use.length,
     accounts: byAccount.length,
     span: use.reduce((n, x) => n + x.span, 0),
     spend: use.reduce((n, x) => n + x.spend, 0),
-    low_account: kept[0].account_id || null,
+    dropped: use.reduce((n, x) => n + (Number(x.dropped) || 0), 0),
+    median_account: mid.account_id || null,
     by_account: byAccount,
-    excluded: byAccount.filter((x) => !kept.includes(x)).map((x) => x.account_id || null),
   }
 }
 
@@ -378,7 +410,7 @@ export class PlanCalibration {
     return any
   }
 
-  /** 一个账号某窗口类型的所有历史窗口推算:[{ cap, span, spend, n, from, to }]。 */
+  /** 一个账号某窗口类型的所有历史窗口推算(已清洗):[{ cap, span, spend, n, from, to, dropped }]。 */
   seriesFor(account, windowKey, { usageRepo, now = Date.now() } = {}) {
     const ms = windowMs(windowKey)
     const rows = this.db
@@ -398,14 +430,21 @@ export class PlanCalibration {
     const starts = resets.map((reset, i) => Math.max(reset - ms, i ? resets[i - 1] : 0))
     // Fable 窗口只看 fable 花费;5h/7d 在 Fable 是全模型子额度的账号上也算 fable 花费。
     const fable = windowKey === 'fable' ? 'only' : hasWeeklyFable(account) ? 'include' : 'exclude'
-    const spend =
-      usageRepo?.listVmSpendRows?.(account.vm_id, new Date(Math.min(...starts)).toISOString(), { fable }) || []
+    const since = new Date(Math.min(...starts)).toISOString()
+    const spend = usageRepo?.listVmSpendRows?.(account.vm_id, since, { fable }) || []
+    // 报错没记花费、又跑了一阵的请求:它们所在的段网关看不全花费,清洗时剪掉。
+    const failed =
+      usageRepo?.listVmFailedRows?.(account.vm_id, since, { fable, minDurationMs: CALIBRATION_FAILED_MIN_MS }) || []
     // 这个号最早一条日志:判断哪些窗口的花费是完整的。
     const coveredFrom = Number(usageRepo?.firstVmActivityMs?.(account.vm_id)) || null
     const out = []
     resets.forEach((reset, i) => {
-      const est = seriesCap(windowCrossings(groups.get(reset), spend, { windowStart: starts[i], windowMs: ms, coveredFrom }))
-      if (est) out.push(est)
+      // reset 离上一个不到一个窗口长:两个窗口互相矛盾(窗口不会在上一个结束前开始),不用。
+      if (i && reset - resets[i - 1] < ms - RESET_TOLERANCE_MS) return
+      const raw = windowCrossings(groups.get(reset), spend, { windowStart: starts[i], windowMs: ms, coveredFrom })
+      const clean = cleanCrossings(raw, { rows: spend, failed, windowStart: starts[i] })
+      const est = seriesCap(clean.crossings)
+      if (est) out.push({ ...est, dropped: clean.dropped })
     })
     return out
   }

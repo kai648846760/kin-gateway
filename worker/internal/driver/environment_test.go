@@ -91,13 +91,18 @@ func TestTheRepeatedEnvironmentTurnIsNotTheSystemPrompt(t *testing.T) {
 		t.Fatalf("the caller's directory is still named: %q", system)
 	}
 
-	// A system turn that is the caller's own instruction does stay.
+	// A system turn that is the caller's own instruction does stay: one that
+	// opens the conversation in the system prompt, one after a turn with it.
 	payload["messages"] = []any{
+		map[string]any{"role": "system", "content": "Answer in French."},
 		map[string]any{"role": "user", "content": "go"},
 		map[string]any{"role": "system", "content": "Never touch the network."},
 	}
-	if system := requestSystem(payload, ""); !strings.Contains(system, "Never touch the network.") {
-		t.Fatalf("a caller's own system turn must reach the model: %q", system)
+	if system := requestSystem(payload, ""); !strings.Contains(system, "Answer in French.") || strings.Contains(system, "Never touch the network.") {
+		t.Fatalf("the opening system turn is the system prompt, a later one is not: %q", system)
+	}
+	if input, _ := cliInput(payload, "Claude Code"); !strings.Contains(input.(string), "Never touch the network.") {
+		t.Fatalf("a caller's own system turn must reach the model: %q", input)
 	}
 
 	// The environment update Claude Code sends when the directory changes on

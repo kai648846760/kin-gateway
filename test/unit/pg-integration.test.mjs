@@ -281,6 +281,39 @@ test('PostgreSQL end-to-end engine, repos, read pool, metrics, aggregation, and 
       assert.equal(inv.env.PGPASSWORD, 's@cret/pw')
       assert.doesNotMatch(inv.uri, /s%40cret/)
       assert.doesNotMatch(inv.uri, /s@cret/)
+
+      // 13. Plan calibration rows: billed spend vs failed zero-cost runs (BIGINT duration, NULL cost, fable filter)
+      const calAt = (min) => new Date(Date.now() - min * 60_000).toISOString()
+      const calRow = (id, fields) =>
+        logs.insertSummary({ id, request_id: id, vm_id: 'vm_cal', model: 'claude-opus-5-5', status: 502, ...fields })
+      calRow('cal_ok', { created_at: calAt(40), status: 200, duration_ms: 30_000, total_cost: 1.25 })
+      calRow('cal_fail', { created_at: calAt(30), duration_ms: 60_000, total_cost: 0, error_code: 'native_cli_error' })
+      calRow('cal_null', { created_at: calAt(25), duration_ms: 5000, error_code: 'worker_timeout' })
+      calRow('cal_short', { created_at: calAt(20), duration_ms: 4999, total_cost: 0, error_code: 'slot_busy' })
+      calRow('cal_fable', {
+        created_at: calAt(15),
+        duration_ms: 9000,
+        total_cost: 0,
+        error_code: 'native_cli_error',
+        model: 'claude-fable-5-2',
+      })
+      const calSince = calAt(60)
+      assert.deepEqual(
+        logs.listVmSpendRows('vm_cal', calSince).map((r) => [r.cost, r.end - r.start]),
+        [[1.25, 30_000]],
+      )
+      assert.deepEqual(
+        logs
+          .listVmFailedRows('vm_cal', calSince)
+          .map((r) => r.end - r.start)
+          .sort((a, b) => a - b),
+        [5000, 60_000],
+      )
+      assert.deepEqual(
+        logs.listVmFailedRows('vm_cal', calSince, { fable: 'only' }).map((r) => r.end - r.start),
+        [9000],
+      )
+      assert.equal(logs.listVmFailedRows('vm_cal', calSince, { fable: 'include' }).length, 3)
     } finally {
       try {
         fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3 })
