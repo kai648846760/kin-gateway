@@ -139,6 +139,17 @@ type profile interface {
 	cleanup()
 }
 
+// staller is a profile that can say why a turn came to nothing (agy: the
+// account was refused) in place of the generic 502.
+type staller interface{ stalled() error }
+
+func stalledError(p profile) error {
+	if st, ok := p.(staller); ok {
+		return st.stalled()
+	}
+	return nil
+}
+
 type turnMark struct {
 	file   string
 	offset int64
@@ -544,9 +555,15 @@ func (s *shim) run(text string, pastes []string) (*turnResult, error) {
 			_, _ = s.Write([]byte("\r"))
 		}
 		if ready && readyFor > idleWait {
+			if err := stalledError(s.p); err != nil {
+				return nil, err
+			}
 			return nil, &statusError{status: 502, msg: fmt.Sprintf("%s answered nothing: %s", s.p.name(), tailOf(screen))}
 		}
 		if time.Since(submitted) > submitWait && !s.p.started(m) && !busy {
+			if err := stalledError(s.p); err != nil {
+				return nil, err
+			}
 			return nil, &statusError{status: 502, msg: fmt.Sprintf("%s did not take the message: %s", s.p.name(), tailOf(screen))}
 		}
 		if time.Now().After(deadline) {

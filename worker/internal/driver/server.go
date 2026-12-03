@@ -28,6 +28,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kai648846760/kin-gateway/worker/internal/agenttui"
 	"github.com/kai648846760/kin-gateway/worker/internal/claudetui"
@@ -2629,10 +2630,19 @@ func driverError(err error) (int, string, string) {
 		status = http.StatusBadRequest
 		code = anthropicErrorType(status)
 	}
-	if len(message) > 300 {
-		message = message[:300]
+	return status, code, clipText(message, 300)
+}
+
+// clipText cuts s to at most n bytes without splitting a character (a
+// Chinese reason cut at a byte ended "请\ufffd\ufffd" in the panel).
+func clipText(s string, n int) string {
+	if len(s) <= n {
+		return s
 	}
-	return status, code, message
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // statusOverloaded is Anthropic's "overloaded" status: the model has no

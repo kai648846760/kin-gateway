@@ -126,3 +126,53 @@ test('the agent monitor reads an agy slot model list again once it is hours old'
   await monitor.runOnce()
   assert.deepEqual(asked, ['vm-03', 'vm-02', 'vm-03'])
 })
+
+test('agy /usage on an account Google refused names why; other replies do not', async () => {
+  const { agyIneligibleReason, agyIneligibleMessage } = await import('../../src/lib/vm/agy-quota.mjs')
+  const why =
+    'Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.'
+  const reply = JSON.stringify({ conversation_id: '', status: 'ERROR', response: '', error: why, usage: null })
+  assert.equal(agyIneligibleReason(reply), why)
+  assert.equal(agyIneligibleReason(`${reply}\nmore`), why, 'a reply with a trailing line')
+  assert.equal(
+    agyIneligibleReason(`Print mode: eligibility check failed: ${why}`),
+    `Print mode: eligibility check failed: ${why}`,
+  )
+  assert.equal(agyIneligibleReason(JSON.stringify({ status: 'ERROR', error: 'deadline exceeded' })), null)
+  assert.equal(agyIneligibleReason('Gemini models  12% used'), null)
+  assert.equal(agyIneligibleReason(''), null)
+  assert.match(agyIneligibleMessage(why), /拒绝了该槽位的账号.*代理/)
+  assert.doesNotMatch(agyIneligibleMessage('Eligibility check failed: other'), /代理/)
+})
+
+test('the agent monitor parks an agy slot whose account Google refused, once', async () => {
+  const { createAgentQuotaMonitor } = await import('../../src/lib/admin/agent-quota-monitor.mjs')
+  let clock = Date.parse('2026-12-03T12:00:00Z')
+  const records = {
+    'vm-02': { id: 'vm-02', platform: 'google' },
+    'vm-03': { id: 'vm-03', platform: 'google' },
+  }
+  const parked = []
+  const monitor = createAgentQuotaMonitor({
+    projectRoot: '/nowhere',
+    listVms: () => Object.values(records).map((vm) => ({ ...vm, has_token: true, status: 'running' })),
+    readVm: (id) => records[id],
+    refreshAgyQuota: async (_root, vm) =>
+      vm.id === 'vm-02'
+        ? { ok: false, ineligible: 'Eligibility check failed: not currently available in your location.' }
+        : { ok: false, ineligible: null },
+    markUnschedulable: (_root, id, reason, detail) => {
+      parked.push({ id, reason, message: detail?.message })
+      records[id].unschedulable = { reason }
+    },
+    now: () => clock,
+  })
+  await monitor.runOnce()
+  assert.equal(parked.length, 1)
+  assert.equal(parked[0].id, 'vm-02')
+  assert.equal(parked[0].reason, 'account_ineligible')
+  assert.match(parked[0].message, /Antigravity 拒绝了该槽位的账号.*代理/)
+  clock += 11 * 60_000
+  await monitor.runOnce()
+  assert.equal(parked.length, 1, 'a slot already parked for it is not written again')
+})

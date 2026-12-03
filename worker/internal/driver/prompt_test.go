@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kai648846760/kin-gateway/worker/internal/config"
 )
@@ -160,6 +161,22 @@ func TestAPromptTooLongIsTheCallersRequest(t *testing.T) {
 	status, code, _ = driverError(errors.New("Claude CLI exited: exit status 1"))
 	if status != http.StatusBadGateway || code != "native_cli_error" {
 		t.Fatalf("an unrelated CLI failure: status=%d code=%s", status, code)
+	}
+}
+
+// A long reason in Chinese is cut whole: the panel showed "请\ufffd\ufffd".
+func TestADriverErrorIsCutOnACharacter(t *testing.T) {
+	long := strings.Repeat("a", 299) + "请检查代理"
+	_, _, message := driverError(errors.New(long))
+	if !utf8.ValidString(message) || message != strings.Repeat("a", 299) {
+		t.Fatalf("message=%q", message)
+	}
+	_, _, message = driverError(errors.New(strings.Repeat("账号", 80)))
+	if !utf8.ValidString(message) || len(message) != 300 {
+		t.Fatalf("len=%d message=%q", len(message), message)
+	}
+	if clipText("短", 300) != "短" || clipText("请", 1) != "" {
+		t.Fatal("short text is kept; nothing whole fits in one byte")
 	}
 }
 

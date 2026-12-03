@@ -15,7 +15,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { atomicWriteJson } from '../vm/vm-file.mjs'
 import { normalizeVmKind, usesHostCodexKernel } from '../vm/vm-kind.mjs'
-import { normalizeCodexAutoReset } from '../vm/vm-registry.mjs'
+import { agyIneligibleMessage } from '../vm/agy-quota.mjs'
+import { markUnschedulable as markVmUnschedulable, normalizeCodexAutoReset } from '../vm/vm-registry.mjs'
 
 const DAY_MIN = 24 * 60
 
@@ -91,6 +92,7 @@ export function createAgentQuotaMonitor({
   resetOpenaiQuota,
   refreshAgyQuota,
   refreshAgyModels = null,
+  markUnschedulable = markVmUnschedulable,
   modelsStaleMs = 6 * 60 * 60_000,
   intervalMs = 5 * 60_000,
   staleMs = 10 * 60_000,
@@ -147,7 +149,16 @@ export function createAgentQuotaMonitor({
         try {
           if (kind === 'agy' && due(vm.id)) {
             last.set(vm.id, now())
-            await refreshAgyQuota(projectRoot, vm)
+            const q = await refreshAgyQuota(projectRoot, vm)
+            // Google refused the account (its exit's region, most often): no
+            // request is sent to fail first. A proxy rebind or the operator
+            // lets it back; a later reading does not.
+            if (q?.ineligible && readVm(vm.id)?.unschedulable?.reason !== 'account_ineligible') {
+              markUnschedulable(projectRoot, vm.id, 'account_ineligible', {
+                message: agyIneligibleMessage(q.ineligible).slice(0, 300),
+              })
+              log({ event: 'agy_account_ineligible', vm_id: vm.id })
+            }
           }
           if (kind === 'agy') {
             await agyModels(vm)

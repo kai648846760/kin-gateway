@@ -115,6 +115,49 @@ export function persistAgyPlan(projectRoot, vmId, plan) {
   return name
 }
 
+const AGY_INELIGIBLE = /eligibility check failed|not eligible for antigravity/i
+
+/** The error agy's -p reply carries (`{"status":"ERROR","error":"…"}`), else the whole reply. */
+function agyReplyError(output) {
+  const text = String(output || '').trim()
+  try {
+    const said = JSON.parse(text)?.error
+    if (said) return String(said)
+  } catch {}
+  const quoted = text.match(/"error"\s*:\s*"((?:[^"\\]|\\.)*)"/)
+  if (quoted) {
+    try {
+      return JSON.parse(`"${quoted[1]}"`)
+    } catch {
+      return quoted[1]
+    }
+  }
+  return text
+}
+
+/**
+ * Why Google refused the slot's account ("Eligibility check failed: Your
+ * current account is not eligible for Antigravity, because it is not
+ * currently available in your location."), from agy's reply; null when it
+ * did not. agy runs nothing for such an account: chat is refused alike.
+ */
+export function agyIneligibleReason(output) {
+  const said = agyReplyError(output)
+  if (!AGY_INELIGIBLE.test(said)) return null
+  const line = said.split('\n').find((l) => AGY_INELIGIBLE.test(l)) || said
+  return line.trim().slice(0, 300)
+}
+
+/** The panel's words for it, as the slot's worker says them on a refused chat. */
+export function agyIneligibleMessage(why) {
+  let msg = `Antigravity 拒绝了该槽位的账号（${String(why || '').trim()}）`
+  if (/location/i.test(why)) {
+    msg +=
+      '：Google 按槽位出口 IP 判断地区，这个出口所在的国家/地区不在 Antigravity 开放范围内，请给该槽位换一个开放地区的代理'
+  }
+  return msg
+}
+
 /** Runs `agy /usage` in the slot and saves the reading on the VM. */
 export async function refreshAgyQuota(projectRoot, vm, { timeoutMs = 45_000, ops = {} } = {}) {
   const checkedAt = new Date().toISOString()
@@ -129,8 +172,18 @@ export async function refreshAgyQuota(projectRoot, vm, { timeoutMs = 45_000, ops
     })
     const parsed = parseAgyUsage(res?.stdout)
     if (!parsed) {
-      const why = String(res?.stdout || res?.stderr || '').trim().slice(0, 200) || 'no usage in the reply'
-      return { ok: false, quota: persistAgyQuota(projectRoot, vm.id, { error: why, checked_at: checkedAt }) }
+      const ineligible = agyIneligibleReason(res?.stdout) || agyIneligibleReason(res?.stderr)
+      const why =
+        ineligible ||
+        String(res?.stdout || res?.stderr || '')
+          .trim()
+          .slice(0, 200) ||
+        'no usage in the reply'
+      return {
+        ok: false,
+        ineligible,
+        quota: persistAgyQuota(projectRoot, vm.id, { error: why, checked_at: checkedAt }),
+      }
     }
     return { ok: true, quota: persistAgyQuota(projectRoot, vm.id, { groups: parsed.groups, checked_at: checkedAt }) }
   } catch (err) {

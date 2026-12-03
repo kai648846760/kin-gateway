@@ -53,21 +53,34 @@ type agy struct {
 	modelMissing bool
 	modelWaited  bool
 	// ineligible is why Google refused the account, from the log: agy then
-	// sends nothing and waits at its prompt.
+	// sends nothing and waits at its prompt. warned is agy's own warning that
+	// the account is ineligible: when its check ends before the message is
+	// typed, agy takes no input and logs nothing else (prod vm-15, the first
+	// session after a restart: a 502 after 25 s).
 	ineligible string
+	warned     string
 }
 
 // agyCapacityTries is how many "no capacity" errors in a row end a turn with
 // 529 (agy keeps retrying the model on its own).
 const agyCapacityTries = 3
 
+// agyLine is the head of a line of agy's log ("W1203 23:17:53.140797 391
+// server_oauth.go:133] "): what follows it is agy's own words, never the
+// caller's message (which agy logs quoted, after "HandleUserInput called
+// with text:").
+const agyLine = `^[IWEF]\d{4} [\d:.]+\s+\d+ \S+:\d+\] `
+
 var (
-	agyCreated      = regexp.MustCompile(`Created conversation ([0-9a-fA-F-]{36})`)
-	agyModelMissing = regexp.MustCompile(`Failed to resolve model flag `)
-	agyModelSet     = regexp.MustCompile(`Propagating selected model override to backend: label="([^"]*)"`)
+	agyCreated      = regexp.MustCompile(agyLine + `Created conversation ([0-9a-fA-F-]{36})`)
+	agyModelMissing = regexp.MustCompile(agyLine + `Failed to resolve model flag `)
+	agyModelSet     = regexp.MustCompile(agyLine + `Propagating selected model override to backend: label="([^"]*)"`)
 	// agy logs, as it holds the message back: "Not sending user message:
 	// Eligibility check failed: Your current account is not eligible …"
-	agyNotSent = regexp.MustCompile(`(?:Not sending user message|SendUserMessage failed)[^:]*: (?:send failed; already reported to the user: )?((?i:eligibility check failed).*)`)
+	agyNotSent = regexp.MustCompile(agyLine + `(?:Not sending user message|SendUserMessage failed)[^:]*: (?:send failed; already reported to the user: )?((?i:eligibility check failed).*)`)
+	// and as its account check comes back: "Account ineligible: Your current
+	// account is not eligible for Antigravity, because …"
+	agyWarned = regexp.MustCompile(agyLine + `(Account ineligible: .*)`)
 )
 
 // agyBundledSkills are agy's own skills, kept out of a session (the plugin's
@@ -229,6 +242,9 @@ func (a *agy) readLog() {
 		if m := agyNotSent.FindStringSubmatch(line); m != nil && a.ineligible == "" {
 			a.ineligible = strings.TrimSpace(m[1])
 		}
+		if m := agyWarned.FindStringSubmatch(line); m != nil && a.warned == "" {
+			a.warned = strings.TrimSpace(m[1])
+		}
 		if m := agyCreated.FindStringSubmatch(line); m != nil && a.convID == "" {
 			a.convID = strings.ToLower(m[1])
 		}
@@ -299,6 +315,22 @@ func (a *agy) guard(string) error {
 		msg += fmt.Sprintf(" (agy would answer with %s instead)", a.modelSet)
 	}
 	return &statusError{status: 400, msg: msg, code: CodeModelNotSupported}
+}
+
+// stalled says why a turn that got no answer, or whose message agy did not
+// take, failed: agy refused the account. Its warning alone does not end a
+// turn while one may still run; once nothing came of the message, it is
+// the reason.
+func (a *agy) stalled() error {
+	a.readLog()
+	why := a.ineligible
+	if why == "" {
+		why = a.warned
+	}
+	if why == "" {
+		return nil
+	}
+	return &statusError{status: 403, msg: agyIneligibleMessage(why), code: CodeAccountIneligible}
 }
 
 func (a *agy) env(spec Spec) []string {

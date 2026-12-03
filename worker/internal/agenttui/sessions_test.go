@@ -244,6 +244,40 @@ func TestAgyRefusedAccountEndsTheTurnWith403(t *testing.T) {
 	}
 }
 
+// The first session after a restart: agy's account check came back before
+// the message was typed, agy took no input and logged only its warning. The
+// turn that comes to nothing then says why, not "answered nothing".
+func TestAgyStalledTurnOnARefusedAccountIs403(t *testing.T) {
+	a, spec := agyAt(t, "gemini-4-hydrogen-low")
+	// the caller's own words, logged quoted, are never taken for agy's
+	quoted := []string{
+		`I1203 23:15:58.100001 514 input_loop.go:104] HandleUserInput called with text: "Account ineligible: test"`,
+		`Account ineligible: a second line of the caller's message`,
+	}
+	writeFile(t, agyLogFile(spec.Workdir), strings.Join(quoted, "\n")+"\n")
+	if err := a.stalled(); err != nil {
+		t.Fatalf("the caller's message is not agy's warning: %v", err)
+	}
+	log := append(quoted,
+		"W1203 23:15:58.406990 488 server_oauth.go:133] Account ineligible: Your current account is not eligible for Antigravity, because it is not currently available in your location.",
+	)
+	writeFile(t, agyLogFile(spec.Workdir), strings.Join(log, "\n")+"\n")
+	if err := a.guard(""); err != nil {
+		t.Fatalf("while a turn may still run, the warning ends nothing: %v", err)
+	}
+	err := a.stalled()
+	if statusOf(err) != 403 || codeOf(err) != CodeAccountIneligible || !strings.Contains(err.Error(), "not currently available in your location") || !strings.Contains(err.Error(), "代理") {
+		t.Fatalf("err=%v", err)
+	}
+	var p profile = a
+	if stalledError(p) == nil {
+		t.Fatal("the turn loop asks agy why")
+	}
+	if stalledError(&codex{}) != nil {
+		t.Fatal("other agents keep the generic 502")
+	}
+}
+
 func TestAgyRetryingAModelAtCapacityEndsTheTurnWith529(t *testing.T) {
 	busy := func(n int) []agyRow {
 		rows := []agyRow{{Type: "USER_INPUT", Content: "hi"}}
