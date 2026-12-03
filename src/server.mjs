@@ -54,7 +54,7 @@ import { createUsageProbeMonitor, normalizeUsageProbeConfig } from './lib/oauth/
 import { createCatalogMonitor, withCatalogSyncOnLogin } from './lib/admin/catalog-monitor.mjs'
 import { createAgentQuotaMonitor } from './lib/admin/agent-quota-monitor.mjs'
 import { queryOpenaiQuota, resetOpenaiQuota } from './lib/oauth/openai-quota.mjs'
-import { refreshAgyQuota } from './lib/vm/agy-quota.mjs'
+import { refreshAgyModels, refreshAgyQuota } from './lib/vm/agy-quota.mjs'
 import { invalidateLiveCredentialCache } from './lib/admin/panel-live-credentials.mjs'
 import { normalizeHealthProbeConfig, createHealthProbeMonitor, HEALTH_REAL_HEADER } from './lib/admin/health-probe.mjs'
 import { normalizeNotifyConfig, createNotifyMonitor, dispatchNotify, notifyChannelsReady } from './lib/admin/notify.mjs'
@@ -814,6 +814,7 @@ agentQuotaMonitor = createAgentQuotaMonitor({
   queryOpenaiQuota,
   resetOpenaiQuota,
   refreshAgyQuota,
+  refreshAgyModels,
   log: (event) => console.log(JSON.stringify(event)),
 })
 notifyMonitor = createNotifyMonitor({

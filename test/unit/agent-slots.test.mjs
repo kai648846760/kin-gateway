@@ -160,7 +160,7 @@ function fakeRes() {
   return res
 }
 
-async function runAgent(t, { protocol, body, worker, vms }) {
+async function runAgent(t, { protocol, body, worker, vms, agent = 'agy', routing, cfg, stickyRouter, ops = {} }) {
   const root = project(t)
   for (const vm of vms) writeVm(root, vm)
   const res = fakeRes()
@@ -172,7 +172,7 @@ async function runAgent(t, { protocol, body, worker, vms }) {
   const stats = { errors: 0, requests: 0, convert: 0, by_route: {} }
   const calls = []
   await handleAgentProtocol({
-    agent: 'agy',
+    agent,
     req: { headers: {}, once() {}, off() {} },
     res,
     protocol,
@@ -189,7 +189,11 @@ async function runAgent(t, { protocol, body, worker, vms }) {
     ownerScope: null,
     pinVmId: null,
     model: body.model,
+    ...(routing ? { routing } : {}),
+    ...(cfg ? { cfg } : {}),
+    ...(stickyRouter ? { stickyRouter } : {}),
     ops: {
+      ...ops,
       listVms: () => vms.map((vm) => ({ ...vm, has_token: true })),
       streamGoWorker: async (opts) => {
         calls.push(opts)
@@ -435,4 +439,181 @@ test('the slot test tab sends an agent slot through /v1/messages pinned to it, u
   assert.equal(refused.ok, false)
   assert.equal(refused.error.code, 'model_not_allowed')
   assert.equal(calls.length, 1)
+})
+
+const agyVms = [
+  { id: 'vm-02', platform: 'google', family: 'agy', status: 'running' },
+  { id: 'vm-03', platform: 'google', family: 'agy', status: 'running' },
+]
+
+test('a model at capacity is answered at once: no other slot, the binding kept, 503 to OpenAI callers', async (t) => {
+  const unbound = []
+  const stickyRouter = {
+    collectPoolKeys: () => ['conv-1'],
+    extractPoolKey: () => 'conv-1',
+    resolve: () => ({ vmId: 'vm-02' }),
+    bind() {},
+    unbind: (key) => unbound.push(key),
+  }
+  const overloaded = {
+    ok: false,
+    status: 529,
+    body: { type: 'error', error: { type: 'overloaded_error', code: 'overloaded_error', message: 'agy: the model has no capacity upstream right now' } },
+    headers: {},
+  }
+  const anthropic = await runAgent(t, {
+    protocol: 'anthropic.messages',
+    body: { model: 'gemini-3.1-pro-low', max_tokens: 10, messages: [{ role: 'user', content: 'hi' }] },
+    vms: agyVms,
+    stickyRouter,
+    worker: async () => overloaded,
+  })
+  assert.equal(anthropic.calls.length, 1)
+  assert.equal(anthropic.calls[0].exec.vmId, 'vm-02')
+  assert.equal(anthropic.replied.status, 529)
+  assert.equal(anthropic.replied.payload.error.type, 'overloaded_error')
+  assert.equal(anthropic.replied.payload.error.message, 'agy: the model has no capacity upstream right now')
+  assert.deepEqual(unbound, [])
+  const chat = await runAgent(t, {
+    protocol: 'openai.chat',
+    body: { model: 'gemini-3.1-pro-low', messages: [{ role: 'user', content: 'hi' }] },
+    vms: agyVms,
+    worker: async () => overloaded,
+  })
+  assert.equal(chat.calls.length, 1)
+  assert.equal(chat.replied.status, 503)
+  assert.equal(chat.replied.payload.error.code, 'overloaded_error')
+  assert.equal(chat.logBag.upstream_status, 529)
+})
+
+test('a worker that timed out is not run again on its slot: the conversation is not pasted twice', async (t) => {
+  const ensured = []
+  const timedOut = {
+    ok: false,
+    status: 0,
+    transportError: true,
+    body: { type: 'error', error: { type: 'worker_error', code: 'worker_timeout', message: 'slot worker idle timeout after 180000ms' } },
+  }
+  const down = { ok: false, status: 0, transportError: true, body: { type: 'error', error: { code: 'ECONNREFUSED', message: 'connect ECONNREFUSED' } } }
+  const ok = { ok: true, status: 200, body: { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }] }, headers: {} }
+  const seen = []
+  const { replied } = await runAgent(t, {
+    protocol: 'anthropic.messages',
+    body: { model: 'gemini-3.1-pro-low', max_tokens: 10, messages: [{ role: 'user', content: 'hi' }] },
+    vms: agyVms,
+    ops: { ensureRustKernel: async (exec) => (ensured.push(exec.vmId), { ok: true }) },
+    worker: async (opts) => {
+      seen.push(opts.exec.vmId)
+      // the first slot times out; the second's worker is down, then up
+      if (seen.length === 1) return timedOut
+      if (seen.length === 2) return down
+      return ok
+    },
+  })
+  assert.equal(seen[0] === seen[1], false, 'the timed-out slot is left, not rerun')
+  assert.deepEqual(ensured, [seen[1]], 'a worker that never took the request is brought up and tried once more')
+  assert.equal(seen[2], seen[1])
+  assert.equal(replied.status, 200)
+})
+
+test('a model agy does not know on a slot: its list is read again and another slot answers', async (t) => {
+  const refreshed = []
+  const missing = {
+    ok: false,
+    status: 400,
+    body: {
+      type: 'error',
+      error: { type: 'invalid_request_error', code: 'model_not_supported', message: 'Antigravity: this account has no model "gemini-9-pro"' },
+    },
+    headers: {},
+  }
+  const ok = { ok: true, status: 200, body: { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }] }, headers: {} }
+  const seen = []
+  const first = await runAgent(t, {
+    protocol: 'anthropic.messages',
+    body: { model: 'gemini-9-pro', max_tokens: 10, messages: [{ role: 'user', content: 'hi' }] },
+    vms: agyVms,
+    ops: { refreshAgyModels: async (_root, vm) => (refreshed.push(vm.id), [{ id: 'gemini-3.1-pro-low' }]) },
+    worker: async (opts) => (seen.push(opts.exec.vmId), seen.length === 1 ? missing : ok),
+  })
+  assert.equal(seen.length, 2)
+  assert.notEqual(seen[0], seen[1])
+  assert.deepEqual(refreshed, [seen[0]])
+  assert.equal(first.replied.status, 200)
+
+  // no slot has it: 400 with what the slots list
+  refreshed.length = 0
+  const none = await runAgent(t, {
+    protocol: 'openai.chat',
+    body: { model: 'gemini-9-pro', messages: [{ role: 'user', content: 'hi' }] },
+    vms: agyVms.map((vm) => ({ ...vm, agent_models: [{ id: 'gemini-3.1-pro-low' }, { id: 'gemini-9-pro' }] })),
+    ops: { refreshAgyModels: async (_root, vm) => (refreshed.push(vm.id), [{ id: 'gemini-3.1-pro-low' }]) },
+    worker: async () => missing,
+  })
+  assert.equal(refreshed.length, 2)
+  assert.equal(none.replied.status, 400)
+  assert.equal(none.replied.payload.error.code, 'model_not_supported')
+  assert.match(none.replied.payload.error.message, /this account has no model/)
+})
+
+test('a streamed turn that waits keeps the caller connection alive and may still move to another slot', async (t) => {
+  const failed = { ok: false, status: 502, body: { type: 'error', error: { code: 'native_cli_error', message: 'boom' } }, headers: {} }
+  const seen = []
+  const worker = async (opts) => {
+    seen.push(opts.exec.vmId)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    if (seen.length === 1) return failed
+    opts.onCommit()
+    for (const line of [
+      'event: message_start',
+      'data: {"type":"message_start","message":{"id":"m","type":"message","role":"assistant","content":[],"model":"gemini-3.1-pro-low","usage":{"input_tokens":1,"output_tokens":0}}}',
+      '',
+      'event: message_stop',
+      'data: {"type":"message_stop"}',
+      '',
+    ])
+      await opts.onEvent(line)
+    return { ok: true, status: 200, body: {}, usage: { input_tokens: 1, output_tokens: 1 }, headers: {} }
+  }
+  const routing = { failover: { stream_keepalive_ms: 10, queue_keepalive_delay_ms: 0 } }
+  const ok = await runAgent(t, {
+    protocol: 'anthropic.messages',
+    body: { model: 'gemini-3.1-pro-low', max_tokens: 10, stream: true, messages: [{ role: 'user', content: 'hi' }] },
+    vms: agyVms,
+    routing,
+    worker,
+  })
+  const out = ok.res.chunks.join('')
+  assert.equal(seen.length, 2, 'the keepalive alone does not stop a move to another slot')
+  assert.match(out, /^event: ping\n/)
+  assert.match(out, /event: message_start\n/)
+  assert.equal(ok.replied, null)
+  assert.equal(ok.res.ended, true)
+
+  // every slot fails after the keepalive went out: the error is an event, not a status
+  seen.length = 0
+  const bad = await runAgent(t, {
+    protocol: 'openai.chat',
+    body: { model: 'gemini-3.1-pro-low', stream: true, messages: [{ role: 'user', content: 'hi' }] },
+    vms: agyVms,
+    routing,
+    worker: async (opts) => (seen.push(opts.exec.vmId), await new Promise((resolve) => setTimeout(resolve, 40)), failed),
+  })
+  const badOut = bad.res.chunks.join('')
+  assert.equal(bad.replied, null)
+  assert.match(badOut, /^: keepalive\n\n/)
+  assert.match(badOut, /"code":"native_cli_error"/)
+  assert.match(badOut, /data: \[DONE\]\n\n$/)
+  assert.equal(bad.res.ended, true)
+})
+
+test('Codex and Antigravity slots are sized by their CLI, not by Claude Code', async () => {
+  const { effectiveSlotCount, slotsForLimits } = await import('../../src/lib/vm/slot-capacity.mjs')
+  const slot = (platform, memory, pids_limit) => ({ id: 'vm-x', platform, machine: { memory, ...(pids_limit ? { pids_limit } : {}) } })
+  // a 1 GiB Codex slot with the default 256 pids holds 3 native Codex sessions
+  assert.equal(effectiveSlotCount(slot('openai', '1g')), 3)
+  assert.equal(effectiveSlotCount(slot('openai', '512m')), 1)
+  assert.equal(slotsForLimits({ memoryMiB: 2048, pids: 448, agent: 'agy' }), 6)
+  // a Claude slot of the same 1 GiB holds 2
+  assert.equal(effectiveSlotCount({ id: 'vm-y', machine: { memory: '1g', pids_limit: 448 }, claude: {} }), 2)
 })

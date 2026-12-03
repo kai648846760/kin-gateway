@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -236,7 +237,7 @@ func TestLaunchReclaimsTheLongestParkedSeat(t *testing.T) {
 	oldest, newer := parked(10*time.Minute), parked(time.Minute)
 	server.sessions["oldest"] = oldest
 	server.sessions["newer"] = newer
-	session, err := server.launch("fresh", sessionOptions{model: "claude-test"}, false)
+	session, err := server.launch(context.Background(), "fresh", sessionOptions{model: "claude-test"}, false)
 	if err != nil {
 		t.Fatalf("a slot whose processes are all parked must still start a conversation: %v", err)
 	}

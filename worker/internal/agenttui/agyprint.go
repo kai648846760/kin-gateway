@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -218,8 +219,12 @@ func (s *printShim) emit(v any) {
 
 func (s *printShim) ev(e map[string]any) { s.emit(map[string]any{"type": "stream_event", "event": e}) }
 
-func (s *printShim) fail(status int, why string) {
-	s.emit(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "result": why, "api_error_status": status})
+func (s *printShim) fail(status int, why string, code ...string) {
+	line := map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "result": why, "api_error_status": status}
+	if len(code) > 0 && code[0] != "" {
+		line["api_error_code"] = code[0]
+	}
+	s.emit(line)
 }
 
 func (s *printShim) ensureMessage() {
@@ -352,7 +357,7 @@ func (s *printShim) event(line []byte) {
 			if why == "" {
 				why = "agy ended the turn with an error"
 			}
-			s.fail(agyErrorStatus(why), why)
+			s.fail(agyErrorStatus(why), why, agyErrorCode(why))
 			s.text.Reset()
 			return
 		}
@@ -374,10 +379,31 @@ func (s *printShim) event(line []byte) {
 	}
 }
 
+// agyModelUnknown: agy refused the --model it was given ("invalid model
+// selection … is not recognized as a known model"), a model the account does
+// not list (any more).
+var agyModelUnknown = regexp.MustCompile(`(?i)invalid model selection|not recognized as a known model`)
+
+// agyErrorCode is the error code an agy turn error reads as, "" for the one
+// its status implies.
+func agyErrorCode(why string) string {
+	switch {
+	case agyModelUnknown.MatchString(why):
+		return CodeModelNotSupported
+	case capacityRe.MatchString(why):
+		return "overloaded_error"
+	}
+	return ""
+}
+
 // agyErrorStatus is the HTTP status an agy turn error reads as.
 func agyErrorStatus(why string) int {
 	l := strings.ToLower(why)
 	switch {
+	case agyModelUnknown.MatchString(why):
+		return 400
+	case capacityRe.MatchString(why):
+		return 529
 	case strings.Contains(l, "not authenticated") || strings.Contains(l, "sign in") || strings.Contains(l, "unauthenticated"):
 		return 401
 	case strings.Contains(l, "quota") || strings.Contains(l, "rate limit") || strings.Contains(l, "resource_exhausted") || strings.Contains(l, "limit reached"):

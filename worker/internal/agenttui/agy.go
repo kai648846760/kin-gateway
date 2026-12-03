@@ -5,6 +5,8 @@ package agenttui
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -27,11 +29,40 @@ import (
 // ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl:
 // a USER_INPUT row per message, PLANNER_RESPONSE rows with the model's words
 // and the step's tokens.
+//
+// Which conversation is the session's is read, never guessed: agy writes
+// its log to a file of the session's own (--log-file), which says "Created
+// conversation <id>"; agy's cache/last_conversations.json maps the workdir
+// to it too. (Its default log is named to the second, so sessions started
+// together shared one, and the newest transcript holding the message's
+// first words was another conversation's as often as not.)
 type agy struct {
-	home    string
-	file    string
-	atStart map[string]bool
+	home string
+	file string
+	// workdir is the session's; logFile is agy's log for this process alone,
+	// read as far as logOffset.
+	workdir   string
+	logFile   string
+	logOffset int64
+	// convID is the session's conversation, from the log (or the cache).
+	convID string
+	// model is the one asked for; agy says in its log whether it resolved it
+	// (modelSet, the label it went with) or fell back (modelMissing).
+	model        string
+	modelSet     string
+	modelMissing bool
+	modelWaited  bool
 }
+
+// agyCapacityTries is how many "no capacity" errors in a row end a turn with
+// 529 (agy keeps retrying the model on its own).
+const agyCapacityTries = 3
+
+var (
+	agyCreated      = regexp.MustCompile(`Created conversation ([0-9a-fA-F-]{36})`)
+	agyModelMissing = regexp.MustCompile(`Failed to resolve model flag `)
+	agyModelSet     = regexp.MustCompile(`Propagating selected model override to backend: label="([^"]*)"`)
+)
 
 // agyBundledSkills are agy's own skills, kept out of a session (the plugin's
 // list); the ones under builtin/skills are added as found.
@@ -61,8 +92,12 @@ func writeJSON(path string, v any) error {
 	return os.WriteFile(path, append(b, '\n'), 0o600)
 }
 
+// agyLogFile is the session's agy log, beside its workdir (agy may look
+// through the workdir; the log is not the conversation's).
+func agyLogFile(workdir string) string { return filepath.Clean(workdir) + ".agy.log" }
+
 func (a *agy) prepare(spec Spec) error {
-	a.atStart = setOf(a.glob())
+	a.workdir, a.logFile, a.model = spec.Workdir, agyLogFile(spec.Workdir), strings.TrimSpace(spec.Model)
 	// onboarding done: agy asks nothing before its prompt
 	onboarding := filepath.Join(a.dir(), "cache", "onboarding.json")
 	if _, err := os.Stat(onboarding); err != nil {
@@ -144,7 +179,7 @@ func agySettings(spec Spec) map[string]any {
 func (a *agy) args(spec Spec) []string {
 	merged := agySettings(spec)
 	settings, _ := json.Marshal(merged)
-	args := []string{"--settings", string(settings)}
+	args := []string{"--settings", string(settings), "--log-file", agyLogFile(spec.Workdir)}
 	if spec.Model != "" {
 		args = append(args, "--model", spec.Model)
 	}
@@ -152,6 +187,103 @@ func (a *agy) args(spec Spec) []string {
 		args = append(args, "--effort", e)
 	}
 	return args
+}
+
+func (a *agy) cleanup() {
+	if a.logFile != "" {
+		_ = os.Remove(a.logFile)
+	}
+}
+
+// readLog reads what agy logged since the last read: the conversation it
+// created, and whether it took the model asked for.
+func (a *agy) readLog() {
+	if a.logFile == "" {
+		return
+	}
+	f, err := os.Open(a.logFile)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if _, err := f.Seek(a.logOffset, io.SeekStart); err != nil {
+		return
+	}
+	br := bufio.NewReaderSize(f, 1<<16)
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			// a line not yet ended is read whole next time
+			return
+		}
+		a.logOffset += int64(len(line))
+		if m := agyCreated.FindStringSubmatch(line); m != nil && a.convID == "" {
+			a.convID = strings.ToLower(m[1])
+		}
+		if a.model != "" && a.modelSet == "" && !a.modelMissing {
+			if agyModelMissing.MatchString(line) {
+				a.modelMissing = true
+			} else if m := agyModelSet.FindStringSubmatch(line); m != nil {
+				a.modelSet = m[1]
+			}
+		}
+		// agy also logs, as the fallback took place, the label it went with
+		if a.modelMissing && a.modelSet == "" {
+			if m := agyModelSet.FindStringSubmatch(line); m != nil {
+				a.modelSet = m[1]
+			}
+		}
+	}
+}
+
+// conversation is the session's conversation id: from its log, else from
+// agy's map of workdirs to their last conversation.
+func (a *agy) conversation() string {
+	a.readLog()
+	if a.convID != "" {
+		return a.convID
+	}
+	raw, err := os.ReadFile(filepath.Join(a.dir(), "cache", "last_conversations.json"))
+	if err != nil {
+		return ""
+	}
+	var byDir map[string]any
+	if json.Unmarshal(raw, &byDir) != nil {
+		return ""
+	}
+	for _, dir := range []string{a.workdir, filepath.Clean(a.workdir)} {
+		if id, ok := byDir[dir].(string); ok && id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+// guard ends the session's first turn before it is sent when agy did not
+// take the model asked for: agy falls back to its default model on a name
+// its account does not list (logging "Failed to resolve model flag"), and
+// the answer would be billed as the model asked for.
+func (a *agy) guard(string) error {
+	if a.model == "" {
+		return nil
+	}
+	a.readLog()
+	if !a.modelWaited {
+		// agy resolves the flag a moment after its prompt is up
+		a.modelWaited = true
+		for end := time.Now().Add(3 * time.Second); a.modelSet == "" && !a.modelMissing && time.Now().Before(end); {
+			time.Sleep(pollInterval)
+			a.readLog()
+		}
+	}
+	if !a.modelMissing {
+		return nil
+	}
+	msg := fmt.Sprintf("Antigravity: this account has no model %q", a.model)
+	if a.modelSet != "" {
+		msg += fmt.Sprintf(" (agy would answer with %s instead)", a.modelSet)
+	}
+	return &statusError{status: 400, msg: msg, code: CodeModelNotSupported}
 }
 
 func (a *agy) env(spec Spec) []string {
@@ -235,7 +367,7 @@ func (a *agy) startup(screen string) (string, error) {
 		return "\x1b[B", nil
 	}
 	if agySignIn.MatchString(screen) {
-		return "", &statusError{401, "Antigravity 未登录：在面板该槽位的「账号」页打开登录终端登录"}
+		return "", &statusError{status: 401, msg: "Antigravity 未登录：在面板该槽位的「账号」页打开登录终端登录"}
 	}
 	if agyThemeNext.MatchString(screen) && strings.Contains(screen, "Navigate") {
 		return "\r", nil // the theme picker: keep the default
@@ -249,13 +381,14 @@ func (a *agy) startup(screen string) (string, error) {
 
 func (a *agy) mark(text string) turnMark {
 	if a.file == "" {
-		seen := setOf(a.glob())
-		for k := range a.atStart {
-			seen[k] = true
-		}
-		return turnMark{seen: seen, snip: snip(text)}
+		// the conversation's transcript starts with this turn
+		return turnMark{}
 	}
-	return turnMark{file: a.file, rows: len(readAgyRows(a.file)), snip: snip(text)}
+	return turnMark{file: a.file, rows: len(readAgyRows(a.file))}
+}
+
+func (a *agy) transcript(id string) string {
+	return filepath.Join(a.dir(), "brain", id, ".system_generated", "logs", "transcript_full.jsonl")
 }
 
 func (a *agy) fileFor(m turnMark) string {
@@ -263,16 +396,18 @@ func (a *agy) fileFor(m turnMark) string {
 		return m.file
 	}
 	if a.file == "" {
-		a.file = newestHolding(a.glob(), m.seen, func(path string) bool {
-			for _, r := range readAgyRows(path) {
-				if r.Type == "USER_INPUT" && (m.snip == "" || strings.Contains(r.Content, m.snip)) {
-					return true
-				}
+		if id := a.conversation(); id != "" {
+			if path := a.transcript(id); fileExists(path) {
+				a.file = path
 			}
-			return false
-		})
+		}
 	}
 	return a.file
+}
+
+func fileExists(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && !fi.IsDir()
 }
 
 func (a *agy) started(m turnMark) bool {
@@ -350,6 +485,9 @@ func (a *agy) outcome(m turnMark, text string, readyFor time.Duration) (*turnRes
 func agyTurn(rows []agyRow, readyFor time.Duration) *turnResult {
 	res := &turnResult{}
 	answer, errText := "", ""
+	// noCapacity counts the "no capacity" errors since the model last
+	// answered: agy retries a model at capacity on its own for minutes
+	noCapacity := 0
 	for _, r := range rows {
 		switch {
 		case r.Type == "PLANNER_RESPONSE":
@@ -362,13 +500,21 @@ func agyTurn(rows []agyRow, readyFor time.Duration) *turnResult {
 			res.input += count(r.Input)
 			res.cacheRead += count(r.CacheRead)
 			res.output += count(r.Output)
+			noCapacity = 0
 		case strings.Contains(r.Type, "ERROR") || strings.EqualFold(r.Status, "ERROR"):
 			if r.Error != "" {
 				errText = r.Error
 			} else if r.Content != "" {
 				errText = r.Content
 			}
+			if capacityRe.MatchString(errText) {
+				noCapacity++
+			}
 		}
+	}
+	if noCapacity >= agyCapacityTries {
+		res.errStatus, res.errText, res.errCode = 529, "agy: the model has no capacity upstream right now ("+errText+")", "overloaded_error"
+		return res
 	}
 	if readyFor < 1200*time.Millisecond {
 		return nil

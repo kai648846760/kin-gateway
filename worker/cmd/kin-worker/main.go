@@ -14,6 +14,7 @@ import (
 	"github.com/kai648846760/kin-gateway/worker/internal/driver"
 	"github.com/kai648846760/kin-gateway/worker/internal/mcpbridge"
 	"github.com/kai648846760/kin-gateway/worker/internal/oauthcmd"
+	"github.com/kai648846760/kin-gateway/worker/internal/reaper"
 )
 
 func main() {
@@ -88,6 +89,8 @@ func runServe(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// the slot container's first process: the orphans of its CLIs come here
+	reaper.Start(ctx)
 	if err := server.Serve(ctx); err != nil {
 		log.Printf("kin-worker serve: %v", err)
 		return 1

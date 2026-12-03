@@ -98,3 +98,31 @@ test('an agent conversation gets a stable session id from its opening when the c
   assert.equal(a, b, 'later turns of the same conversation share it')
   assert.notEqual(a, conversationKey('agy', { system: 's', messages: [{ role: 'user', content: 'hi' }] }))
 })
+
+test('the agent monitor reads an agy slot model list again once it is hours old', async () => {
+  const { createAgentQuotaMonitor } = await import('../../src/lib/admin/agent-quota-monitor.mjs')
+  let clock = Date.parse('2026-12-03T12:00:00Z')
+  const records = {
+    'vm-02': { id: 'vm-02', platform: 'google', agy: { models_at: '2026-12-03T11:00:00Z' } },
+    'vm-03': { id: 'vm-03', platform: 'google', agy: { models_at: '2026-12-03T01:00:00Z' } },
+  }
+  const asked = []
+  const monitor = createAgentQuotaMonitor({
+    projectRoot: '/nowhere',
+    listVms: () => Object.values(records).map((vm) => ({ ...vm, has_token: true, status: 'running' })),
+    readVm: (id) => records[id],
+    refreshAgyQuota: async () => ({ ok: true }),
+    refreshAgyModels: async (_root, vm) => {
+      asked.push(vm.id)
+      return null // a failed read: the slot waits its turn all the same
+    },
+    now: () => clock,
+  })
+  await monitor.runOnce()
+  assert.deepEqual(asked, ['vm-03'])
+  await monitor.runOnce()
+  assert.deepEqual(asked, ['vm-03'])
+  clock += 6 * 60 * 60_000
+  await monitor.runOnce()
+  assert.deepEqual(asked, ['vm-03', 'vm-02', 'vm-03'])
+})

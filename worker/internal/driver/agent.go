@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -69,6 +70,52 @@ func agentExecutable(agent string) (string, error) {
 	return bin, nil
 }
 
+// codexNative is the native Codex binary an npm-installed launcher (bin/codex.js,
+// a Node script) would run, and the environment the launcher gives it. Run
+// directly, a session is spared the launcher's Node process (~48 MB resident
+// for as long as Codex runs, where Node cannot execve). "" when bin is not
+// such a launcher or the binary is not where the package keeps it.
+func codexNative(bin string) (string, []string) {
+	real, err := filepath.EvalSymlinks(bin)
+	if err != nil || filepath.Ext(real) != ".js" {
+		return "", nil
+	}
+	root := filepath.Dir(filepath.Dir(real)) // …/@openai/codex
+	pkg, triple := codexPlatform()
+	if pkg == "" {
+		return "", nil
+	}
+	for _, vendor := range []string{
+		filepath.Join(root, "node_modules", "@openai", pkg, "vendor"),
+		// hoisted beside the package
+		filepath.Join(filepath.Dir(root), pkg, "vendor"),
+		filepath.Join(root, "vendor"),
+	} {
+		native := filepath.Join(vendor, triple, "bin", "codex")
+		if info, err := os.Stat(native); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			// what bin/codex.js sets before it runs the binary
+			return native, []string{"CODEX_MANAGED_PACKAGE_ROOT=" + root, "CODEX_MANAGED_BY_NPM=1"}
+		}
+	}
+	return "", nil
+}
+
+// codexPlatform is the npm package and target triple of this machine's
+// Codex binary, as bin/codex.js picks them.
+func codexPlatform() (string, string) {
+	switch runtime.GOOS + "/" + runtime.GOARCH {
+	case "linux/amd64":
+		return "codex-linux-x64", "x86_64-unknown-linux-musl"
+	case "linux/arm64":
+		return "codex-linux-arm64", "aarch64-unknown-linux-musl"
+	case "darwin/amd64":
+		return "codex-darwin-x64", "x86_64-apple-darwin"
+	case "darwin/arm64":
+		return "codex-darwin-arm64", "aarch64-apple-darwin"
+	}
+	return "", ""
+}
+
 // agentHome is the slot user's home (the parent of the Claude config folder):
 // Codex keeps its sign-in in <home>/.codex, agy in <home>/.gemini, the same
 // places `codex login` / `agy acp --login` in the slot's terminal use.
@@ -129,6 +176,11 @@ func startAgentSession(cfg config.Config, key string, options sessionOptions) (*
 	}
 	if options.agent == agenttui.AgentAgy {
 		spec.Gate = []string{helper, agenttui.GateCommand}
+	}
+	if options.agent == agenttui.AgentCodex {
+		if native, env := codexNative(bin); native != "" {
+			spec.Bin, spec.Env = native, env
+		}
 	}
 	// the caller's tools over the MCP bridge, as for Claude Code: the agent's
 	// own MCP client starts kin-worker mcp-helper on the session's spec

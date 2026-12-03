@@ -30,10 +30,29 @@ type codex struct {
 	file string
 	// atStart are the rollouts there before the session's first turn.
 	atStart map[string]bool
+	// workdirs are the session's workdir as written and as resolved: its
+	// rollout's session_meta names it as cwd. Every session on the slot
+	// writes its rollout to the same sessions folder, and two conversations
+	// can open with the same words; the workdir is the session's own.
+	workdirs map[string]bool
 	// callerInstructions: the caller's system prompt did not fit in one argv
 	// element and was written to AGENTS.md in the session's workdir instead.
 	callerInstructions bool
+	// reconnecting is when the screen started saying Codex reconnects (its
+	// own retries of a failed model request); zero while it does not.
+	reconnecting time.Time
+	// log is Codex's log database, where its retries show from the first
+	// (the screen hides that one); thread is the session's Codex thread, its
+	// rows' thread_id, read off the rollout.
+	log    codexLog
+	thread string
 }
+
+// codexReconnectGrace is how long Codex may say it is reconnecting, the
+// reason not shown as capacity or a limit, before the turn ends with 502.
+// Its own retries wait minutes when the model has no capacity; a dropped
+// stream comes back within seconds.
+var codexReconnectGrace = 30 * time.Second
 
 // codexInlineLimit is the largest developer-instruction argument Codex is
 // started with: execve caps one argv element at 128 KiB (MAX_ARG_STRLEN),
@@ -58,6 +77,14 @@ func (c *codex) glob() string {
 
 func (c *codex) prepare(spec Spec) error {
 	c.atStart = setOf(c.glob())
+	c.log.home = c.home
+	c.workdirs = map[string]bool{filepath.Clean(spec.Workdir): true}
+	if abs, err := filepath.Abs(spec.Workdir); err == nil {
+		c.workdirs[abs] = true
+	}
+	if real, err := filepath.EvalSymlinks(spec.Workdir); err == nil {
+		c.workdirs[real] = true
+	}
 	instructions := agentInstructions(AgentCodex, spec.System, spec.MCPSpec != "")
 	if len(tomlString(instructions)) <= codexInlineLimit {
 		return nil
@@ -189,7 +216,7 @@ func (c *codex) startup(screen string) (string, error) {
 	low := strings.ToLower(screen)
 	switch {
 	case codexSignIn.MatchString(screen):
-		return "", &statusError{401, "Codex 未登录：在面板该槽位的「账号」页打开登录终端登录"}
+		return "", &statusError{status: 401, msg: "Codex 未登录：在面板该槽位的「账号」页打开登录终端登录"}
 	case strings.Contains(low, "do you trust the contents of this directory"),
 		strings.Contains(low, "trust this folder"):
 		return "\r", nil
@@ -203,7 +230,69 @@ func (c *codex) startup(screen string) (string, error) {
 	return "", nil
 }
 
+func (c *codex) cleanup() { c.log.close() }
+
+// codexReconnect is Codex's status line while it retries a model request
+// that failed ("Reconnecting... 2/5"); the reason is drawn under it
+// ("stream disconnected - retrying sampling request (2/5 in 310.99s)...:
+// Selected model is at capacity. Please try a different model.").
+var (
+	// (also "Reconnecting... waiting for network")
+	codexReconnect = regexp.MustCompile(`Reconnecting(?:\.\.\.|…)`)
+	// codexRetryLimit is a limit named in that reason (the retry's own
+	// "in 429.5s" is not one)
+	codexRetryLimit = regexp.MustCompile(`(?i)usage limit|rate limit|too many requests|quota|status(?: code)?:? 429\b|\b429 too many`)
+)
+
+// guard ends a turn Codex keeps retrying past codexReconnectGrace
+// (codexVerdict). Codex backs off 2–6 minutes between its retries at
+// capacity and records none of them in its rollout: its log database has
+// them all, its screen all but the first.
+func (c *codex) guard(screen string) error {
+	if c.thread == "" && c.file != "" {
+		c.thread = rolloutThread(c.file)
+	}
+	for _, r := range c.log.retries(c.thread) {
+		if err := r.verdict(); err != nil {
+			return err
+		}
+	}
+	status, below := statusLine(screen, "esc to interrupt", 4)
+	if !codexReconnect.MatchString(status) {
+		c.reconnecting = time.Time{}
+		return nil
+	}
+	if c.reconnecting.IsZero() {
+		c.reconnecting = time.Now()
+	}
+	// the reason under the status line names the wait: "(2/5 in 310.99s)"
+	why := strings.Join(strings.Fields(below), " ")
+	var delay time.Duration
+	if m := codexRetryDelay.FindStringSubmatch(why); m != nil {
+		delay, _ = time.ParseDuration(strings.Replace(m[3], "µs", "us", 1))
+	}
+	if why == "" {
+		why = strings.Join(strings.Fields(status), " ")
+	}
+	return codexVerdict(why, delay, time.Since(c.reconnecting))
+}
+
+// statusLine is the screen's row holding mark (a busy agent's status line)
+// and the n rows under it.
+func statusLine(screen, mark string, n int) (string, string) {
+	rows := strings.Split(screen, "\n")
+	for i := len(rows) - 1; i >= 0; i-- {
+		if strings.Contains(rows[i], mark) {
+			end := min(len(rows), i+1+n)
+			return rows[i], strings.Join(rows[i+1:end], "\n")
+		}
+	}
+	return "", ""
+}
+
 func (c *codex) mark(text string) turnMark {
+	c.reconnecting = time.Time{}
+	c.log.begin()
 	if c.file == "" {
 		seen := setOf(c.glob())
 		for k := range c.atStart {
@@ -223,9 +312,43 @@ func (c *codex) fileFor(m turnMark) string {
 		return m.file
 	}
 	if c.file == "" {
-		c.file = newestHolding(c.glob(), m.seen, func(path string) bool { return rolloutHasUserText(path, m.snip) })
+		c.file = newestHolding(c.glob(), m.seen, func(path string) bool {
+			return rolloutIn(path, c.workdirs) && rolloutHasUserText(path, m.snip)
+		})
 	}
 	return c.file
+}
+
+// rolloutIn: the rollout is of a session run in one of workdirs (its first
+// line, session_meta, names the cwd). A rollout whose first line is not
+// written whole yet is not known to be the session's; one of a Codex that
+// names no cwd is (the message's words then tell).
+func rolloutIn(path string, workdirs map[string]bool) bool {
+	if len(workdirs) == 0 {
+		return true
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	line, err := bufio.NewReaderSize(f, 1<<20).ReadBytes('\n')
+	if err != nil {
+		return false
+	}
+	var meta struct {
+		Type    string `json:"type"`
+		Payload struct {
+			Cwd *string `json:"cwd"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(line, &meta) != nil || meta.Type != "session_meta" {
+		return false
+	}
+	if meta.Payload.Cwd == nil {
+		return true
+	}
+	return workdirs[filepath.Clean(*meta.Payload.Cwd)]
 }
 
 // rolloutHasUserText: the rollout has a user message that begins with
@@ -396,7 +519,8 @@ func readCodexTurn(r io.Reader, readyFor time.Duration) *turnResult {
 	case errText != "" && (done || readyFor > 1500*time.Millisecond):
 		res.errStatus, res.errText = codexErrStatus(errText), "Codex: "+errText
 		if errInfo == "model_not_found" {
-			res.errStatus = 400
+			// the account has no such model: another slot's may
+			res.errStatus, res.errCode = 400, CodeModelNotSupported
 		}
 		return res
 	case done:
@@ -436,6 +560,8 @@ func taskError(raw json.RawMessage) (string, string) {
 
 func codexErrStatus(msg string) int {
 	switch {
+	case capacityRe.MatchString(msg):
+		return 529
 	case codexLimitRe.MatchString(msg):
 		return 429
 	case codexAuthRe.MatchString(msg):

@@ -18,7 +18,7 @@
  */
 import { KERNEL_NATIVE_SLOT_COUNT, resolveSessionSlots } from './slot-engine.mjs'
 import { memoryMiB, slotMemory, VM_MEMORY_OPTIONS } from './machine-spec.mjs'
-import { isCodexVm } from './vm-kind.mjs'
+import { isAgyVm, isCodexVm } from './vm-kind.mjs'
 
 export const SLOT_PLAN_KEYS = Object.freeze(['pro', 'max_5x', 'max_20x', 'default'])
 /** Docker's default for slot containers before this module existed. */
@@ -44,6 +44,22 @@ export const SLOT_CAPACITY_DEFAULTS = Object.freeze({
   // only `default` is used for Claude slots.
   plans: Object.freeze({ pro: 5, max_5x: 12, max_20x: 20, default: 5 }),
 })
+
+/**
+ * Codex and Antigravity slots run the vendor's CLI once per live session
+ * (kin-worker agent-tui), not Claude Code. Measured on dev 2026-12-03: Codex
+ * 0.172 started as its native binary ≈ 216 MiB and 18 tasks, its shim and MCP
+ * helper ≈ 30 MiB and ~20 tasks; agy 1.5.20 ≈ 265 MiB. The slot's own worker
+ * is ~15 MiB. A 1 GiB Codex slot holds 3 sessions, a 512 MiB one 1.
+ */
+export const AGENT_SLOT_CAPACITY = Object.freeze({
+  codex: Object.freeze({ per_session_mib: 260, base_mib: 128, per_session_pids: 56, base_pids: 64 }),
+  agy: Object.freeze({ per_session_mib: 280, base_mib: 128, per_session_pids: 56, base_pids: 64 }),
+})
+
+function agentOf(vm) {
+  return isCodexVm(vm) ? 'codex' : isAgyVm(vm) ? 'agy' : ''
+}
 
 function intIn(value, min, max, fallback) {
   const n = Number(value)
@@ -127,8 +143,8 @@ export function recordedPidsLimit(vm) {
 }
 
 /** Sessions the recorded container limits can hold (0 when not even one fits). */
-export function slotsForLimits({ memoryMiB: mib, pids }, routing) {
-  const cfg = slotCapacityConfig(routing)
+export function slotsForLimits({ memoryMiB: mib, pids, agent = '' }, routing) {
+  const cfg = AGENT_SLOT_CAPACITY[agent] || slotCapacityConfig(routing)
   const byMemory = Math.floor((Number(mib) - cfg.base_mib) / cfg.per_session_mib)
   const byPids = Math.floor((Number(pids) - cfg.base_pids) / cfg.per_session_pids)
   return Math.max(0, Math.min(byMemory, byPids))
@@ -143,7 +159,10 @@ export function effectiveSlotCount(vm, routing) {
   const cfg = slotCapacityConfig(routing)
   if (!cfg.enabled) return KERNEL_NATIVE_SLOT_COUNT
   const target = planSlots(vm, routing)
-  const fits = slotsForLimits({ memoryMiB: memoryMiB(slotMemory(vm, routing)), pids: recordedPidsLimit(vm) }, routing)
+  const fits = slotsForLimits(
+    { memoryMiB: memoryMiB(slotMemory(vm, routing)), pids: recordedPidsLimit(vm), agent: agentOf(vm) },
+    routing,
+  )
   return Math.min(KERNEL_NATIVE_SLOT_COUNT, Math.max(1, Math.min(target, fits)))
 }
 

@@ -32,6 +32,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -130,6 +131,12 @@ type profile interface {
 	// account reads what the ready screen says about the signed-in account
 	// (agy's plan), reported to the control plane with the first answer.
 	account(screen string) map[string]string
+	// guard is looked at before a message is sent and while its turn runs:
+	// an error ends the turn at once (Codex retrying a model at capacity for
+	// minutes, agy on another model than the one asked for).
+	guard(screen string) error
+	// cleanup removes what the session kept beside its workdir.
+	cleanup()
 }
 
 type turnMark struct {
@@ -137,9 +144,9 @@ type turnMark struct {
 	offset int64
 	seen   map[string]bool
 	rows   int
-	// snip is the first line of the message: a session's transcript is the
-	// new one holding it (not another session's on the slot, nor Codex's
-	// title thread, which quotes the message after its own prompt).
+	// snip is the first line of the message: Codex's rollout of the session
+	// is the new one in its workdir holding it (not Codex's title thread,
+	// which quotes the message after its own prompt).
 	snip string
 }
 
@@ -149,9 +156,11 @@ type turnResult struct {
 	input     int64
 	cacheRead int64
 	output    int64
-	// errStatus and errText make the turn an error (is_error).
+	// errStatus and errText make the turn an error (is_error); errCode is
+	// its error code when the status alone does not say it.
 	errStatus int
 	errText   string
+	errCode   string
 	// headers are rate-limit readings to pass on (Codex's windows).
 	headers map[string]string
 }
@@ -213,6 +222,7 @@ func run(spec Spec, in io.Reader, out io.Writer, exitOnSignal bool) error {
 		return fmt.Errorf("agent-tui workdir: %w", err)
 	}
 	defer os.RemoveAll(spec.Workdir)
+	defer p.cleanup()
 	if err := os.MkdirAll(spec.Home, 0o700); err != nil {
 		return fmt.Errorf("agent-tui home: %w", err)
 	}
@@ -236,12 +246,13 @@ func run(spec Spec, in io.Reader, out io.Writer, exitOnSignal bool) error {
 			<-sigs
 			s.Stop()
 			os.RemoveAll(spec.Workdir)
+			p.cleanup()
 			os.Exit(1)
 		}()
 	}
 	if err := s.waitReady(); err != nil {
 		// the driver reads a failed start as the first turn's error
-		s.fail(statusOf(err), err.Error())
+		s.failErr(err)
 		return err
 	}
 	s.accountInfo = p.account(s.Now())
@@ -258,10 +269,12 @@ func profileFor(spec Spec) (profile, error) {
 	return nil, fmt.Errorf("agent-tui: unknown agent %q", spec.Agent)
 }
 
-// statusError is an error with the HTTP status the turn reports.
+// statusError is an error with the HTTP status the turn reports, and its
+// error code when the status alone does not say it.
 type statusError struct {
 	status int
 	msg    string
+	code   string
 }
 
 func (e *statusError) Error() string { return e.msg }
@@ -273,6 +286,25 @@ func statusOf(err error) int {
 	}
 	return 502
 }
+
+func codeOf(err error) string {
+	var se *statusError
+	if errors.As(err, &se) {
+		return se.code
+	}
+	return ""
+}
+
+// CodeModelNotSupported is the error code of a turn on a model the agent's
+// account does not have: the control plane reads its slot's model list again
+// and tries a slot that has it.
+const CodeModelNotSupported = "model_not_supported"
+
+// capacityRe: the provider has no room for the model right now (Codex's
+// "Selected model is at capacity", agy's "No capacity available for model").
+// Every account asking for the model gets the same, so the turn ends with 529
+// instead of waiting minutes on the CLI's own retries.
+var capacityRe = regexp.MustCompile(`(?i)at capacity|no capacity|capacity available|model is overloaded|server is overloaded|overloaded_error`)
 
 func (s *shim) waitReady() error {
 	end := time.Now().Add(readyWait)
@@ -303,7 +335,7 @@ func (s *shim) waitReady() error {
 			}
 			var se *statusError
 			if errors.As(err, &se) {
-				return &statusError{se.status, se.msg + "（" + tailOf(screen) + "）"}
+				return &statusError{status: se.status, msg: se.msg + "（" + tailOf(screen) + "）", code: se.code}
 			}
 			return err
 		}
@@ -330,11 +362,11 @@ func (s *shim) waitReady() error {
 			readySince = time.Time{}
 		}
 		if time.Now().After(end) {
-			return &statusError{502, fmt.Sprintf("%s showed no prompt in %s: %s", s.p.name(), readyWait, tailOf(screen))}
+			return &statusError{status: 502, msg: fmt.Sprintf("%s showed no prompt in %s: %s", s.p.name(), readyWait, tailOf(screen))}
 		}
 		select {
 		case <-s.Exited():
-			return &statusError{502, fmt.Sprintf("%s ended before it showed its prompt (%v): %s", s.p.name(), s.Exit(), tailOf(s.LastScreen()))}
+			return &statusError{status: 502, msg: fmt.Sprintf("%s ended before it showed its prompt (%v): %s", s.p.name(), s.Exit(), tailOf(s.LastScreen()))}
 		case <-s.Changed():
 		case <-time.After(pollInterval):
 		}
@@ -373,7 +405,7 @@ func (s *shim) loop(r io.Reader) error {
 		}
 		res, err := s.run(text, pastes)
 		if err != nil {
-			s.fail(statusOf(err), err.Error())
+			s.failErr(err)
 			select {
 			case <-s.Exited():
 				return err
@@ -382,7 +414,7 @@ func (s *shim) loop(r io.Reader) error {
 			continue
 		}
 		if res.errStatus > 0 {
-			s.fail(res.errStatus, res.errText)
+			s.fail(res.errStatus, res.errText, res.errCode)
 			continue
 		}
 		s.answer(res)
@@ -403,6 +435,11 @@ func (s *shim) run(text string, pastes []string) (*turnResult, error) {
 		if err := s.waitReady(); err != nil {
 			return nil, err
 		}
+	}
+	// a session that cannot answer as asked (agy fell back to another model)
+	// is told nothing
+	if err := s.p.guard(s.Now()); err != nil {
+		return nil, err
 	}
 	send := func() error {
 		for _, p := range pastes {
@@ -441,6 +478,9 @@ func (s *shim) run(text string, pastes []string) (*turnResult, error) {
 		if !s.begun && (busy || s.p.started(m)) {
 			s.begin()
 		}
+		if err := s.p.guard(screen); err != nil {
+			return nil, err
+		}
 		res, err := s.p.outcome(m, text, readyFor)
 		if err != nil {
 			return nil, err
@@ -469,13 +509,13 @@ func (s *shim) run(text string, pastes []string) (*turnResult, error) {
 			_, _ = s.Write([]byte("\r"))
 		}
 		if ready && readyFor > idleWait {
-			return nil, &statusError{502, fmt.Sprintf("%s answered nothing: %s", s.p.name(), tailOf(screen))}
+			return nil, &statusError{status: 502, msg: fmt.Sprintf("%s answered nothing: %s", s.p.name(), tailOf(screen))}
 		}
 		if time.Since(submitted) > submitWait && !s.p.started(m) && !busy {
-			return nil, &statusError{502, fmt.Sprintf("%s did not take the message: %s", s.p.name(), tailOf(screen))}
+			return nil, &statusError{status: 502, msg: fmt.Sprintf("%s did not take the message: %s", s.p.name(), tailOf(screen))}
 		}
 		if time.Now().After(deadline) {
-			return nil, &statusError{504, fmt.Sprintf("%s did not finish its turn in %s", s.p.name(), turnWait)}
+			return nil, &statusError{status: 504, msg: fmt.Sprintf("%s did not finish its turn in %s", s.p.name(), turnWait)}
 		}
 		select {
 		case <-s.Exited():
@@ -483,7 +523,7 @@ func (s *shim) run(text string, pastes []string) (*turnResult, error) {
 			if res, _ := s.p.outcome(m, text, time.Hour); res != nil {
 				return res, nil
 			}
-			return nil, &statusError{502, fmt.Sprintf("%s ended (%v): %s", s.p.name(), s.Exit(), tailOf(s.LastScreen()))}
+			return nil, &statusError{status: 502, msg: fmt.Sprintf("%s ended (%v): %s", s.p.name(), s.Exit(), tailOf(s.LastScreen()))}
 		case <-s.Changed():
 		case <-time.After(pollInterval):
 		}
@@ -648,9 +688,15 @@ func (s *shim) answer(r *turnResult) {
 	s.emit(map[string]any{"type": "result", "subtype": "success", "is_error": false, "result": r.text, "model": model, "usage": usage})
 }
 
-func (s *shim) fail(status int, why string) {
-	s.emit(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "result": why, "api_error_status": status})
+func (s *shim) fail(status int, why string, code ...string) {
+	line := map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "result": why, "api_error_status": status}
+	if len(code) > 0 && code[0] != "" {
+		line["api_error_code"] = code[0]
+	}
+	s.emit(line)
 }
+
+func (s *shim) failErr(err error) { s.fail(statusOf(err), err.Error(), codeOf(err)) }
 
 // tailOf is the end of a screen, for an error: its last non-empty lines.
 func tailOf(screen string) string {

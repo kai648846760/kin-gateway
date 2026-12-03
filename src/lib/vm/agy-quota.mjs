@@ -12,7 +12,7 @@ import { slotHost } from './slot-host.mjs'
 import { slotExecCmd, slotExecContainer } from './slot-exec.mjs'
 import { atomicWriteJson } from './vm-file.mjs'
 import { normalizeVmKind } from './vm-kind.mjs'
-import { AGENT_HOME_IN_SLOT } from './agent-slot.mjs'
+import { AGENT_HOME_IN_SLOT, AGY_MODELS_CMD, parseAgyModels, persistAgyModels } from './agent-slot.mjs'
 
 export const AGY_USAGE_CMD = Object.freeze([
   '/usr/bin/env',
@@ -136,6 +136,30 @@ export async function refreshAgyQuota(projectRoot, vm, { timeoutMs = 45_000, ops
   } catch (err) {
     const why = String(err?.message || err).slice(0, 200)
     return { ok: false, quota: persistAgyQuota(projectRoot, vm.id, { error: why, checked_at: checkedAt }) }
+  }
+}
+
+/**
+ * Runs `agy models` in the slot and saves the list on the VM: the models its
+ * account has now (Google changes them; a list read at sign-in goes stale and
+ * agy answers an unlisted model with its default one). Returns the list, or
+ * null when it could not be read (the saved one is kept).
+ */
+export async function refreshAgyModels(projectRoot, vm, { timeoutMs = 45_000, ops = {} } = {}) {
+  try {
+    const host = slotHost(vm)
+    const { Cmd, User } = slotExecCmd(vm, [...AGY_MODELS_CMD], { user: host.execUser(vm) })
+    const run = ops.execCapture || execCapture
+    const res = await run(ops.connect || host.dockerApi(), slotExecContainer(vm), Cmd, {
+      user: User,
+      timeoutMs,
+      maxOutputBytes: 64_000,
+    })
+    const models = parseAgyModels(res?.stdout)
+    if (!models.length) return null
+    return persistAgyModels(projectRoot, vm.id, models)
+  } catch {
+    return null
   }
 }
 

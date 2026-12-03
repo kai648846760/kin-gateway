@@ -203,7 +203,7 @@ func TestACodexTurnThatEndsWithAnErrorSaysWhy(t *testing.T) {
 {"type":"event_msg","payload":{"type":"task_complete","last_agent_message":null,"error":{"message":"The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account.","codex_error_info":"model_not_found"}}}
 `
 	res := readCodexTurn(strings.NewReader(lines), 0)
-	if res == nil || res.errStatus != 400 || !strings.Contains(res.errText, "not supported") {
+	if res == nil || res.errStatus != 400 || res.errCode != CodeModelNotSupported || !strings.Contains(res.errText, "not supported") {
 		t.Fatalf("res=%+v", res)
 	}
 }

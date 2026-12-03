@@ -1,7 +1,9 @@
 /**
  * Background readings for Codex / Antigravity slots, and the auto-use of Codex
  * reset cards (per slot):
- * - Antigravity: `agy /usage` (agy-quota.mjs) every few minutes.
+ * - Antigravity: `agy /usage` (agy-quota.mjs) every few minutes, and the
+ *   account's model list (`agy models`) every few hours: Google changes it, and
+ *   agy answers a model its account no longer lists with its default one.
  * - Codex: ChatGPT's wham/usage (openai-quota.mjs, with the slot CLI's sign-in)
  *   every few minutes, then the reset-card rules:
  *   · week: the weekly window is used up (≥ 100 %) and renews in the future →
@@ -88,6 +90,8 @@ export function createAgentQuotaMonitor({
   queryOpenaiQuota,
   resetOpenaiQuota,
   refreshAgyQuota,
+  refreshAgyModels = null,
+  modelsStaleMs = 6 * 60 * 60_000,
   intervalMs = 5 * 60_000,
   staleMs = 10 * 60_000,
   firstDelayMs = 60_000,
@@ -100,6 +104,19 @@ export function createAgentQuotaMonitor({
   let running = false
 
   const due = (id) => now() - (last.get(id) || 0) >= staleMs
+  // when each agy slot's model list was last asked for (a failed read waits
+  // its turn too)
+  const modelsAsked = new Map()
+
+  async function agyModels(vm) {
+    if (typeof refreshAgyModels !== 'function') return
+    const raw = readVm(vm.id)
+    const at = Math.max(Date.parse(raw?.agy?.models_at || '') || 0, modelsAsked.get(vm.id) || 0)
+    if (now() - at < modelsStaleMs) return
+    modelsAsked.set(vm.id, now())
+    const models = await refreshAgyModels(projectRoot, vm)
+    if (!models) log({ event: 'agy_models_failed', vm_id: vm.id })
+  }
 
   async function codexOne(vm) {
     if (due(vm.id)) {
@@ -131,6 +148,9 @@ export function createAgentQuotaMonitor({
           if (kind === 'agy' && due(vm.id)) {
             last.set(vm.id, now())
             await refreshAgyQuota(projectRoot, vm)
+          }
+          if (kind === 'agy') {
+            await agyModels(vm)
           } else if (kind === 'codex' && !usesHostCodexKernel(vm)) {
             await codexOne(vm)
           }

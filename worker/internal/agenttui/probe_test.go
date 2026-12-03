@@ -64,3 +64,80 @@ func TestProbeAgyScreens(t *testing.T) {
 	}
 	show("end")
 }
+
+// TestProbeCodexScreens starts Codex with KIN_PROBE_CODEX_HOME as its slot
+// home, sends KIN_PROBE_TEXT on KIN_PROBE_MODEL, and prints the screen's
+// bottom rows every KIN_PROBE_STEP for KIN_PROBE_FOR: a debugging aid for
+// what Codex shows while it waits on the model (its retries, their reasons).
+func TestProbeCodexScreens(t *testing.T) {
+	home := os.Getenv("KIN_PROBE_CODEX_HOME")
+	if home == "" {
+		t.Skip("KIN_PROBE_CODEX_HOME not set")
+	}
+	bin := os.Getenv("KIN_PROBE_CODEX_BIN")
+	step, total := 10*time.Second, 2*time.Minute
+	if d, err := time.ParseDuration(os.Getenv("KIN_PROBE_STEP")); err == nil {
+		step = d
+	}
+	if d, err := time.ParseDuration(os.Getenv("KIN_PROBE_FOR")); err == nil {
+		total = d
+	}
+	ws := home + "/.kin-agent/probe-codex"
+	_ = os.MkdirAll(ws, 0o700)
+	defer os.RemoveAll(ws)
+	t.Chdir(ws)
+	c := &codex{home: home + "/.codex"}
+	spec := Spec{Agent: AgentCodex, Bin: bin, Home: home + "/.codex", Workdir: ws, Model: os.Getenv("KIN_PROBE_MODEL")}
+	if err := c.prepare(spec); err != nil {
+		t.Fatal(err)
+	}
+	term := tuidrive.New()
+	if err := term.Start(bin, c.args(spec), append(os.Environ(), c.env(spec)...)); err != nil {
+		t.Fatal(err)
+	}
+	defer term.Stop()
+	for end := time.Now().Add(30 * time.Second); !c.ready(term.Now()) && time.Now().Before(end); {
+		if keys, _ := c.startup(term.Now()); keys != "" {
+			_, _ = term.Write([]byte(keys))
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	_, _ = term.Write([]byte(os.Getenv("KIN_PROBE_TEXT")))
+	time.Sleep(500 * time.Millisecond)
+	_, _ = term.Write([]byte("\r"))
+	started := time.Now()
+	for time.Since(started) < total {
+		time.Sleep(step)
+		screen := term.Now()
+		var lines []string
+		for _, l := range strings.Split(screen, "\n") {
+			if strings.TrimSpace(l) != "" {
+				lines = append(lines, l)
+			}
+		}
+		if len(lines) > 14 {
+			lines = lines[len(lines)-14:]
+		}
+		t.Logf("=== +%s guard=%v\n%s", time.Since(started).Round(time.Second), c.guard(screen), strings.Join(lines, "\n"))
+	}
+}
+
+// TestProbeCodexLog reads a slot's Codex log database for a thread's retries
+// (KIN_PROBE_CODEX_HOME: CODEX_HOME; KIN_PROBE_THREAD) as a turn's guard
+// would, from the start of the log.
+func TestProbeCodexLog(t *testing.T) {
+	home, thread := os.Getenv("KIN_PROBE_CODEX_HOME"), os.Getenv("KIN_PROBE_THREAD")
+	if home == "" || thread == "" {
+		t.Skip("KIN_PROBE_CODEX_HOME and KIN_PROBE_THREAD")
+	}
+	l := codexLog{home: home}
+	defer l.close()
+	l.begin()
+	t.Logf("log %s: rows up to id %d", l.path, l.from)
+	l.from, l.since, l.at = 0, 0, time.Time{}
+	started := time.Now()
+	for _, r := range l.retries(thread) {
+		t.Logf("retry %s/%s in %s: %q -> %v", r.n, r.max, r.delay, r.why, r.verdict())
+	}
+	t.Logf("read in %s", time.Since(started))
+}

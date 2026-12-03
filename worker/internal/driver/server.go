@@ -141,6 +141,12 @@ type cliSession struct {
 	replied string
 	// oneOff: started for a side ask; let go once it has answered.
 	oneOff bool
+	// reserved counts the requests placed on this process whose turn has
+	// not ended (reserve … release). A request gets its process in place or
+	// launched, then takes its lock in turn: in between, another request's
+	// launch saw it idle and stopped it ("session stopped"), a burst of the
+	// same conversation on different models killing each other's process.
+	reserved atomic.Int32
 	// copied: the transcript is a cut copy this worker made (copyCut); it
 	// is removed when the process ends unless the conversation's marker
 	// names it.
@@ -309,6 +315,9 @@ func (e *capabilityError) Error() string { return e.message }
 type cliAPIError struct {
 	message string
 	status  int
+	// code is the error code the CLI named (agent-tui's model_not_supported),
+	// "" for the one the status implies
+	code string
 }
 
 func (e *cliAPIError) Error() string { return e.message }
@@ -831,13 +840,16 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		// the gateway's request id, to find the request's usage row
 		conversation += " request " + shortID(envelope.RequestID)
 	}
-	placed, err := s.place(key, options, payload, results, rest, "")
+	placed, err := s.place(r.Context(), key, options, payload, results, rest, "")
 	if err != nil {
 		writeDriverError(w, err)
 		return
 	}
 	log.Printf("conversation #%s: %s", conversation, placed.how)
 	session, input, deliver := placed.session, placed.input, placed.deliver
+	// place reserved the process for this request until its turn ends
+	held := session
+	defer func() { held.release() }()
 	answering := deliver != nil
 
 	ctx, cancel := context.WithCancel(r.Context())
@@ -855,10 +867,14 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	if !answering {
 		turnEffortLevel = options.effort
 	}
+	// writeMu: the turn's events and the heartbeat write the same stream
+	var writeMu sync.Mutex
 	emitEvent := func(event map[string]any) error {
 		if !envelope.Stream {
 			return nil
 		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
 		if !state {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Cache-Control", "no-cache")
@@ -882,6 +898,37 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}
+	stopBeat := func() {}
+	if envelope.Stream && agent != "" {
+		// an SSE comment every agentHeartbeat once the stream is open: the
+		// control plane's idle limit is for a dead stream, not a turn at work
+		quit, stopped := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(stopped)
+			tick := time.NewTicker(agentHeartbeat)
+			defer tick.Stop()
+			for {
+				select {
+				case <-quit:
+					return
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+					writeMu.Lock()
+					if state {
+						_, _ = io.WriteString(w, ": keepalive\n\n")
+						if flusher, ok := w.(http.Flusher); ok {
+							flusher.Flush()
+						}
+					}
+					writeMu.Unlock()
+				}
+			}
+		}()
+		var once sync.Once
+		stopBeat = func() { once.Do(func() { close(quit); <-stopped }) }
+	}
+	defer stopBeat()
 	result, runErr := session.turn(ctx, input, deliver, turnEffortLevel, envelope.Stream, emitEvent)
 	// the CLI's own calls beside the turn (a -p run's tap, the interactive
 	// helper's report): the control plane logs each as a row of its own,
@@ -892,16 +939,20 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		// The process is answering words of an earlier request: this request
 		// runs in a new process.
 		s.dropSession(session)
-		if placed, err = s.place(key, options, payload, results, rest, session.cliName()+" was answering an earlier request's words"); err != nil {
+		held.release()
+		held = nil
+		if placed, err = s.place(ctx, key, options, payload, results, rest, session.cliName()+" was answering an earlier request's words"); err != nil {
 			writeDriverError(w, err)
 			return
 		}
 		log.Printf("conversation #%s: %s", conversation, placed.how)
 		session, input = placed.session, placed.input
+		held = session
 		result, runErr = session.turn(ctx, input, nil, turnEffortLevel, envelope.Stream, emitEvent)
 		session.takeSideCalls()
 		calls = session.takeCalls()
 	}
+	stopBeat()
 	// the CLI's own calls go on the reply, not in its stream: a trailer of
 	// a stream, a header of a JSON reply. An error keeps them too — the
 	// calls ran, and their cost is real whatever the turn ended with.
@@ -1270,7 +1321,7 @@ func (s *cliSession) gave(answered map[string]any) bool {
 
 // place decides where the request runs (see branch.go). retry, when set, is
 // why no live process may take it.
-func (s *Server) place(key string, options sessionOptions, payload map[string]any, results map[string]mcpbridge.Result, rest []any, retry string) (placement, error) {
+func (s *Server) place(ctx context.Context, key string, options sessionOptions, payload map[string]any, results map[string]mcpbridge.Result, rest []any, retry string) (placement, error) {
 	messages, _ := payload["messages"].([]any)
 	lastUser := lastUserIndex(messages)
 	var answered map[string]any
@@ -1307,8 +1358,14 @@ func (s *Server) place(key string, options sessionOptions, payload map[string]an
 			ok, reason := session.takes(options, answered, results)
 			if ok {
 				session.lastUsed = time.Now()
+				// held until the request's turn ends (messages releases it)
+				session.reserve()
 				s.mu.Unlock()
-				return session.inPlace(payload, lastUser, results, rest)
+				p, err := session.inPlace(payload, lastUser, results, rest)
+				if err != nil {
+					session.release()
+				}
+				return p, err
 			}
 			if why == "" {
 				why = reason
@@ -1376,7 +1433,7 @@ func (s *Server) place(key string, options sessionOptions, payload map[string]an
 		return placement{}, err
 	}
 	oneOff := side || aside
-	session, err := s.launch(key, options, oneOff)
+	session, err := s.launch(ctx, key, options, oneOff)
 	if err != nil {
 		if copied != "" {
 			removeTranscript(s.cfg.ClaudeConfigDir, copied)
@@ -1435,11 +1492,20 @@ func (s *Server) isCopy(sid string) bool {
 // maxRememberedCopies bounds noteCopy's memory.
 const maxRememberedCopies = 4096
 
+// agentSeatWait is how long a request for an agent waits for one of the
+// slot's processes to finish its turn before the slot says it is busy.
+var agentSeatWait = 30 * time.Second
+
+// agentHeartbeat is how often an agent's stream, open while its turn runs,
+// says it is alive: an agent shows its answer only once the turn ends, and a
+// stream with nothing on it for minutes is taken for a dead one.
+var agentHeartbeat = 15 * time.Second
+
 // launch starts a new process for a conversation. Unless it is a one-off
 // (a side ask's), the conversation's idle processes are let go: the new one
 // holds where the conversation is. Its parked ones stay — their callers may
 // still come back with the results.
-func (s *Server) launch(key string, options sessionOptions, oneOff bool) (*cliSession, error) {
+func (s *Server) launch(ctx context.Context, key string, options sessionOptions, oneOff bool) (*cliSession, error) {
 	s.mu.Lock()
 	var superseded []*cliSession
 	if !oneOff {
@@ -1464,6 +1530,13 @@ func (s *Server) launch(key string, options sessionOptions, oneOff bool) (*cliSe
 	// A parked conversation's caller that comes back after its process was
 	// let go goes on in a new one from the transcript, so cutting the
 	// longest-parked seat costs a resume, not the turn.
+	// An agent's turns are short next to the time a request takes to try
+	// another slot (a new process there, the whole history pasted again): a
+	// request finding every process in a turn waits a while for a seat.
+	seatBy := time.Time{}
+	if options.agent != "" {
+		seatBy = time.Now().Add(agentSeatWait)
+	}
 	for len(s.sessions) >= s.maxLive() {
 		victimID, victim, victimRank := "", (*cliSession)(nil), 0
 		for id, candidate := range s.sessions {
@@ -1483,6 +1556,15 @@ func (s *Server) launch(key string, options sessionOptions, oneOff bool) (*cliSe
 		}
 		if victim == nil {
 			s.mu.Unlock()
+			if time.Now().Before(seatBy) {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(250 * time.Millisecond):
+				}
+				s.mu.Lock()
+				continue
+			}
 			return nil, &busyError{message: fmt.Sprintf("every %s process of this slot is in a turn; try again shortly", cliName(options.agent))}
 		}
 		delete(s.sessions, victimID)
@@ -1496,6 +1578,9 @@ func (s *Server) launch(key string, options sessionOptions, oneOff bool) (*cliSe
 		return nil, err
 	}
 	session.oneOff = oneOff
+	// held until the request's turn ends (messages releases it): a launch
+	// for another request must not take it for idle meanwhile
+	session.reserve()
 	s.mu.Lock()
 	session.lastUsed = time.Now()
 	s.sessions[key+"\x00"+session.nativeID] = session
@@ -1503,8 +1588,21 @@ func (s *Server) launch(key string, options sessionOptions, oneOff bool) (*cliSe
 	return session, nil
 }
 
-// busy: a turn holds the session's lock.
+// reserve holds the process for a request until its turn ends (release).
+func (s *cliSession) reserve() { s.reserved.Add(1) }
+
+func (s *cliSession) release() {
+	if s != nil {
+		s.reserved.Add(-1)
+	}
+}
+
+// busy: a turn holds the session's lock, or a request placed on it has yet
+// to run its turn.
 func (s *cliSession) busy() bool {
+	if s.reserved.Load() > 0 {
+		return true
+	}
 	if s.mu.TryLock() {
 		s.mu.Unlock()
 		return false
@@ -2052,7 +2150,7 @@ func (s *cliSession) cliResultError(value map[string]any) error {
 	}
 	status := numberValue(value["api_error_status"])
 	if status > 0 {
-		return &cliAPIError{message: message, status: status}
+		return &cliAPIError{message: message, status: status, code: stringValue(value["api_error_code"])}
 	}
 	return errors.New(message)
 }
@@ -2512,6 +2610,9 @@ func driverError(err error) (int, string, string) {
 	if errors.As(err, &upstream) && upstream.status >= 400 && upstream.status <= 599 {
 		status = upstream.status
 		code = anthropicErrorType(upstream.status)
+		if upstream.code != "" {
+			code = upstream.code
+		}
 	}
 	message := strings.TrimSpace(err.Error())
 	lowered := strings.ToLower(message)
@@ -2531,6 +2632,10 @@ func driverError(err error) (int, string, string) {
 	return status, code, message
 }
 
+// statusOverloaded is Anthropic's "overloaded" status: the model has no
+// capacity right now (an agent's provider said so), whichever slot asks.
+const statusOverloaded = 529
+
 // anthropicErrorType keeps the error type the status implies so clients that
 // branch on it (model not found, rate limited, overloaded) still work.
 func anthropicErrorType(status int) string {
@@ -2547,7 +2652,7 @@ func anthropicErrorType(status int) string {
 		return "not_found_error"
 	case http.StatusTooManyRequests:
 		return "rate_limit_error"
-	case http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+	case http.StatusServiceUnavailable, http.StatusGatewayTimeout, statusOverloaded:
 		return "overloaded_error"
 	default:
 		return "api_error"

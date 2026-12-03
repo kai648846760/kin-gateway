@@ -9,8 +9,8 @@
  * caller's tools (over MCP, handed back as tool_use) and images.
  */
 import crypto from 'node:crypto'
-import { resolveStreamIdleTimeoutMs } from '../core/config.mjs'
-import { agyQuotaExhaustedUntil, persistAgyPlan } from '../vm/agy-quota.mjs'
+import { queueKeepaliveDelayMs, resolveStreamIdleTimeoutMs } from '../core/config.mjs'
+import { agyQuotaExhaustedUntil, persistAgyPlan, refreshAgyModels } from '../vm/agy-quota.mjs'
 import {
   toClaudeMessages,
   isClientStream,
@@ -33,10 +33,15 @@ import { extractCallerSession } from '../identity/identity-rewrite.mjs'
 import { sessionIdForLog } from './log-fields.mjs'
 import { streamGoWorker } from '../transport/go-worker-client.mjs'
 import { ensureRustKernel } from '../transport/rust-kernel-supervisor.mjs'
+import { createDownstreamKeepalive } from './stream-keepalive.mjs'
 
 const AGENT_LABEL = { codex: 'Codex', agy: 'Antigravity' }
 const STICKY_PLATFORM = { codex: 'openai', agy: 'google' }
 const MAX_ATTEMPTS = 3
+/** The slot CLI's answer to a model its account does not have (agent-tui, agy -p). */
+const MODEL_NOT_SUPPORTED = 'model_not_supported'
+/** How long a hop waits for a slot's `agy models` after agy did not know a model. */
+const MODELS_REFRESH_MS = 30_000
 /** The worker's rate-limit side event: read by the hop, never shown to the caller. */
 const HEADERS_EVENT = ['response', 'headers'].join('_')
 
@@ -147,29 +152,42 @@ function errorBody(protocol, status, code, message) {
           ? 'permission_error'
           : status === 429
             ? 'rate_limit_error'
-            : 'api_error'
+            : status === 529
+              ? 'overloaded_error'
+              : 'api_error'
   return protocol === 'anthropic.messages'
     ? { type: 'error', error: { type, code, message } }
     : { error: { type, code, message } }
+}
+
+/** The HTTP status a caller sees: 529 is Anthropic's own; OpenAI's clients know 503. */
+export function agentClientStatus(protocol, status) {
+  return status === 529 && protocol !== 'anthropic.messages' ? 503 : status
+}
+
+/** 400: the model is not among those the family's slot accounts list (their lists named). */
+function modelListMessage(agent, model, vms) {
+  const name = AGENT_LABEL[agent] || agent
+  const kind = kindOf(agent)
+  const ids = [
+    ...new Set(
+      (vms || [])
+        .filter((vm) => normalizeVmKind(vm).kind === kind)
+        .flatMap((vm) => (vm.agent_models || []).map((m) => m.id)),
+    ),
+  ]
+  return [
+    400,
+    `模型 ${model} 不在 ${name} 槽位账号可用的模型里${ids.length ? `：${ids.slice(0, 20).join(', ')}` : ''}`,
+    MODEL_NOT_SUPPORTED,
+  ]
 }
 
 function noSlotMessage(agent, picked, model = '', vms = []) {
   const name = AGENT_LABEL[agent] || agent
   const reasons = Object.values(picked.blocked || {})
   if (reasons.length && reasons.every((r) => r === 'model_unsupported' || r === 'model_not_allowed')) {
-    const kind = kindOf(agent)
-    const ids = [
-      ...new Set(
-        (vms || [])
-          .filter((vm) => normalizeVmKind(vm).kind === kind)
-          .flatMap((vm) => (vm.agent_models || []).map((m) => m.id)),
-      ),
-    ]
-    return [
-      400,
-      `模型 ${model} 不在 ${name} 槽位账号可用的模型里${ids.length ? `：${ids.slice(0, 20).join(', ')}` : ''}`,
-      'model_not_supported',
-    ]
+    return modelListMessage(agent, model, vms)
   }
   switch (picked.error) {
     case 'platform_mismatch':
@@ -201,12 +219,35 @@ function noSlotMessage(agent, picked, model = '', vms = []) {
   }
 }
 
-/** Whether a failed hop may move to another slot (nothing was sent to the caller). */
-function retryable(result) {
+/**
+ * Whether a failed hop may move to another slot (nothing of the answer was
+ * sent to the caller). Not a model at capacity (529): the vendor's model is
+ * busy for every account, and each other slot would start its CLI and paste
+ * the whole conversation only to wait minutes for the same answer.
+ */
+export function agentRetryable(result) {
   if (!result) return true
   if (result.transportError) return true
   const status = Number(result.status) || 0
+  if (status === 529) return false
   return status === 0 || status === 401 || status === 403 || status === 429 || status >= 500
+}
+
+/**
+ * Whether a hop that failed in transport may run again on the same slot once
+ * its worker is brought up: only when the worker never took the request. A
+ * worker that timed out or had started answering is up; running the hop again
+ * there starts the CLI over and pastes the whole conversation a second time.
+ */
+export function agentWorkerDown(result) {
+  if (!result?.transportError) return false
+  if (result.body?.error?.code === 'worker_timeout') return false
+  return result.firstByteAt == null
+}
+
+function errorCodeOf(result) {
+  const err = result?.body?.error
+  return err && typeof err === 'object' ? String(err.code || '') : ''
 }
 
 function usageOf(result) {
@@ -309,6 +350,50 @@ export async function handleAgentProtocol({
   const idleTimeoutMs = resolveStreamIdleTimeoutMs(routing, cfg)
   const stream_ = ops.streamGoWorker || streamGoWorker
   const ensure = ops.ensureRustKernel || ensureRustKernel
+  const refreshModels = ops.refreshAgyModels || refreshAgyModels
+  // Bytes to a streaming caller while the slot's CLI starts and thinks: the
+  // first once the queue delay has passed (a failure sooner still answers
+  // with its own status, and may move to another slot), then one each
+  // interval. A proxy in front closes a request that sends nothing for long
+  // (Cloudflare: 524 after 100 s), and an agent's turn can think for minutes.
+  const keepaliveMs = Number(routing?.failover?.stream_keepalive_ms ?? cfg?.limits?.stream_keepalive_ms ?? 15_000)
+  // an Anthropic stream is written as the worker's lines: a ping goes between
+  // events only
+  let midEvent = false
+  const keepalive =
+    stream && keepaliveMs > 0
+      ? (ops.createDownstreamKeepalive || createDownstreamKeepalive)({
+          intervalMs: keepaliveMs,
+          userAgent: req.headers?.['user-agent'] || '',
+          protocol,
+          write: (chunk) => {
+            if (midEvent || res.writableEnded || res.destroyed) return
+            if (!res.headersSent) writeSSEHeaders(res)
+            res.write(chunk)
+          },
+        })
+      : null
+  keepalive?.armAfter(queueKeepaliveDelayMs(routing, cfg?.limits?.queue_keepalive_delay_ms))
+  const writeSseError = (body) => {
+    if (protocol === 'anthropic.messages') {
+      res.write(`${midEvent ? '\n' : ''}event: error\ndata: ${JSON.stringify(body)}\n\n`)
+    } else {
+      res.write(`data: ${JSON.stringify(body)}\n\n`)
+      if (protocol !== 'openai.responses') res.write('data: [DONE]\n\n')
+    }
+    midEvent = false
+  }
+  // An error before any answer: its status, or (the stream's keepalive already
+  // out) an error event in the caller's protocol.
+  const fail = (status, code, message) => {
+    keepalive?.stop()
+    const body = errorBody(protocol, status, code, message)
+    if (!res.headersSent) return json(res, agentClientStatus(protocol, status), body)
+    if (res.writableEnded) return undefined
+    writeSseError(body)
+    return res.end()
+  }
+  const labelled = (message) => (/^(codex|agy|antigravity)\b/i.test(String(message)) ? String(message) : `${label}: ${message}`)
   let last = null
   let lastVm = null
   try {
@@ -329,7 +414,7 @@ export async function handleAgentProtocol({
         stats.errors++
         logBag.error_code = code || picked.error || 'no_agent_slot'
         logBag.error_message = message
-        return json(res, status, errorBody(protocol, status, logBag.error_code, message))
+        return fail(status, logBag.error_code, message)
       }
       const vmId = picked.ids[0]
       const raw = getVm(projectRoot, vmId)
@@ -372,6 +457,8 @@ export async function handleAgentProtocol({
             if (protocol === 'anthropic.messages') {
               if (!res.headersSent) writeSSEHeaders(res)
               res.write(String(line).endsWith('\n') ? String(line) : String(line) + '\n')
+              midEvent = String(line).trim() !== ''
+              keepalive?.observeLine(String(line))
               return
             }
             const chunks =
@@ -386,12 +473,13 @@ export async function handleAgentProtocol({
               const event = protocol === 'openai.responses' ? `event: ${chunk.type}\n` : ''
               res.write(`${event}data: ${JSON.stringify(chunk)}\n\n`)
             }
+            keepalive?.observeLine(String(line))
           },
         })
       let result
       try {
         result = await hop()
-        if (!committed && result?.transportError && !controller.signal.aborted) {
+        if (!committed && agentWorkerDown(result) && !controller.signal.aborted) {
           // The slot's worker is not up (slot restarted, first request after
           // start): bring it up and try once more before moving on.
           const up = await ensure(exec, { allowMissingCredential: true, timeoutMs: 30_000 })
@@ -461,8 +549,9 @@ export async function handleAgentProtocol({
                 : message
         return json(res, 200, output)
       }
-      if (committed || res.headersSent) {
+      if (committed) {
         // Part of the answer is out: end it with an error event in the caller's protocol.
+        keepalive?.stop()
         const err = hopError(result)
         stats.errors++
         logBag.error_code = err.code
@@ -470,15 +559,27 @@ export async function handleAgentProtocol({
         logBag.upstream_status = result?.status || 0
         logBag.final_state = 'incomplete'
         if (!res.headersSent) writeSSEHeaders(res)
-        if (protocol === 'anthropic.messages') {
-          res.write(`event: error\ndata: ${JSON.stringify(errorBody(protocol, err.status, err.code, err.message))}\n\n`)
-        } else {
-          res.write(`data: ${JSON.stringify(errorBody(protocol, err.status, err.code, err.message))}\n\n`)
-          if (protocol !== 'openai.responses') res.write('data: [DONE]\n\n')
-        }
+        writeSseError(errorBody(protocol, err.status, err.code, err.message))
         return res.end()
       }
-      if (pin || !retryable(result)) break
+      if (errorCodeOf(result) === MODEL_NOT_SUPPORTED) {
+        // The slot's account does not have the model (agy says so in its log,
+        // or answers so in -p): its saved list is old. Read it again, so this
+        // and later requests go where the model is, and try another slot.
+        if (agent === 'agy') {
+          const vm = vms.find((v) => v.id === vmId) || raw
+          try {
+            await Promise.race([
+              refreshModels(projectRoot, vm, { timeoutMs: MODELS_REFRESH_MS }),
+              new Promise((resolve) => setTimeout(resolve, MODELS_REFRESH_MS + 1000).unref?.()),
+            ])
+          } catch {}
+        }
+        if (pin) break
+        excluded.add(vmId)
+        continue
+      }
+      if (pin || !agentRetryable(result)) break
       excluded.add(vmId)
       if (bound?.vmId === vmId) {
         for (const key of stickyKeys.length ? stickyKeys : [sessionKey]) stickyRouter?.unbind?.(key)
@@ -487,13 +588,20 @@ export async function handleAgentProtocol({
   } finally {
     req?.off?.('aborted', onGone)
     res?.off?.('close', onGone)
+    keepalive?.stop()
   }
   const err = hopError(last)
+  let message = labelled(err.message)
+  if (err.code === MODEL_NOT_SUPPORTED) {
+    // the models the family's slots list now (read again above)
+    const [, list] = modelListMessage(agent, requestedModel, (ops.listVms || listVms)(projectRoot))
+    message = `${message}；${list}`
+  }
   stats.errors++
   logBag.error_code = err.code
-  logBag.error_message = err.message
+  logBag.error_message = message
   logBag.upstream_status = last?.status || 0
   logBag.vm_id = lastVm
   logBag.final_state = 'error'
-  return json(res, err.status, errorBody(protocol, err.status, err.code, `${label}: ${err.message}`))
+  return fail(err.status, err.code, message)
 }

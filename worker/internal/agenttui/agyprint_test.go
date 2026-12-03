@@ -168,3 +168,17 @@ func TestAgyMCPConfigGetsTheKinEntryAndKeepsOthers(t *testing.T) {
 		t.Fatalf("%s", raw)
 	}
 }
+
+func TestAgyPrintErrorsReadAsTheirCause(t *testing.T) {
+	unknown := "invalid model selection (--model \"claude-sonnet-4-6\" --effort \"\"): model claude-sonnet-4-6 is not recognized as a known model or custom model in settings\nAvailable models:\n  Gemini 4 Hydrogen (High)"
+	if agyErrorStatus(unknown) != 400 || agyErrorCode(unknown) != CodeModelNotSupported {
+		t.Fatalf("status=%d code=%q", agyErrorStatus(unknown), agyErrorCode(unknown))
+	}
+	busy := "API error (attempt 3): transport error (Unavailable, HTTP 503): No capacity available for model gemini-4-hydrogen-high"
+	if agyErrorStatus(busy) != 529 || agyErrorCode(busy) != "overloaded_error" {
+		t.Fatalf("status=%d code=%q", agyErrorStatus(busy), agyErrorCode(busy))
+	}
+	if agyErrorStatus("quota exhausted") != 429 || agyErrorCode("quota exhausted") != "" {
+		t.Fatal("a quota is 429")
+	}
+}
