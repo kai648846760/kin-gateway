@@ -16,11 +16,15 @@ import (
 // fakeTranscriptCLI stands in for Claude Code the way a branch needs it: it
 // keeps its transcript under projects/ as Claude Code does (one line per
 // content block, compact JSON with the session id), resumes one with
-// --resume, and records each run and each input it is told. "read both" asks
-// for two tools, called one by one; "hidden" makes a tool call its stream
-// never shows; a side ask gets a short answer; anything else is echoed.
+// --resume (found in any project directory, as a written one may be), and
+// records each run — with the shape of the transcript it resumed — and each
+// input it is told. Resumed with CLAUDE_CODE_RESUME_INTERRUPTED_TURN at tool
+// results, it goes on with that turn by itself ("continued: " the results).
+// "read both" asks for two tools, called one by one; "hidden" makes a tool
+// call its stream never shows; a side ask gets a short answer; anything else
+// is echoed.
 const fakeTranscriptCLI = `#!/usr/bin/env python3
-import json, os, subprocess, sys, uuid
+import glob, json, os, subprocess, sys, uuid
 args = sys.argv[1:]
 conf = os.environ["CLAUDE_CONFIG_DIR"]
 resumed = "--resume" in args
@@ -28,9 +32,46 @@ sid = args[args.index("--resume" if resumed else "--session-id") + 1]
 proj = os.path.join(conf, "projects", "-work")
 os.makedirs(proj, exist_ok=True)
 path = os.path.join(proj, sid + ".jsonl")
+if resumed:
+    path = (glob.glob(os.path.join(conf, "projects", "*", sid + ".jsonl")) or [path])[0]
 before = open(path).read() if resumed else ""
+rows = [json.loads(l) for l in before.splitlines() if l.strip()]
+def blocks_of(row):
+    c = row["message"]["content"]
+    return [{"type": "text", "text": c}] if isinstance(c, str) else c
+def result_text(b):
+    c = b.get("content")
+    return c if isinstance(c, str) else " ".join(x.get("text", "") for x in c if x.get("type") == "text")
+shape, linked, chained = [], True, True
+calls = {}
+prev = None
+for row in rows:
+    if row.get("type") not in ("user", "assistant"):
+        continue
+    if "parentUuid" in row and prev is not None and row["parentUuid"] != prev:
+        chained = False
+    prev = row.get("uuid")
+    for b in blocks_of(row):
+        t = b.get("type")
+        if row["type"] == "assistant":
+            if t == "tool_use":
+                calls[b["id"]] = row.get("uuid")
+                shape.append("a:tool:%s:%s" % (b["id"], b["name"]))
+            else:
+                shape.append("a:%s:%s" % (t, b.get("text", "")))
+        elif t == "tool_result":
+            shape.append("u:result:%s:%s" % (b["tool_use_id"], result_text(b)))
+            if "sourceToolAssistantUUID" in row and row["sourceToolAssistantUUID"] not in [calls.get(x.get("tool_use_id")) for x in blocks_of(row)]:
+                linked = False
+        elif t == "text":
+            shape.append("u:text:" + b["text"])
+        else:
+            shape.append("u:" + t)
+last = next((r for r in reversed(rows) if r.get("type") in ("user", "assistant")), None)
+pending = [b for b in blocks_of(last) if b.get("type") == "tool_result"] if last and last["type"] == "user" else []
+cont = resumed and os.environ.get("CLAUDE_CODE_RESUME_INTERRUPTED_TURN") == "1" and len(pending) > 0
 with open(conf + "/test-runs", "a") as f:
-    f.write(json.dumps({"sid": sid, "resumed": resumed, "lines": before.count("\n"), "sessions": before.count('"sessionId":"' + sid + '"')}) + "\n")
+    f.write(json.dumps({"sid": sid, "resumed": resumed, "lines": before.count("\n"), "sessions": before.count('"sessionId":"' + sid + '"'), "shape": shape, "continued": cont, "linked": linked, "chained": chained, "written": sum(1 for r in rows if "entrypoint" in r)}) + "\n")
 cfg = json.loads(args[args.index("--mcp-config") + 1])
 helper = None
 rid = [0]
@@ -52,6 +93,18 @@ def write(row):
     with open(path, "a") as f:
         f.write(json.dumps(row, separators=(",", ":")) + "\n")
 def start(mid): ev({"type": "message_start", "message": {"id": mid, "type": "message", "role": "assistant", "model": "claude-test", "content": [], "usage": {"input_tokens": 1, "output_tokens": 0}}})
+def finish(mid, reply):
+    ev({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
+    ev({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": reply}})
+    ev({"type": "content_block_stop", "index": 0})
+    write({"type": "assistant", "message": {"id": mid, "role": "assistant", "content": [{"type": "text", "text": reply}]}})
+    ev({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 3}})
+    ev({"type": "message_stop"})
+    out({"type": "result", "is_error": False, "result": reply})
+if cont:
+    mid = "msg_%s_c" % sid[:8]
+    start(mid)
+    finish(mid, "continued: " + " + ".join(result_text(b) for b in pending))
 n = 0
 for line in sys.stdin:
     msg = json.loads(line)
@@ -91,20 +144,20 @@ for line in sys.stdin:
         reply = "run the tests"
     else:
         reply = "echo: " + text
-    ev({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
-    ev({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": reply}})
-    ev({"type": "content_block_stop", "index": 0})
-    write({"type": "assistant", "message": {"id": mid, "role": "assistant", "content": [{"type": "text", "text": reply}]}})
-    ev({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 3}})
-    ev({"type": "message_stop"})
-    out({"type": "result", "is_error": False, "result": reply})
+    finish(mid, reply)
 `
 
 type fakeRun struct {
-	SID      string `json:"sid"`
-	Resumed  bool   `json:"resumed"`
-	Lines    int    `json:"lines"`
-	Sessions int    `json:"sessions"`
+	SID       string   `json:"sid"`
+	Resumed   bool     `json:"resumed"`
+	Lines     int      `json:"lines"`
+	Sessions  int      `json:"sessions"`
+	Shape     []string `json:"shape"`
+	Continued bool     `json:"continued"`
+	Linked    bool     `json:"linked"`
+	Chained   bool     `json:"chained"`
+	// Written: lines the worker wrote (Claude Code's fields), not the fake
+	Written int `json:"written"`
 }
 
 type fakeInput struct {

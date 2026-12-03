@@ -1,9 +1,11 @@
 package driver
 
 import (
+	"context"
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 )
 
 // cliFlagSupport remembers which optional Claude Code start flags an
@@ -29,4 +31,30 @@ func cliAccepts(executable string, flag string) bool {
 	}
 	cliFlagSupport.Store(executable, flags)
 	return flags[flag]
+}
+
+// cliVersions remembers each executable's version (cliVersion).
+var cliVersions sync.Map // executable -> string
+
+// cliVersion is the version an executable reports ("2.1.335"), "" when it
+// reports none. A transcript written for it carries it as Claude Code's own
+// lines do.
+func cliVersion(executable string) string {
+	executable = strings.TrimSpace(executable)
+	if executable == "" {
+		return ""
+	}
+	if cached, ok := cliVersions.Load(executable); ok {
+		return cached.(string)
+	}
+	version := ""
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, executable, "--version").Output(); err == nil {
+		if fields := strings.Fields(string(out)); len(fields) > 0 && strings.Count(fields[0], ".") >= 2 {
+			version = fields[0]
+		}
+	}
+	cliVersions.Store(executable, version)
+	return version
 }

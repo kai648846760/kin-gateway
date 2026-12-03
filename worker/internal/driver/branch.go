@@ -7,9 +7,9 @@ package driver
 // makes beside the conversation, a request whose process is gone or in a
 // turn, a history that moved on — runs in a new process that resumes a copy
 // of the slot's own transcript cut at the point the request goes on from.
-// Its earlier turns are then read from the prompt cache, and only what came
-// after the cut is told; the whole history is pasted only when no transcript
-// of the slot holds any of it.
+// Its earlier turns are then read from the prompt cache, and what came after
+// the cut is written from the request (native.go); a history no transcript
+// of the slot holds is written whole.
 
 import (
 	"bytes"
@@ -220,6 +220,12 @@ type transcriptCut struct {
 	// whole: nothing of the conversation follows the cut, so the transcript
 	// itself can be resumed when no process has it
 	whole bool
+	// end and tools, for a cut before a message that asked for tools: where
+	// that message ends in the transcript and the calls it made there. When
+	// they are the request's, the message is kept as Claude Code wrote it and
+	// the cut goes after it (native.go).
+	end   int
+	tools []string
 }
 
 // anchorWalk bounds how far back a request's history is searched for a
@@ -249,7 +255,7 @@ func cutFor(indexes []*transcriptIndex, messages []any, lastUser int) *transcrip
 		for _, index := range indexes {
 			if len(ids) > 0 {
 				if found := index.byTool[ids[0]]; found != nil && found.start > 0 {
-					return &transcriptCut{source: index, at: found.start, from: i, before: true}
+					return &transcriptCut{source: index, at: found.start, from: i, before: true, end: found.end, tools: found.tools}
 				}
 				continue
 			}

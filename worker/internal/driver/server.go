@@ -1076,6 +1076,9 @@ type sessionOptions struct {
 	resume string
 	// copied: resume is a cut copy this worker made (cliSession.copied).
 	copied bool
+	// continueTurn: resume ends at tool results the model has not seen; the
+	// process goes on with that turn by itself (native.go). A start flag.
+	continueTurn bool
 	// interactive runs Claude Code's interactive mode (cliSession.interactive).
 	interactive bool
 	// agent is "" for Claude Code, else the agent kin-worker agent-tui runs.
@@ -1378,10 +1381,8 @@ func (s *Server) place(ctx context.Context, key string, options sessionOptions, 
 	}
 	s.mu.Unlock()
 
-	cli := cliName(options.agent)
-	from, how := 0, ""
 	var cut *transcriptCut
-	copied := ""
+	found := ""
 	if options.agent == "" && answered != nil {
 		sids := make([]string, 0, len(mine)+1)
 		expected := false
@@ -1395,60 +1396,48 @@ func (s *Server) place(ctx context.Context, key string, options sessionOptions, 
 		started := time.Now()
 		cut = findCut(s.cfg.ClaudeConfigDir, sids, messages, lastUser, expected)
 		if cut != nil {
-			live := false
-			s.mu.Lock()
-			for _, session := range s.sessions {
-				live = live || session.nativeID == cut.source.sid
-			}
-			s.mu.Unlock()
-			kind := "after its reply"
-			if cut.before {
-				kind = "before the message with its tool calls"
-			}
-			if cut.whole && !live {
-				options.resume = cut.source.sid
-				options.copied = s.isCopy(cut.source.sid)
-				how = fmt.Sprintf("resumes %s, which ends %s", shortID(cut.source.sid), kind)
-			} else if sid, err := copyCut(cut); err == nil {
-				options.resume, options.copied, copied = sid, true, sid
-				s.noteCopy(sid)
-				how = fmt.Sprintf("resumes %s, a copy of %s cut %s", shortID(sid), shortID(cut.source.sid), kind)
-			} else {
-				log.Printf("could not copy Claude Code transcript %s: %v", shortID(cut.source.sid), err)
-				cut = nil
-			}
-		}
-		if cut != nil {
-			from = cut.from
-			how += fmt.Sprintf(" (found in %dms); tells the %d message(s) after it", time.Since(started).Milliseconds(), lastUser+1-from)
+			found = fmt.Sprintf(" (found in %dms)", time.Since(started).Milliseconds())
 		}
 	}
-	if how == "" {
-		how = fmt.Sprintf("pastes the whole history (%d message(s))", lastUser+1)
-		if options.agent == "" && answered != nil {
-			how += "; no transcript of the slot holds where it goes on"
+	live := false
+	if cut != nil {
+		s.mu.Lock()
+		for _, session := range s.sessions {
+			live = live || session.nativeID == cut.source.sid
 		}
+		s.mu.Unlock()
 	}
-	input, err := cliInputFrom(payload, cli, from)
+	var plan startPlan
+	var err error
+	if options.agent == "" && (cut != nil || historyBefore(messages, lastUser)) {
+		plan, err = s.nativeStart(options, payload, messages, lastUser, results, cut, live, found)
+		if err != nil {
+			var capability *capabilityError
+			if errors.As(err, &capability) {
+				return placement{}, err
+			}
+			plan, err = s.toldStart(options.agent, payload, lastUser, answered, cut, live, found, "could not write it as a transcript of the slot: "+err.Error())
+		}
+	} else {
+		plan, err = s.toldStart(options.agent, payload, lastUser, answered, cut, live, found, "")
+	}
 	if err != nil {
-		if copied != "" {
-			removeTranscript(s.cfg.ClaudeConfigDir, copied)
-		}
 		return placement{}, err
 	}
+	options.resume, options.copied, options.continueTurn = plan.resume, plan.copied, plan.continues
 	oneOff := side || aside
 	session, err := s.launch(ctx, key, options, oneOff)
 	if err != nil {
-		if copied != "" {
-			removeTranscript(s.cfg.ClaudeConfigDir, copied)
+		if plan.written != "" {
+			removeTranscript(s.cfg.ClaudeConfigDir, plan.written)
 		}
 		return placement{}, err
 	}
-	how = "new process (" + why + "): " + how
+	how := "new process (" + why + "): " + plan.how
 	if oneOff {
 		how += "; let go once answered"
 	}
-	return placement{session: session, input: input, how: how}, nil
+	return placement{session: session, input: plan.input, how: how}, nil
 }
 
 // inPlace runs the request in the live process that takes it.
@@ -1749,6 +1738,9 @@ func startSession(cfg config.Config, key string, options sessionOptions) (*cliSe
 		childCredential = loaded
 	}
 	env := cliEnvironment(cfg, childCredential, options.cacheTTL)
+	if options.continueTurn {
+		env = append(env, resumeInterruptedTurnEnv+"=1")
+	}
 	// a -p run's Claude Code makes side calls too (titles, summaries, a
 	// cache warm): a calls-only tap copies their usage, which the gateway
 	// never sees in the -p stream. The interactive mode's helper has its
@@ -2268,12 +2260,11 @@ func cliInputFrom(payload map[string]any, cli string, from int) (any, error) {
 		before = systemNotes(messages, previousTurn(messages, lastUser)+1, lastUser)
 	}
 	currentContent = withSystemNotes(currentContent, before, systemNotes(messages, lastUser+1, len(messages)))
-	// A fresh native session cannot accept synthetic assistant turns through
-	// Claude Code's stream-json protocol (it deliberately accepts user turns
-	// only). Preserve an API caller's pre-existing transcript as explicit
-	// context in the first user turn instead of silently dropping it. Once the
-	// session is resumed, subsequent turns are written natively and do not carry
-	// this prefix again.
+	// Claude Code's stream-json input takes user turns only. A history the
+	// process's transcript lacks is written into it (nativeStart); what is
+	// told here instead — an agent's history, a step a side ask is answered
+	// beside, a history that could not be written — is explicit context in
+	// the user turn rather than dropped.
 	if from < 0 || from >= lastUser {
 		return currentContent, nil
 	}
