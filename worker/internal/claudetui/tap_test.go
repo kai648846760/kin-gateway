@@ -224,7 +224,7 @@ func TestTapEnv(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		js = filepath.ToSlash(shortPath(js))
 	}
-	if want := []string{"BUN_OPTIONS=--smol --preload " + js, tapEnv + "=" + filepath.Join(tp.dir, "tap.jsonl")}; !slices.Equal(env, want) {
+	if want := []string{"BUN_OPTIONS=--smol --preload " + js, tapEnv + "=" + filepath.Join(tp.dir, "tap.jsonl"), CallsEnv + "=" + filepath.Join(tp.dir, "calls.jsonl")}; !slices.Equal(env, want) {
 		t.Fatalf("env %q, want %q", env, want)
 	}
 	if b, _ := os.ReadFile(filepath.Join(tp.dir, "tap.js")); string(b) != string(tapJS) {

@@ -8,6 +8,14 @@
 // anthropic-ratelimit-unified-* headers as it opens. Claude Code reads
 // its own copy of the stream as before.
 //
+// The tap copies every other request to /v1/messages too, whatever its
+// class (titles, summaries, the suggestion after a turn, a cache warm):
+// the helper tells the main turn's streams to the bridge as before, and
+// keeps the others' usage for the worker to report as the CLI's own
+// calls (tap.calls, driver's cli_usage). The request's class and path
+// are copied beside each of its streams, so the helper can tell which is
+// which.
+//
 // KIN_CLAUDE_GUARD names a file of the bridge's holding the
 // CLAUDE_CODE_EXTRA_BODY a turn of the client's gave (its safeguards).
 // Claude Code reads that variable as it builds each request, but only
@@ -31,16 +39,22 @@
 // between tool calls, and its caller would see no summary of the thinking.
 (() => {
   const file = process.env.KIN_CLAUDE_TAP;
+  // the helper may want only the side requests' usage (KIN_CLAUDE_CALLS),
+  // with no file for the turn's own streams: a -p run's own stream is
+  // told by the bridge, and only the calls beside it are missing
+  const callsFile = process.env.KIN_CLAUDE_CALLS;
   const guard = process.env.KIN_CLAUDE_GUARD;
   delete process.env.KIN_CLAUDE_GUARD;
   const display = /^(summarized|omitted)$/.test(process.env.KIN_CLAUDE_THINKING_DISPLAY || "")
     ? process.env.KIN_CLAUDE_THINKING_DISPLAY
     : "";
   delete process.env.KIN_CLAUDE_THINKING_DISPLAY;
-  if (!file) return;
+  if (!file && !callsFile) return;
   // none of it is handed on to what Claude Code runs, nor says it is here
   delete process.env.KIN_CLAUDE_TAP;
   const ours = /(^|\s)--preload(=|\s+)\S*kin-claude-tap-\S*/;
+  // the tap is loaded in this process already: what it runs is not given
+  // it again, or a CLI started from a tool would be tapped twice
   const opts = (process.env.BUN_OPTIONS || "").replace(ours, "").trim();
   if (opts) process.env.BUN_OPTIONS = opts;
   else delete process.env.BUN_OPTIONS;
@@ -52,13 +66,20 @@
   }
 
   const fs = require("fs");
+  // nothing Claude Code runs writes to this tap's file: this process does
+  delete process.env.KIN_CLAUDE_CALLS;
   let fd;
-  try {
-    fd = fs.openSync(file, "a");
-  } catch {
+  if (file) {
+    try {
+      fd = fs.openSync(file, "a");
+    } catch {
+      return;
+    }
+  } else if (!callsFile) {
     return;
   }
   const put = (v) => {
+    if (!fd) return;
     try {
       fs.writeSync(fd, JSON.stringify(v) + "\n");
     } catch {}
@@ -70,6 +91,9 @@
   }
   let streams = 0;
   let live = false;
+  // calls are the side requests' replies, with the usage each reported
+  // (read), for the helper to tell as the CLI's own calls
+  const calls = [];
   // StartValueMax (tap.go)
   const envValueMax = 16384;
   // body is a request's body with the guard file's safeguards and effort:
@@ -152,10 +176,12 @@
     return JSON.stringify(req);
   };
   // read tells each event of stream s, then its end: cut when it broke
-  // off, as a dropped connection or Claude Code's own Esc ends it
-  const read = async (s, body) => {
+  // off, as a dropped connection or Claude Code's own Esc ends it; the
+  // usage of a side request's reply (see calls) is kept for report
+  const read = async (s, body, side) => {
     const dec = new TextDecoder();
     let buf = "";
+    let usage = null;
     const event = (text) => {
       const data = text
         .split("\n")
@@ -170,6 +196,9 @@
         return;
       }
       if (e && e.type !== "ping") put({ s, e });
+      if (!side || !e) return;
+      if (e.type === "message_start" && e.message && e.message.usage) usage = e.message.usage;
+      else if (e.type === "message_delta" && e.usage) usage = { ...(usage || {}), ...e.usage };
     };
     try {
       for await (const chunk of body) {
@@ -185,11 +214,14 @@
     } catch (err) {
       put({ s, end: "cut" });
     }
+    if (side) calls.push({ class: side.class, path: side.path, usage, ended: "done" });
   };
   class FetchSession extends Real {
     async fetch(input, init) {
       try {
         const url = String((input && input.url) || input);
+        // the guard goes in the turn's requests alone: a count_tokens
+        // beside them carries no safeguards to replace
         if (init && /\/v1\/messages(\?|$)/.test(url)) {
           const headers = new Headers(init.headers || (input && input.headers) || undefined);
           const body = shown(guarded(init.body, headers.get("x-claude-code-request-class") === "main"));
@@ -200,11 +232,19 @@
       try {
         const url = String((input && input.url) || input);
         const headers = new Headers((init && init.headers) || (input && input.headers) || undefined);
+        // a request's class and the path past /v1/messages (a cache touch):
+        // a class other than main, or a cache touch, is a side request; a
+        // request naming no class is the turn's own, as tap.go reads it
+        const cls = headers.get("x-claude-code-request-class") || "";
+        const path = url.replace(/^[a-z]+:\/\/[^/]+/, "").replace(/\?.*$/, "");
+        const side = cls !== "" && (cls !== "main" || (path !== "" && path !== "/v1/messages"));
+        // a calls-only tap (a -p run) copies side requests alone: the turn's
+        // own stream is the bridge's already
         if (
-          headers.get("x-claude-code-request-class") === "main" &&
-          /\/v1\/messages(\?|$)/.test(url) &&
+          /\/v1\/messages(\/|\?|$)/.test(url) &&
           res.body &&
-          /^text\/event-stream/.test(res.headers.get("content-type") || "")
+          /^text\/event-stream/.test(res.headers.get("content-type") || "") &&
+          (fd || side)
         ) {
           const [theirs, mine] = res.body.tee();
           Object.defineProperty(res, "body", { value: theirs, configurable: true });
@@ -217,8 +257,8 @@
           res.headers.forEach((v, k) => {
             if (/^anthropic-ratelimit-unified-/i.test(k)) h[k.toLowerCase()] = v;
           });
-          put(Object.keys(h).length ? { s, open: true, h } : { s, open: true });
-          read(s, mine);
+          put(Object.assign({ s, open: true }, Object.keys(h).length ? { h } : {}, { cls, path }));
+          read(s, mine, side ? { class: cls, path } : null);
         }
       } catch {}
       return res;
@@ -228,4 +268,24 @@
     Bun.FetchSession = FetchSession;
   } catch {}
   put({ tap: Bun.FetchSession === FetchSession ? "on" : "none" });
+  // KIN_CLAUDE_CALLS names a file of the helper's the side requests' usage
+  // goes in, one a line, as each reply ends: the helper reads it at the
+  // end of a turn and the process's end, and the worker reports it
+  if (callsFile) {
+    let written = 0;
+    // one line at a time, so the reader never sees half a line; the worker
+    // removes the file once it has read it, and the next line makes a new
+    // one, so a side call is never lost to that
+    const flushOne = () => {
+      if (written >= calls.length) return;
+      try {
+        fs.appendFileSync(callsFile, JSON.stringify(calls[written]) + "\n");
+        written++;
+      } catch {}
+    };
+    setInterval(flushOne, 200).unref?.();
+    process.on("exit", () => {
+      while (written < calls.length) flushOne();
+    });
+  }
 })();

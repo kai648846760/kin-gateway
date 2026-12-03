@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -50,6 +51,62 @@ const GuardEnv = "KIN_CLAUDE_GUARD"
 // on its own, and the caller would get thinking blocks with no summary.
 const DisplayEnv = "KIN_CLAUDE_THINKING_DISPLAY"
 
+// CallsEnv tells tap.js the file to write the side requests' usage to:
+// every reply of Claude Code's own beside the turn (titles, summaries,
+// suggestions, cache warms) has a cost the gateway never sees otherwise.
+const CallsEnv = "KIN_CLAUDE_CALLS"
+
+// SideCall is one request Claude Code made beside the turn, with the
+// usage its reply reported: reported to the control plane as the CLI's
+// own call (driver's cli_usage).
+type SideCall struct {
+	// Class is Claude Code's x-claude-code-request-class ("main" for a
+	// cache touch, "" when it names none), Path the endpoint past
+	// /v1/messages ("" or "/cache_touch").
+	Class string `json:"class"`
+	Path  string `json:"path"`
+	Usage struct {
+		InputTokens              int64 `json:"input_tokens"`
+		OutputTokens             int64 `json:"output_tokens"`
+		CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+		CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+		// how much of the cache write is 1h (the rest is 5m), when the
+		// reply says
+		CacheCreation struct {
+			Ephemeral1hInputTokens int64 `json:"ephemeral_1h_input_tokens"`
+		} `json:"cache_creation"`
+	} `json:"usage"`
+}
+
+// calls reads what tap.js wrote of the side requests' usage so far.
+func (t *tap) calls() []SideCall {
+	if t == nil || t.callsFile == "" {
+		return nil
+	}
+	t.callsMu.Lock()
+	defer t.callsMu.Unlock()
+	data, err := os.ReadFile(t.callsFile)
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	// the file is replaced once read: what it held has been reported
+	_ = os.Remove(t.callsFile)
+	var out []SideCall
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var c SideCall
+		if json.Unmarshal([]byte(line), &c) != nil {
+			continue
+		}
+		if c.Usage.InputTokens+c.Usage.OutputTokens+c.Usage.CacheCreationInputTokens+c.Usage.CacheReadInputTokens > 0 {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // thinkingDisplay is the --thinking-display of the bridge's -p arguments,
 // "" for none or one tap.js doesn't ask.
 func thinkingDisplay(pargs []string) string {
@@ -83,11 +140,38 @@ var (
 	tapPoll = 10 * time.Millisecond
 )
 
+// Tap is a tap as the driver uses one: read what tap.js wrote, take the
+// side requests' usage it kept.
+type Tap struct{ t *tap }
+
+// TapFromEnv makes a calls-only tap for a -p run, and the environment that
+// has Claude Code load it: nil, with nothing, where that can't be done.
+// path maps a path of the worker's to Claude Code's (shim.path).
+func TapFromEnv(path func(string) string) (*Tap, []string) {
+	t, env := newCallTap(path)
+	if t == nil {
+		return nil, nil
+	}
+	return &Tap{t: t}, env
+}
+
+// Read takes what tap.js wrote since the last read.
+func (t *Tap) Read() { t.t.read() }
+
+// Calls are the side requests' usage written so far.
+func (t *Tap) Calls() []SideCall { return t.t.calls() }
+
+// Drop removes the tap's folder.
+func (t *Tap) Drop() { t.t.drop() }
+
 // tap reads what tap.js writes.
 type tap struct {
 	dir string
 	f   *os.File
 	rd  *bufio.Reader
+	// callsFile is where tap.js writes the side requests' usage (CallsEnv)
+	callsFile string
+	callsMu   sync.Mutex
 	// part is a line not yet ended
 	part []byte
 	// on: tap.js was loaded and taps Claude Code's requests
@@ -114,6 +198,10 @@ type tap struct {
 type tapStream struct {
 	id      string
 	stopped bool
+	// side: a request beside the turn (not class main, or not
+	// /v1/messages itself): its events are the helper's to keep, never
+	// told to the bridge as the turn's
+	side bool
 	// limits is the rate_limit_info its reply's headers tell, until told
 	limits json.RawMessage
 }
@@ -154,10 +242,48 @@ func newTap(path func(string) string) (*tap, []string) {
 		opts = v + " " + opts
 	}
 	env := []string{"BUN_OPTIONS=" + opts, tapEnv + "=" + path(out)}
+	calls := filepath.Join(dir, "calls.jsonl")
+	if os.WriteFile(calls, nil, 0o600) == nil {
+		t.callsFile = calls
+		env = append(env, CallsEnv+"="+path(calls))
+	}
 	if g := os.Getenv(GuardEnv); g != "" {
 		env = append(env, GuardEnv+"="+path(g))
 	}
 	return t, env
+}
+
+// newCallTap is the tap of a -p run: it copies no stream (the bridge's own
+// -p stream already says the turn), only the usage of the requests Claude
+// Code makes beside it, which the gateway would never see. Nil when that
+// can't be done, and the run goes on without it.
+func newCallTap(path func(string) string) (*tap, []string) {
+	dir, err := os.MkdirTemp("", tapPrefix+strconv.Itoa(os.Getpid())+"-")
+	if err != nil {
+		return nil, nil
+	}
+	t := &tap{dir: dir, open: map[int]*tapStream{}, ended: map[int]bool{}, started: map[string]bool{}, dropped: map[string]bool{}}
+	js, calls := filepath.Join(dir, "tap.js"), filepath.Join(dir, "calls.jsonl")
+	if os.WriteFile(js, tapJS, 0o600) != nil || os.WriteFile(calls, nil, 0o600) != nil {
+		t.drop()
+		return nil, nil
+	}
+	// the calls-only tap has no file for the turn's streams (t.f stays
+	// nil): tap.js copies the side requests alone
+	t.callsFile = calls
+	preload := path(shortPath(js))
+	if runtime.GOOS == "windows" && !strings.HasPrefix(preload, "/") {
+		preload = filepath.ToSlash(preload)
+	}
+	if strings.ContainsAny(preload, " \t\r\n") {
+		t.drop()
+		return nil, nil
+	}
+	opts := "--preload " + preload
+	if v := strings.TrimSpace(os.Getenv("BUN_OPTIONS")); v != "" {
+		opts = v + " " + opts
+	}
+	return t, []string{"BUN_OPTIONS=" + opts, CallsEnv + "=" + path(calls)}
 }
 
 // drop removes the tap's folder.
@@ -173,7 +299,8 @@ func (t *tap) drop() {
 
 // read tells what tap.js wrote since it was last read.
 func (t *tap) read() {
-	if t == nil {
+	if t == nil || t.rd == nil {
+		// a calls-only tap copies no stream
 		return
 	}
 	for {
@@ -196,6 +323,9 @@ func (t *tap) line(b []byte) {
 		Event json.RawMessage `json:"e"`
 		// the reply's anthropic-ratelimit-unified-* headers
 		Headers map[string]string `json:"h"`
+		// the request's class, and its path past /v1/messages
+		Class string `json:"cls"`
+		Path  string `json:"path"`
 	}
 	if json.Unmarshal(b, &l) != nil || t.ended[l.S] {
 		return
@@ -204,7 +334,9 @@ func (t *tap) line(b []byte) {
 	case l.Tap != "":
 		t.on = l.Tap == "on"
 	case l.Open:
-		t.open[l.S] = &tapStream{limits: rateLimitInfo(l.Headers)}
+		// the class and path are told on the opening; a test's bare one
+		// (no class) is the turn's own stream
+		t.open[l.S] = &tapStream{limits: rateLimitInfo(l.Headers), side: l.Class != "" && isSideCall(l.Class, l.Path)}
 	case len(l.Event) > 0:
 		var e struct {
 			Type    string `json:"type"`
@@ -218,13 +350,19 @@ func (t *tap) line(b []byte) {
 		st := t.open[l.S]
 		if e.Type == "message_start" {
 			var limits json.RawMessage
+			side := false
 			if st != nil {
-				limits = st.limits
+				limits, side = st.limits, st.side
 			}
-			st = &tapStream{id: e.Message.ID, limits: limits}
+			st = &tapStream{id: e.Message.ID, limits: limits, side: side}
 			t.open[l.S] = st
 			if t.dropped[st.id] {
 				t.keepLimits(l.S, st)
+				return
+			}
+			if side {
+				// its usage is tap.js's to report; nothing of it is the
+				// turn's, and its allowance says nothing of the account
 				return
 			}
 			t.started[st.id] = true
@@ -239,7 +377,7 @@ func (t *tap) line(b []byte) {
 			}
 			st.limits = nil
 		}
-		if st == nil || st.id == "" || t.dropped[st.id] {
+		if st == nil || st.id == "" || st.side || t.dropped[st.id] {
 			return
 		}
 		if e.Type == "message_stop" {
@@ -251,6 +389,13 @@ func (t *tap) line(b []byte) {
 	}
 }
 
+// isSideCall says whether a request is one Claude Code made beside the
+// turn: the classes other than main (titles, summaries, suggestions) and
+// a cache touch, which keeps the class main.
+func isSideCall(class, path string) bool {
+	return class != "main" || (path != "" && path != "/v1/messages")
+}
+
 // end ends stream n: one cut short ends as Claude Code ends such a
 // stream in -p, with a message_stop and no message_delta, which the
 // bridge takes as an attempt it asks again after.
@@ -258,6 +403,10 @@ func (t *tap) end(n int) {
 	st := t.open[n]
 	delete(t.open, n)
 	t.ended[n] = true
+	if st != nil && st.side {
+		// a side request's reply is no turn's: it ends as it ends
+		return
+	}
 	t.keepLimits(n, st)
 	if st != nil && st.id != "" && !st.stopped && !t.dropped[st.id] {
 		t.event(json.RawMessage(`{"type":"message_stop"}`))
@@ -269,8 +418,12 @@ func (t *tap) event(e json.RawMessage) {
 }
 
 // going says whether a stream is open, one with no message yet if bare.
+// A side request's stream is no turn's: a turn waits for none of them.
 func (t *tap) going(bare bool) bool {
 	for _, st := range t.open {
+		if st.side {
+			continue
+		}
 		if !bare || st.id == "" {
 			return true
 		}

@@ -23,6 +23,7 @@ export const ERROR_CLASSES = {
 }
 
 const CODE_MAP = {
+  cli_internal_call: 'other',
   auth_failed: 'auth',
   invalid_api_key: 'auth',
   missing_api_key: 'auth',
@@ -100,6 +101,9 @@ export const IGNORED_ERROR_CODES = new Set([
   'request_cancelled',
   'client_aborted',
   'selection_cancelled',
+  // A slot CLI's own call beside the turn (cli-calls.mjs): not one of the
+  // caller's requests, so neither a success nor a failure of its.
+  'cli_internal_call',
 ])
 
 /**

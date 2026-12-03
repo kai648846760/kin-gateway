@@ -3,6 +3,7 @@
  * server wiring; this factory owns convert → pool → Go/Rust hop → client.
  */
 import { applyIntercept } from '../core/intercept.mjs'
+import { CLI_CALLS_PER_REPORT_MAX } from '../admin/cli-calls.mjs'
 import { resolveStreamIdleTimeoutMs, inboundBodyLimit, queueKeepaliveDelayMs } from '../core/config.mjs'
 import { applyEagerToolStreaming } from './eager-tool-streaming.mjs'
 import { validateBetweenToolsThinking, validateToolChoice, getCapabilities } from './model-policy.mjs'
@@ -242,6 +243,76 @@ export function createHandleProtocol(deps) {
     if (next && cacheTtl) next = applyCacheTtlToUsage(next, cacheTtl)
     if (next && requestedSpeed) next = { ...next, requested_speed: requestedSpeed }
     return disjointOpenaiUsage(next)
+  }
+
+  // CLI internal calls reported by a worker (the X-Kin-Cli-Calls trailer):
+  // the usage of the requests the slot's Claude Code made beside the turn.
+  // Each is a usage row of its own, tied to the request that caused it
+  // (cli-calls.mjs). A request's calls arrive while it runs; their rows
+  // are written when its own row is (flushCliCalls, at its finish), so
+  // they carry the fields the turn ended with and are never written twice.
+  function collectCliCalls(calls, parent) {
+    if (!Array.isArray(calls) || calls.length === 0 || !parent) return
+    for (const call of calls) {
+      if (parent.pending.length >= CLI_CALLS_PER_REPORT_MAX) return
+      parent.pending.push(call)
+    }
+  }
+
+  function flushCliCalls(parent) {
+    if (!parent?.request_id || parent.pending.length === 0) return
+    const batch = parent.pending.splice(0, parent.pending.length)
+    reportCliCalls(batch, parent)
+  }
+
+  // Whether a call is the tenant's to pay: the operator's own rows and
+  // internal ones are not, and a plan's cap must not be spent on them.
+  function billableCliCall(parent) {
+    return !!parent?.api_key_id
+  }
+
+  function reportCliCalls(calls, parent) {
+    if (!Array.isArray(calls) || calls.length === 0 || !parent?.request_id) return
+    const batch = calls.slice(0, CLI_CALLS_PER_REPORT_MAX)
+    if (batch.length === 0) return
+    const row = {
+      request_id: parent.request_id,
+      log_mode: parent.log_mode || 'normal',
+      protocol: parent.protocol || null,
+      model: parent.model,
+      requested_model: parent.requested_model,
+      upstream_model: parent.upstream_model,
+      vm_id: parent.vm_id,
+      account_id: parent.account_id,
+      final_account_id: parent.final_account_id,
+      session_id: parent.session_id,
+      outbound_session_id: parent.outbound_session_id,
+      cli_mode: parent.cli_mode,
+      reasoning_effort: parent.reasoning_effort,
+      api_key_kind: parent.api_key_kind,
+      api_key_id: parent.api_key_id,
+      // the tenant's own calls count toward its plan; the operator's own
+      // (a master-key request, an internal one) are logged to the account
+      // alone, as the request row's own plan attribution is
+      user_id: billableCliCall(parent) ? (parent.user_id ?? null) : null,
+      plan_id: billableCliCall(parent) ? (parent.plan_id ?? null) : null,
+      group_id: parent.group_id,
+      // the row is the caller's own, at its key's rate and plan, priced on
+      // the model the turn ran: as any other row of the request is billed
+      rate_multiplier:
+        parent.rate_multiplier ??
+        (() => {
+          try {
+            return deps.groupsRepo?.rateMultiplier ? deps.groupsRepo.rateMultiplier(parent.group_id ?? 1) : 1
+          } catch {
+            return 1
+          }
+        })(),
+    }
+    try {
+      requestLog.logCliCalls?.(row, batch, { seq: parent.cliCallsReported || 0 })
+    } catch {}
+    parent.cliCallsReported = (parent.cliCallsReported || 0) + batch.length
   }
 
   function attachPricing(logBag, { managedKey = null, rateMultiplier = 1, bill = false } = {}) {
@@ -563,6 +634,7 @@ export function createHandleProtocol(deps) {
     noGoFallback = false,
     onEnvelope = null,
     onOutboundHeaders = null,
+    onCliCalls = null,
     redactionPrincipal = '',
     redactionSession = '',
   }) {
@@ -590,6 +662,7 @@ export function createHandleProtocol(deps) {
       redactionSession,
       onEnvelope,
       onOutboundHeaders,
+      onCliCalls,
       onEvent: async (line) => {
         if (/response_headers/.test(String(line))) return
         applyClaudeSSELineToMessage(restoreToolNamesInSSELine(line, toolNames), assembler)
@@ -644,6 +717,60 @@ export function createHandleProtocol(deps) {
       cli_mode: null,
     }
     requestLog.trackLive?.(logCtx, { req, bag: logBag })
+    // what the CLI's own calls (cli_usage) are logged under: the request
+    // they came with, its tenant and key; the live values are read at the
+    // report, so a call reported after the turn still gets the slot it ran on
+    const cliParent = {
+      request_id: logCtx.request_id,
+      log_mode: logCtx.mode,
+      protocol,
+      pending: [],
+      get model() {
+        return logBag.upstream_model || logBag.model || null
+      },
+      get requested_model() {
+        return logBag.requested_model || null
+      },
+      get upstream_model() {
+        return logBag.upstream_model || null
+      },
+      get vm_id() {
+        return logBag.vm_id || null
+      },
+      get account_id() {
+        return logBag.account_id || null
+      },
+      get final_account_id() {
+        return logBag.final_account_id || logBag.account_id || null
+      },
+      get session_id() {
+        return logBag.session_id || null
+      },
+      get outbound_session_id() {
+        return logBag.outbound_session_id || null
+      },
+      get cli_mode() {
+        return logBag.cli_mode || null
+      },
+      get reasoning_effort() {
+        return logBag.reasoning_effort || null
+      },
+      get api_key_kind() {
+        return req.apiKeyKind || null
+      },
+      get api_key_id() {
+        return req.apiKeyRecord?.id || null
+      },
+      get user_id() {
+        return req.apiKeyRecord?.user_id ?? null
+      },
+      get plan_id() {
+        return req.planAttribution?.plan_id ?? null
+      },
+      get group_id() {
+        return req.apiKeyRecord?.group_id ?? 1
+      },
+    }
     let toolPruneAttempt = null
     let toolPruneClosed = false
     const discardToolPrune = () => {
@@ -675,6 +802,9 @@ export function createHandleProtocol(deps) {
           rate_multiplier: deps.groupsRepo.rateMultiplier(groupId),
           ...logBag,
         })
+        // the CLI's own calls beside the turn: written after the request's
+        // own row, under it (cli-calls.mjs)
+        flushCliCalls(cliParent)
       } catch { }
     })
     if (!requireAuth(req, res)) {
@@ -2008,6 +2138,7 @@ export function createHandleProtocol(deps) {
               noGoFallback: !!pinVmId,
               onEnvelope: noteOutboundEnvelope,
               onOutboundHeaders: noteOutboundHeaders,
+              onCliCalls: (calls) => collectCliCalls(calls, cliParent),
               redactionPrincipal: req.apiKeyRecord?.id || (req.apiKeyKind === 'master' ? 'master' : ''),
               redactionSession: String(req.headers?.['x-claude-code-session-id'] || ''),
             })
@@ -2060,6 +2191,7 @@ export function createHandleProtocol(deps) {
               redactionSession: String(req.headers?.['x-claude-code-session-id'] || ''),
               onEnvelope: noteOutboundEnvelope,
               onOutboundHeaders: noteOutboundHeaders,
+              onCliCalls: (calls) => collectCliCalls(calls, cliParent),
               onCommit: () => {
                 if (protocol === 'anthropic.messages' && !res.headersSent) writeSSEHeaders(res)
                 onCommit()

@@ -396,6 +396,18 @@ export function isDownstreamCommitEvent(event) {
   return t.startsWith('response.output_')
 }
 
+/** The slot CLI's own calls beside a turn (worker X-Kin-Cli-Calls), as the header or trailer carries them. */
+function cliCallsOf(headers = {}) {
+  const raw = headers?.['x-kin-cli-calls'] ?? headers?.['X-Kin-Cli-Calls']
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(String(raw))
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
 /** Anthropic SSE: message_start.message.usage + message_delta.usage. OpenAI Responses: response.usage. */
 export function usageFromSseEvent(event) {
   if (!event || typeof event !== 'object') return null
@@ -746,6 +758,7 @@ async function callGoWorkerRaw({
   envelope = null,
   repaired = false,
   onEnvelope = null,
+  onCliCalls = null,
   redactionPrincipal = '',
   redactionSession = '',
   beforeInferencePost,
@@ -812,6 +825,15 @@ async function callGoWorkerRaw({
     let parsed = await inferenceCodec.decode(data, { status: response.statusCode, signal: hopSignal.signal })
     if (prepared.redaction) parsed = await restoreJsonValue(parsed, prepared.redaction)
     const headers = mergeRateLimitHeaders(publicHeaders({ ...response.headers, ...response.trailers }))
+    // the slot CLI's own calls beside the turn (worker X-Kin-Cli-Calls)
+    if (onCliCalls) {
+      const calls = cliCallsOf(response.headers)
+      if (calls.length) {
+        try {
+          onCliCalls(calls)
+        } catch {}
+      }
+    }
     const ok = response.statusCode >= 200 && response.statusCode < 300 && parsed?.type !== 'error' && !parsed?.error
     const result = restoreKernelErrorStatus({
       ok,
@@ -884,6 +906,7 @@ async function streamGoWorkerRaw({
   repaired = false,
   onEnvelope = null,
   onOutboundHeaders = null,
+  onCliCalls = null,
   redactionPrincipal = '',
   redactionSession = '',
   beforeInferencePost,
@@ -957,6 +980,16 @@ async function streamGoWorkerRaw({
       stopCancel()
       let decoded = await inferenceCodec.decode(data, { status: response.statusCode, signal: hopSignal.signal })
       if (prepared.redaction) decoded = await restoreJsonValue(decoded, prepared.redaction)
+      // an error reply carries the slot CLI's own calls as a header too:
+      // they ran, and their cost is real whatever the turn ended with
+      if (onCliCalls) {
+        const calls = cliCallsOf(response.headers)
+        if (calls.length) {
+          try {
+            onCliCalls(calls)
+          } catch {}
+        }
+      }
       // A real HTTP error remains the failure.
       const result = restoreKernelErrorStatus({
         ok: false,
@@ -1138,6 +1171,16 @@ async function streamGoWorkerRaw({
       if (dataBuf) {
         const event = observeSseEvent(takeSseEvent())
         if (shouldCommit(event)) await flushCommit()
+      }
+      // the slot CLI's own calls beside the turn, sent as a trailer of the
+      // stream: they ran whether the turn ended well or not
+      if (onCliCalls) {
+        const calls = cliCallsOf(response.trailers)
+        if (calls.length) {
+          try {
+            onCliCalls(calls)
+          } catch {}
+        }
       }
       const trailers = mergeRateLimitHeaders(publicHeaders(response.trailers))
       const meta = streamMetaFromHeaders({ ...headers, ...trailers })

@@ -23,6 +23,7 @@ import { resolveStoreDb, withSavepoint } from '../db/database.mjs'
 import { enqueueWrite, writeBehindArmed } from '../db/write-behind.mjs'
 import { UsageLogsRepo } from '../db/repos/usage-logs-repo.mjs'
 import { classifyRequestError, resolveMutedErrorClasses } from './error-class.mjs'
+import { logCliCalls } from './cli-calls.mjs'
 import { costColumnsFromUsage, normalizeUsage } from './pricing.mjs'
 import { disjointOpenaiUsage } from '../protocol/openai-usage.mjs'
 import { REASONING_EFFORTS, modelMismatch, sessionIdForLog } from '../protocol/log-fields.mjs'
@@ -944,6 +945,20 @@ export class RequestLogStore {
     if (writeBehindArmed()) enqueueWrite(persist)
     else persist()
     return summary
+  }
+
+  /**
+   * The CLI's own calls beside a turn (a title, a summary, a suggestion, a
+   * cache warm): each a usage row of its own, tied to the request that
+   * caused it (cli-calls.mjs). Not a request of the caller's: the row is
+   * marked via = 'cli-internal' and carries no status of its own beyond
+   * the 200 of the reply it priced.
+   */
+  logCliCalls(parent, calls, { seq = 0 } = {}) {
+    if (!parent?.request_id || !Array.isArray(calls) || calls.length === 0) return []
+    const rows = logCliCalls({ repo: this.repo, parent, calls, seq })
+    if (this.jsonlMirror) for (const row of rows) this._appendJsonl(row)
+    return rows
   }
 
   /** Optional legacy JSONL mirror for external log collectors. */

@@ -87,3 +87,13 @@ API key 渠道（`category=api`）仍可按管理员配置直接转发到明确�
 ## 可观测性
 
 `/health` 和槽位详情展示 worker/CLI 是否运行、凭据是否存在、活动请求数和最近错误。请求日志默认不保存完整 prompt、Authorization、OAuth token 或 API key。需要调试时应使用脱敏采样，不要抓取或重放官方 CLI 的私有请求。
+
+### 槽内 CLI 自己的调用
+
+槽内的 Claude Code 除了调用方要的那一轮,自己还会发一些请求:会话标题、每轮结束后的提示建议、`/compact` 的摘要、缓存预热(cache touch)。这些请求的花费落在账号上,但调用方看不到。2.1.46 起:
+
+- 关掉两类对调用方毫无用处的调用:起标题(`CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1`)和提示建议(`CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false`),它们的结果只显示在槽内终端里。
+- 其余的每一次调用都记账:worker 的旁路(tap)记下槽内 Claude Code 发出的每个 `/v1/messages` 回复的用量,交互模式和 `-p` 都算,不分类别;一轮结束时随回复交给控制面(`X-Kin-Cli-Calls`,流式是 trailer,JSON 是 header;失败的轮也带着)。
+- 控制面为每次调用单独写一行 `usage_logs`:`via = 'cli-internal'`,`request_id = <请求 id>#cli-<n>`(面板里归在触发它的请求下面),`stop_reason` 是调用类别(`summary-extraction`、`cache_touch` 等),用量和花费按该轮实际用的模型计价。以后 Claude Code 新增内部调用也会自动记上。
+- 这些行计入账号额度校准(`sumVmCost` / `listVmSpendRows` 按 vm_id 汇总),也计入租户套餐额度(有租户 key 的请求);运维 master key 的请求只记到账号,不计入任何租户。
+- 失败和拒答的请求按流里已报出的用量记花费,不再记 $0。

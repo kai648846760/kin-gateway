@@ -490,6 +490,13 @@ func (s *cliSession) turn(ctx context.Context, input any, deliver func(), effort
 						return nil, err
 					}
 				}
+			case "cli_usage":
+				// the usage of Claude Code's own side requests, which the
+				// gateway would never see as the turn's: kept with the
+				// turn's reply, which carries them to the control plane
+				// (messages: the X-Kin-Cli-Calls trailer)
+				s.reportCalls(value["calls"])
+				continue
 			case "result":
 				if boolValue(value["is_error"]) {
 					return nil, s.cliResultError(value)

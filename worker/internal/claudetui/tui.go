@@ -213,6 +213,10 @@ func Run(args []string) error {
 		s.say(os.Stderr, err.Error())
 		return err
 	}
+	// the side calls of the run's last turn, before Claude Code's end
+	// takes what the tap has not written yet
+	s.tap.settle()
+	s.reportCalls()
 	return nil
 }
 
@@ -1521,6 +1525,18 @@ func (s *shim) turnOver() {
 	s.rowsMu.Lock()
 	s.busy = false
 	s.rowsMu.Unlock()
+	s.reportCalls()
+}
+
+// reportCalls tells the worker the usage of the requests Claude Code made
+// beside the turn since the last report (tap.calls): the gateway never
+// sees them as the turn's, and each is a cost on the account.
+func (s *shim) reportCalls() {
+	calls := s.tap.calls()
+	if len(calls) == 0 {
+		return
+	}
+	s.emit(map[string]any{"type": "cli_usage", "calls": calls})
 }
 
 // interactiveArgs are `claude -p` arguments made the interactive mode's:

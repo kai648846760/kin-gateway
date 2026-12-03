@@ -153,6 +153,12 @@ type cliSession struct {
 	// rateHeaders: the last rate_limit_event, as Anthropic rate-limit headers.
 	rateMu      sync.Mutex
 	rateHeaders map[string]string
+	// calls are the CLI's own calls beside the turn (cli_usage), kept until
+	// the request they belong to takes them; callTap is the -p run's
+	// calls-only tap, read at the turn's end and the process's end
+	callsMu sync.Mutex
+	calls   []cliCall
+	callTap *claudetui.Tap
 }
 
 // parkWaiting records a turn handed back to the caller at its tool calls. The
@@ -187,6 +193,94 @@ func (s *cliSession) setRateHeaders(h map[string]string) {
 	s.rateMu.Lock()
 	s.rateHeaders = h
 	s.rateMu.Unlock()
+}
+
+// cliCall is one API call the slot's Claude Code made beside the turn, as
+// the helper reports it (claudetui.SideCall) and the control plane logs it.
+type cliCall struct {
+	Class string `json:"class"`
+	Path  string `json:"path"`
+	Usage struct {
+		InputTokens              int64 `json:"input_tokens"`
+		OutputTokens             int64 `json:"output_tokens"`
+		CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+		CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+		CacheCreation            struct {
+			Ephemeral1hInputTokens int64 `json:"ephemeral_1h_input_tokens"`
+		} `json:"cache_creation"`
+	} `json:"usage"`
+}
+
+// reportCalls keeps the calls the helper reported for the turn being read
+// (a cli_usage record), to go with the turn's reply: the request's reply
+// carries them (the X-Kin-Cli-Calls trailer), and the control plane logs
+// each as a row of its own.
+func (s *cliSession) reportCalls(raw any) {
+	list, ok := raw.([]any)
+	if !ok {
+		return
+	}
+	s.callsMu.Lock()
+	defer s.callsMu.Unlock()
+	for _, item := range list {
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			continue
+		}
+		var call cliCall
+		if json.Unmarshal(encoded, &call) != nil {
+			continue
+		}
+		if call.Usage.InputTokens+call.Usage.OutputTokens+call.Usage.CacheCreationInputTokens+call.Usage.CacheReadInputTokens == 0 {
+			continue
+		}
+		s.calls = append(s.calls, call)
+	}
+	// a process that runs for days must not grow without bound: what the
+	// control plane did not take by then is dropped, and logged as such
+	if len(s.calls) > maxPendingCalls {
+		log.Printf("%s reported %d CLI calls; keeping the latest %d", s.cliName(), len(s.calls), maxPendingCalls)
+		s.calls = s.calls[len(s.calls)-maxPendingCalls:]
+	}
+}
+
+// maxPendingCalls bounds the CLI calls one session holds for a request.
+const maxPendingCalls = 256
+
+// takeSideCalls reads the -p run's calls-only tap and keeps what it wrote.
+func (s *cliSession) takeSideCalls() {
+	if s.callTap == nil {
+		return
+	}
+	s.callTap.Read()
+	for _, call := range s.callTap.Calls() {
+		raw := map[string]any{
+			"class": call.Class, "path": call.Path,
+			"usage": map[string]any{
+				"input_tokens":                call.Usage.InputTokens,
+				"output_tokens":               call.Usage.OutputTokens,
+				"cache_creation_input_tokens": call.Usage.CacheCreationInputTokens,
+				"cache_read_input_tokens":     call.Usage.CacheReadInputTokens,
+				"cache_creation": map[string]any{
+					"ephemeral_1h_input_tokens": call.Usage.CacheCreation.Ephemeral1hInputTokens,
+				},
+			},
+		}
+		s.reportCalls([]any{raw})
+	}
+}
+
+// takeCalls hands over the calls reported since the last take, and forgets
+// them: a turn's report goes with the turn's reply.
+func (s *cliSession) takeCalls() []cliCall {
+	s.callsMu.Lock()
+	defer s.callsMu.Unlock()
+	if len(s.calls) == 0 {
+		return nil
+	}
+	calls := s.calls
+	s.calls = nil
+	return calls
 }
 
 func (s *cliSession) takeRateHeaders() map[string]string {
@@ -266,6 +360,11 @@ func (s *cliSession) stop() {
 		}
 		if s.stdin != nil {
 			_ = s.stdin.Close()
+		}
+		if s.callTap != nil {
+			// the -p run's side calls, read before its folder goes
+			s.takeSideCalls()
+			s.callTap.Drop()
 		}
 		if s.cmd == nil || s.cmd.Process == nil {
 			return
@@ -764,6 +863,9 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Cache-Control", "no-cache")
 			w.Header().Set("Connection", "keep-alive")
+			// the CLI's own calls go on this stream's trailer, which must be
+			// announced before the response starts (writeCallsTrailer)
+			w.Header().Add("Trailer", callsHeader)
 			w.WriteHeader(http.StatusOK)
 			state = true
 		}
@@ -781,6 +883,11 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}
 	result, runErr := session.turn(ctx, input, deliver, turnEffortLevel, envelope.Stream, emitEvent)
+	// the CLI's own calls beside the turn (a -p run's tap, the interactive
+	// helper's report): the control plane logs each as a row of its own,
+	// with this request
+	session.takeSideCalls()
+	calls := session.takeCalls()
 	if errors.Is(runErr, errStaleTurn) && deliver == nil {
 		// The process is answering words of an earlier request: this request
 		// runs in a new process.
@@ -792,15 +899,22 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		log.Printf("conversation #%s: %s", conversation, placed.how)
 		session, input = placed.session, placed.input
 		result, runErr = session.turn(ctx, input, nil, turnEffortLevel, envelope.Stream, emitEvent)
+		session.takeSideCalls()
+		calls = session.takeCalls()
 	}
+	// the CLI's own calls go on the reply, not in its stream: a trailer of
+	// a stream, a header of a JSON reply. An error keeps them too — the
+	// calls ran, and their cost is real whatever the turn ended with.
 	if runErr != nil {
 		s.dropSession(session)
 		if envelope.Stream && state {
+			writeCallsTrailer(w, calls)
 			if !errors.Is(runErr, context.Canceled) {
 				writeStreamError(w, runErr)
 			}
 			return
 		}
+		writeCallsHeader(w, calls)
 		writeDriverError(w, runErr)
 		return
 	}
@@ -814,6 +928,7 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		s.dropSession(session)
 	}
 	if envelope.Stream {
+		writeCallsTrailer(w, calls)
 		return
 	}
 	// The stream got these as a response_headers event; a JSON reply carries
@@ -821,7 +936,53 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	for name, value := range session.takeRateHeaders() {
 		w.Header().Set(name, value)
 	}
+	writeCallsHeader(w, calls)
 	writeJSON(w, http.StatusOK, result)
+}
+
+// callsHeader names the CLI's own calls beside a turn, as the control
+// plane reads them (go-worker-client): a trailer of a stream, a header of
+// a JSON reply, a JSON array.
+const callsHeader = "X-Kin-Cli-Calls"
+
+func writeCallsHeader(w http.ResponseWriter, calls []cliCall) {
+	if len(calls) == 0 {
+		return
+	}
+	if encoded, err := json.Marshal(calls); err == nil {
+		w.Header().Set(callsHeader, string(encoded))
+	}
+}
+
+// writeCallsTrailer sends the calls after a stream's last event: the
+// control plane reads them once the stream ends, whether it ended well or
+// not. A reply the server wrote no trailers for (HTTP/1.0) loses nothing
+// that matters here: the calls are a cost note, not the reply.
+// headersSent says whether the response has started (a stream that sent
+// a message_start already has).
+func headersSent(w http.ResponseWriter) bool {
+	type sent interface{ Written() bool }
+	if s, ok := w.(sent); ok {
+		return s.Written()
+	}
+	return false
+}
+
+func writeCallsTrailer(w http.ResponseWriter, calls []cliCall) {
+	if len(calls) == 0 {
+		return
+	}
+	encoded, err := json.Marshal(calls)
+	if err != nil {
+		return
+	}
+	// announced before the response starts, or the value is dropped; a
+	// response already under way can carry none, and loses nothing that
+	// matters here
+	if !headersSent(w) {
+		w.Header().Set("Trailer", callsHeader)
+	}
+	w.Header().Set(callsHeader, string(encoded))
 }
 
 func (s *Server) cancel(w http.ResponseWriter, r *http.Request) {
@@ -1486,6 +1647,17 @@ func startSession(cfg config.Config, key string, options sessionOptions) (*cliSe
 		childCredential = loaded
 	}
 	env := cliEnvironment(cfg, childCredential, options.cacheTTL)
+	// a -p run's Claude Code makes side calls too (titles, summaries, a
+	// cache warm): a calls-only tap copies their usage, which the gateway
+	// never sees in the -p stream. The interactive mode's helper has its
+	// own tap (claudetui).
+	var callTap *claudetui.Tap
+	if !options.interactive && options.agent == "" {
+		if t, tapEnv := claudetui.TapFromEnv(func(p string) string { return p }); t != nil {
+			callTap = t
+			env = append(env, tapEnv...)
+		}
+	}
 	cmd := exec.Command(executable, args...)
 	if options.interactive {
 		// kin-worker claude-tui runs the same Claude Code, with the same
@@ -1522,7 +1694,7 @@ func startSession(cfg config.Config, key string, options sessionOptions) (*cliSe
 		}
 		return fail(startErr)
 	}
-	session := &cliSession{key: key, nativeID: nativeID, model: model, system: system, maxTokens: maxTokens, effort: options.effort, thinkOff: options.thinkOff, display: options.display, interactive: options.interactive, markerPath: markerPath, configDir: cfg.ClaudeConfigDir, copied: options.copied, resumed: resumed, cmd: cmd, stdin: stdin, events: make(chan cliRecord, 128), done: make(chan struct{}), stopSignal: make(chan struct{}), tools: bridge, promptDir: promptDir}
+	session := &cliSession{key: key, nativeID: nativeID, model: model, system: system, maxTokens: maxTokens, effort: options.effort, thinkOff: options.thinkOff, display: options.display, interactive: options.interactive, markerPath: markerPath, configDir: cfg.ClaudeConfigDir, copied: options.copied, resumed: resumed, cmd: cmd, stdin: stdin, events: make(chan cliRecord, 128), done: make(chan struct{}), stopSignal: make(chan struct{}), tools: bridge, promptDir: promptDir, callTap: callTap}
 	go readStdout(session, stdout)
 	go readStderr(session, stderr)
 	return session, nil
@@ -1724,9 +1896,16 @@ func cliEnvironment(cfg config.Config, childCredential credential.Credential, ca
 	// cache), no auto-compaction behind the caller's back, no claude.ai MCP
 	// servers. A parked tool call waits for the caller as long as the worker
 	// does (mcpbridge.WaitTimeout). As a subscription bridge starts its runs.
+	//
+	// Claude Code's own side calls that only decorate its screen are off: the
+	// session title (a Haiku call over the whole first message each time a
+	// process starts, billed but never shown to the caller) and the prompt
+	// suggestions after a turn (the main model over the whole cache). The
+	// side calls that do have a use are logged as usage of their own (tap.go).
 	values = append(values,
 		"DISABLE_AUTO_COMPACT=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1",
 		"ENABLE_CLAUDEAI_MCP_SERVERS=0", "DISABLE_AUTOUPDATER=1", "DISABLE_ERROR_REPORTING=1",
+		"CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1", "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false",
 		"CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT=0", "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0",
 		"MCP_TOOL_TIMEOUT="+strconv.Itoa(int(mcpbridge.WaitTimeout/time.Millisecond)+60000),
 	)
