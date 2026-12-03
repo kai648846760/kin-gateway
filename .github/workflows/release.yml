@@ -15,7 +15,7 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: tag matches VERSION
         run: |
           version=$(tr -d '[:space:]' < VERSION)
@@ -28,7 +28,18 @@ jobs:
             found { print }
           ' CHANGELOG.md > notes.md
           test -s notes.md || echo "Kin Gateway ${GITHUB_REF_NAME}" > notes.md
+      # Idempotent: a re-pushed tag (or a release someone already created by
+      # hand) refreshes the title and notes from CHANGELOG instead of failing
+      # with 422 "Release.tag_name already exists".
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --title "Kin Gateway $GITHUB_REF_NAME" --notes-file notes.md --verify-tag
+        run: |
+          tag="$GITHUB_REF_NAME"
+          title="Kin Gateway $tag"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --title "$title" --notes-file notes.md
+          else
+            gh release create "$tag" --title "$title" --notes-file notes.md --verify-tag ||
+              gh release edit "$tag" --title "$title" --notes-file notes.md
+          fi
