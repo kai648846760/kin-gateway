@@ -125,12 +125,18 @@ func (t *translator) row(b []byte) {
 		if r.Subtype == "turn_duration" {
 			t.tap.settle()
 		}
-		if r.Subtype == "turn_duration" && !t.failed {
-			t.out.emit(map[string]any{"type": "result", "subtype": "success", "is_error": false})
-		}
 		if r.Subtype == "turn_duration" {
+			// a failed turn told its result on the error row; this one is
+			// the turn's end either way
+			failed := t.failed
 			t.failed = false
+			// the turn is over before its result is told: what the CLI
+			// spent beside it goes with this turn's reply, and the bridge
+			// takes the result as the turn's end
 			t.out.turnOver()
+			if !failed {
+				t.out.emit(map[string]any{"type": "result", "subtype": "success", "is_error": false})
+			}
 		}
 	}
 }

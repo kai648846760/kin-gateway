@@ -203,3 +203,37 @@ func TestTapBareOpeningIsTheTurns(t *testing.T) {
 		t.Fatal("a bare opening is no stream")
 	}
 }
+
+// The calls the CLI made beside a turn are told before the turn's result:
+// the bridge takes the result as the turn's end, so a call told after it
+// would land on the next request, or on none.
+func TestShimReportsCallsBeforeTheTurnEnds(t *testing.T) {
+	out := runShim(t, []string{"FAKE_TAP=1"}, append([]string{fakePath(t)}, pArgs...), []string{"hello"}, 11)
+	var kinds []string
+	for _, m := range out[1:] {
+		if e, ok := m["event"].(map[string]any); ok {
+			kinds = append(kinds, e["type"].(string))
+			continue
+		}
+		kinds = append(kinds, m["type"].(string))
+	}
+	at := func(kind string) int {
+		for i, k := range kinds {
+			if k == kind {
+				return i
+			}
+		}
+		return -1
+	}
+	calls, result := at("cli_usage"), at("result")
+	if calls < 0 {
+		t.Fatalf("the shim told no calls: %v", kinds)
+	}
+	if result < 0 || calls > result {
+		t.Fatalf("the calls came at %d, the result at %d: %v", calls, result, kinds)
+	}
+	raw, _ := json.Marshal(out[calls+1]["calls"])
+	if !strings.Contains(string(raw), "summary-extraction") || !strings.Contains(string(raw), "900") {
+		t.Fatalf("the calls told are %s", raw)
+	}
+}

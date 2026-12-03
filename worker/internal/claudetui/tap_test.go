@@ -246,7 +246,7 @@ func TestTapEnv(t *testing.T) {
 // A Claude Code that loads the tap streams its reply before writing its
 // message: the shim tells the stream, then the message, then the result.
 func TestShimStreamsThroughTap(t *testing.T) {
-	out := runShim(t, []string{"FAKE_TAP=1"}, append([]string{fakePath(t)}, pArgs...), []string{"hello"}, 10)
+	out := runShim(t, []string{"FAKE_TAP=1"}, append([]string{fakePath(t)}, pArgs...), []string{"hello"}, 11)
 	var got []string
 	for _, m := range out[1:] {
 		if e, ok := m["event"].(map[string]any); ok {
@@ -255,7 +255,9 @@ func TestShimStreamsThroughTap(t *testing.T) {
 		}
 		got = append(got, m["type"].(string))
 	}
-	want := []string{"message_start", "content_block_start", "content_block_delta", "content_block_delta", "content_block_stop", "message_delta", "message_stop", "assistant", "result"}
+	// the fake CLI also writes a side call beside the turn, which the shim
+	// tells before the result
+	want := []string{"message_start", "content_block_start", "content_block_delta", "content_block_delta", "content_block_stop", "message_delta", "message_stop", "assistant", "cli_usage", "result"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("told %v, want %v", got, want)
 	}

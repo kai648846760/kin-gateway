@@ -356,6 +356,11 @@ func fakeClaude(args []string) {
 		if tapped != nil {
 			_, _ = tapped.WriteString(`{"tap":"on"}` + "\n")
 		}
+		// FAKE_TAP_CALL: a side request beside the turn, its usage written
+		// as tap.js writes it (KIN_CLAUDE_CALLS)
+		if cf := os.Getenv(CallsEnv); cf != "" {
+			_ = os.WriteFile(cf, []byte(`{"class":"summary-extraction","path":"/v1/messages","usage":{"input_tokens":900,"output_tokens":12}}`+"\n"), 0o600)
+		}
 	}
 	// FAKE_MCP_DELAY: the kin tool server is listed that long after the
 	// prompt shows, as Claude Code connects its MCP servers beside it; a
