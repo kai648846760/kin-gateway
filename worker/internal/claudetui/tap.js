@@ -231,6 +231,26 @@
       flushCall();
     }
   };
+  // readJson keeps a side request's usage from a whole (non-streaming)
+  // reply: message.usage, as a stream's message_start carries it
+  const readJson = async (body, side) => {
+    let text = "";
+    try {
+      for await (const chunk of body) text += new TextDecoder().decode(chunk, { stream: true });
+    } catch {
+      return;
+    }
+    let m;
+    try {
+      m = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (!m || typeof m !== "object") return;
+    const usage = m.usage || null;
+    calls.push({ class: side.class, path: side.path, usage, ended: "done" });
+    flushCall();
+  };
   class FetchSession extends Real {
     async fetch(input, init) {
       try {
@@ -255,6 +275,8 @@
         const side = cls !== "" && (cls !== "main" || (path !== "" && path !== "/v1/messages"));
         // a calls-only tap (a -p run) copies side requests alone: the turn's
         // own stream is the bridge's already
+        // a side request's reply may not stream (a title, a classifier):
+        // its usage is in the JSON body, read whole for the report
         if (
           /\/v1\/messages(\/|\?|$)/.test(url) &&
           res.body &&
@@ -274,6 +296,12 @@
           });
           put(Object.assign({ s, open: true }, Object.keys(h).length ? { h } : {}, { cls, path }));
           read(s, mine, side ? { class: cls, path } : null);
+        } else if (side && /\/v1\/messages(\/|\?|$)/.test(url) && res.body && /^application\/json\b/i.test(res.headers.get("content-type") || "")) {
+          // a side request answered whole: its usage is in the body, which
+          // Claude Code reads from a copy
+          const [theirs, mine] = res.body.tee();
+          Object.defineProperty(res, "body", { value: theirs, configurable: true });
+          readJson(mine, { class: cls, path });
         }
       } catch {}
       return res;

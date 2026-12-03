@@ -21,8 +21,14 @@ const reply = (usage) => new Response(
     c.close();
   } }),
   { headers: { "content-type": "text/event-stream" } });
+// callsStub: a side request answered whole (a title, a classifier) gets
+// JSON; the turn's own gets SSE
 Bun.FetchSession = class {
   async fetch(input, init) {
+    const url0 = String((input && input.url) || input);
+    const cls0 = (new Headers((init && init.headers) || undefined)).get("x-claude-code-request-class") || "";
+    if (cls0 !== "" && cls0 !== "main")
+      return new Response(JSON.stringify({ type: "message", usage: { input_tokens: 700, output_tokens: 7 } }), { headers: { "content-type": "application/json" } });
     const url = String((input && input.url) || input);
     // the turn's own is /v1/messages; a cache touch names its endpoint
     return reply({ input_tokens: /\/v1\/messages\/./.test(url) || (new Headers((init && init.headers) || undefined)).get("x-claude-code-request-class") !== "main" ? 1000 : 10, output_tokens: 3 });
@@ -100,10 +106,13 @@ func TestCallTapReportsTheCallsBesideTheTurn(t *testing.T) {
 			if got[1].Class != "main" || got[1].Path != "/v1/messages/cache_touch" {
 				t.Fatalf("second call is %+v", got[1])
 			}
-			for _, c := range got {
-				if c.Usage.InputTokens != 1000 || c.Usage.OutputTokens != 3 {
-					t.Fatalf("%s's usage is %+v", c.Class, c.Usage)
-				}
+			// the summary was answered whole (JSON); the cache touch
+			// streamed. Each reports its own usage.
+			if got[0].Usage.InputTokens != 700 || got[0].Usage.OutputTokens != 7 {
+				t.Fatalf("the summary's usage is %+v", got[0].Usage)
+			}
+			if got[1].Usage.InputTokens != 1000 || got[1].Usage.OutputTokens != 3 {
+				t.Fatalf("the cache touch's usage is %+v", got[1].Usage)
 			}
 		})
 	}
