@@ -85,12 +85,18 @@ func (t *tap) calls() []SideCall {
 	}
 	t.callsMu.Lock()
 	defer t.callsMu.Unlock()
-	data, err := os.ReadFile(t.callsFile)
+	// the file is taken away whole before it is read: tap.js appends to
+	// the path, so a line it writes from here on makes a new one, and none
+	// is lost between the read and the removal
+	taken := t.callsFile + ".read"
+	if os.Rename(t.callsFile, taken) != nil {
+		return nil
+	}
+	defer os.Remove(taken)
+	data, err := os.ReadFile(taken)
 	if err != nil || len(data) == 0 {
 		return nil
 	}
-	// the file is replaced once read: what it held has been reported
-	_ = os.Remove(t.callsFile)
 	var out []SideCall
 	for _, line := range strings.Split(string(data), "\n") {
 		if strings.TrimSpace(line) == "" {
