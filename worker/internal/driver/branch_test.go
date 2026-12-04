@@ -18,8 +18,12 @@ import (
 // content block, compact JSON with the session id), resumes one with
 // --resume (found in any project directory, as a written one may be), and
 // records each run — with the shape of the transcript it resumed — and each
-// input it is told. Resumed with CLAUDE_CODE_RESUME_INTERRUPTED_TURN at tool
-// results, it goes on with that turn by itself ("continued: " the results).
+// input it is told. Resumed at tool results and told Claude Code's own
+// "Continue from where you left off.", it goes on with that turn ("continued: "
+// the results) after a <synthetic> "No response requested." row, as Claude Code
+// writes one. Started with CLAUDE_CODE_RESUME_INTERRUPTED_TURN it does what
+// Claude Code did: goes on at once, before its MCP tools are listed, and ends
+// the turn without them ("auto").
 // "read both" asks for two tools, called one by one; "hidden" makes a tool
 // call its stream never shows; a side ask gets a short answer; anything else
 // is echoed.
@@ -69,9 +73,10 @@ for row in rows:
             shape.append("u:" + t)
 last = next((r for r in reversed(rows) if r.get("type") in ("user", "assistant")), None)
 pending = [b for b in blocks_of(last) if b.get("type") == "tool_result"] if last and last["type"] == "user" else []
-cont = resumed and os.environ.get("CLAUDE_CODE_RESUME_INTERRUPTED_TURN") == "1" and len(pending) > 0
+cont = resumed and len(pending) > 0
+auto = cont and os.environ.get("CLAUDE_CODE_RESUME_INTERRUPTED_TURN") == "1"
 with open(conf + "/test-runs", "a") as f:
-    f.write(json.dumps({"sid": sid, "resumed": resumed, "lines": before.count("\n"), "sessions": before.count('"sessionId":"' + sid + '"'), "shape": shape, "continued": cont, "linked": linked, "chained": chained, "written": sum(1 for r in rows if "entrypoint" in r)}) + "\n")
+    f.write(json.dumps({"sid": sid, "resumed": resumed, "lines": before.count("\n"), "sessions": before.count('"sessionId":"' + sid + '"'), "shape": shape, "continued": cont, "auto": auto, "linked": linked, "chained": chained, "written": sum(1 for r in rows if "entrypoint" in r)}) + "\n")
 cfg = json.loads(args[args.index("--mcp-config") + 1])
 helper = None
 rid = [0]
@@ -101,10 +106,10 @@ def finish(mid, reply):
     ev({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 3}})
     ev({"type": "message_stop"})
     out({"type": "result", "is_error": False, "result": reply})
-if cont:
+if auto:
     mid = "msg_%s_c" % sid[:8]
     start(mid)
-    finish(mid, "continued: " + " + ".join(result_text(b) for b in pending))
+    finish(mid, "ended without tools")
 n = 0
 for line in sys.stdin:
     msg = json.loads(line)
@@ -113,9 +118,15 @@ for line in sys.stdin:
     text = content if isinstance(content, str) else "\n".join(b.get("text", "") for b in content if b.get("type") == "text")
     with open(conf + "/test-inputs", "a") as f:
         f.write(json.dumps({"sid": sid, "text": text}) + "\n")
+    going_on = cont and not auto and n == 1 and text.strip() == "Continue from where you left off."
+    if cont and not auto and n == 1:
+        write({"type": "assistant", "message": {"id": str(uuid.uuid4()), "model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": "No response requested."}]}})
     write({"type": "user", "message": {"role": "user", "content": content}})
     mid = "msg_%s_%d" % (sid[:8], n)
     start(mid)
+    if going_on:
+        finish(mid, "continued: " + " + ".join(result_text(b) for b in pending))
+        continue
     if helper is not None and text.strip() == "read both":
         ids = ["toolu_%s_%d_a" % (sid[:6], n), "toolu_%s_%d_b" % (sid[:6], n)]
         for i, (tid, f) in enumerate(zip(ids, ["a.txt", "b.txt"])):
@@ -154,6 +165,7 @@ type fakeRun struct {
 	Sessions  int      `json:"sessions"`
 	Shape     []string `json:"shape"`
 	Continued bool     `json:"continued"`
+	Auto      bool     `json:"auto"`
 	Linked    bool     `json:"linked"`
 	Chained   bool     `json:"chained"`
 	// Written: lines the worker wrote (Claude Code's fields), not the fake

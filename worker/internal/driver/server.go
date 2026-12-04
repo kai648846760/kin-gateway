@@ -1076,9 +1076,6 @@ type sessionOptions struct {
 	resume string
 	// copied: resume is a cut copy this worker made (cliSession.copied).
 	copied bool
-	// continueTurn: resume ends at tool results the model has not seen; the
-	// process goes on with that turn by itself (native.go). A start flag.
-	continueTurn bool
 	// interactive runs Claude Code's interactive mode (cliSession.interactive).
 	interactive bool
 	// agent is "" for Claude Code, else the agent kin-worker agent-tui runs.
@@ -1424,7 +1421,7 @@ func (s *Server) place(ctx context.Context, key string, options sessionOptions, 
 	if err != nil {
 		return placement{}, err
 	}
-	options.resume, options.copied, options.continueTurn = plan.resume, plan.copied, plan.continues
+	options.resume, options.copied = plan.resume, plan.copied
 	oneOff := side || aside
 	session, err := s.launch(ctx, key, options, oneOff)
 	if err != nil {
@@ -1738,9 +1735,6 @@ func startSession(cfg config.Config, key string, options sessionOptions) (*cliSe
 		childCredential = loaded
 	}
 	env := cliEnvironment(cfg, childCredential, options.cacheTTL)
-	if options.continueTurn {
-		env = append(env, resumeInterruptedTurnEnv+"=1")
-	}
 	// a -p run's Claude Code makes side calls too (titles, summaries, a
 	// cache warm): a calls-only tap copies their usage, which the gateway
 	// never sees in the -p stream. The interactive mode's helper has its

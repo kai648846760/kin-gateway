@@ -23,9 +23,16 @@ package driver
 // does not send as it was; the API takes a history without it.
 //
 // A request that goes on from tool results — a slot hop inside a tool loop —
-// has the call message and its results written too, and the process is
-// started with CLAUDE_CODE_RESUME_INTERRUPTED_TURN: Claude Code goes on with
-// the interrupted turn by itself, as after a restart, and no input is sent.
+// has the call message and its results written too, and the process is told
+// continueTurnInput, Claude Code's own words for going on with an interrupted
+// turn. It is not started with CLAUDE_CODE_RESUME_INTERRUPTED_TURN: with it,
+// Claude Code goes on at startup, before its MCP servers are connected, so
+// the turn is sent with no tools at all (the kin tool server carries every
+// one) and the model can only end it — the caller's agent stops mid-task.
+// A told input waits for the kin tools to be listed (claudetui; -p waits for
+// its MCP servers before reading stdin). Claude Code puts a <synthetic>
+// "No response requested." reply between the results and the words, which
+// indexTranscript leaves out.
 
 import (
 	"bytes"
@@ -44,9 +51,10 @@ import (
 	"github.com/kai648846760/kin-gateway/worker/internal/mcpbridge"
 )
 
-// resumeInterruptedTurnEnv makes a resumed Claude Code go on with the turn its
-// transcript ends in (tool results the model has not seen yet).
-const resumeInterruptedTurnEnv = "CLAUDE_CODE_RESUME_INTERRUPTED_TURN"
+// continueTurnInput is told to a process that resumes a transcript ending in
+// tool results the model has not seen yet: the words Claude Code itself sends
+// when it goes on with an interrupted turn.
+const continueTurnInput = "Continue from where you left off."
 
 // apiIDPattern is what the API takes as a tool call id.
 var apiIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
@@ -727,12 +735,11 @@ func historyBefore(messages []any, index int) bool {
 }
 
 // startPlan is how a new process starts on a conversation: the transcript it
-// resumes ("" none), whether that is one this worker wrote (dropCopy),
-// whether it goes on with an interrupted turn by itself, and what it is told.
+// resumes ("" none), whether that is one this worker wrote (dropCopy), and
+// what it is told.
 type startPlan struct {
-	resume    string
-	copied    bool
-	continues bool
+	resume string
+	copied bool
 	// written: the transcript this plan wrote, removed if the start fails
 	written string
 	input   any
@@ -743,7 +750,7 @@ type startPlan struct {
 // new process to resume: after the cut when one of the slot's transcripts
 // holds the conversation up to a point, else all of it. A request going on
 // from the results of every call its last message made has them written
-// too, and the process goes on with that turn by itself. Results that don't
+// too, and the process is told to go on with that turn. Results that don't
 // answer every call (a side ask beside a running turn) leave that step to
 // be told, as before.
 func (s *Server) nativeStart(options sessionOptions, payload map[string]any, messages []any, lastUser int, results map[string]mcpbridge.Result, cut *transcriptCut, live bool, found string) (startPlan, error) {
@@ -850,7 +857,7 @@ func (s *Server) nativeStart(options sessionOptions, payload map[string]any, mes
 		return startPlan{}, err
 	}
 	s.noteCopy(transcript.sid)
-	plan := startPlan{resume: transcript.sid, copied: true, continues: continues, written: transcript.sid}
+	plan := startPlan{resume: transcript.sid, copied: true, written: transcript.sid}
 	if prefix != nil {
 		plan.how = fmt.Sprintf("resumes %s, a copy of %s cut %s%s", shortID(transcript.sid), shortID(prefix.sid), kind, found)
 		if transcript.written > 0 {
@@ -860,7 +867,8 @@ func (s *Server) nativeStart(options sessionOptions, payload map[string]any, mes
 		plan.how = fmt.Sprintf("resumes %s, the history written from the request (%d message(s))", shortID(transcript.sid), transcript.written)
 	}
 	if continues {
-		plan.how += "; goes on with the turn from its tool results"
+		plan.how += "; tells it to go on with the turn from its tool results"
+		plan.input = continueTurnInput
 		return plan, nil
 	}
 	if dangling > 0 {

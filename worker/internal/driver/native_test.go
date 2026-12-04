@@ -79,7 +79,9 @@ func TestAHistoryNewToTheSlotIsResumedAsItsOwnTranscript(t *testing.T) {
 }
 
 // A hop inside a tool loop: the call and its results are written, and the
-// process goes on with the turn by itself — nothing is sent to it. The
+// process is told Claude Code's own words to go on with the turn, once its
+// tools are there — never started to go on by itself, which it did before
+// its MCP tools were connected and so ended the turn with none. The
 // conversation then goes on in place, and from that transcript once its
 // process is gone.
 func TestAToolLoopHopGoesOnFromItsResults(t *testing.T) {
@@ -92,11 +94,11 @@ func TestAToolLoopHopGoesOnFromItsResults(t *testing.T) {
 	}
 	runs := readJSONLines[fakeRun](t, filepath.Join(configDir, "test-runs"))
 	want := []string{"u:text:read it", "a:text:reading", "a:tool:toolu_hop1:mcp__kin__Read", "u:result:toolu_hop1:A-TEXT"}
-	if len(runs) != 1 || !runs[0].Continued || !runs[0].Linked || !runs[0].Chained || !reflect.DeepEqual(runs[0].Shape, want) {
+	if len(runs) != 1 || !runs[0].Continued || runs[0].Auto || !runs[0].Linked || !runs[0].Chained || !reflect.DeepEqual(runs[0].Shape, want) {
 		t.Fatalf("the call and its results should be written and gone on with: %+v", runs)
 	}
-	if inputs := readJSONLines[fakeInput](t, filepath.Join(configDir, "test-inputs")); len(inputs) != 0 {
-		t.Fatalf("nothing should be told: %+v", inputs)
+	if inputs := readJSONLines[fakeInput](t, filepath.Join(configDir, "test-inputs")); len(inputs) != 1 || inputs[0].Text != continueTurnInput {
+		t.Fatalf("only Claude Code's own continue should be told: %+v", inputs)
 	}
 
 	next, _ := ask(t, server, "conv-hop", "t2",
@@ -118,7 +120,7 @@ func TestAToolLoopHopGoesOnFromItsResults(t *testing.T) {
 
 // A process lost while parked at its calls: the request with every result
 // keeps the call message as the slot wrote it, writes the results after it,
-// and the turn goes on by itself.
+// and the process is told to go on with the turn.
 func TestALostParkedTurnGoesOnFromItsResults(t *testing.T) {
 	server, configDir := branchTestServer(t)
 	first := user("read both")
@@ -137,7 +139,7 @@ func TestALostParkedTurnGoesOnFromItsResults(t *testing.T) {
 	}
 	runs := readJSONLines[fakeRun](t, filepath.Join(configDir, "test-runs"))
 	want := []string{"u:text:read both", "a:tool:" + a + ":mcp__kin__Read", "a:tool:" + b + ":mcp__kin__Read", "u:result:" + a + ":A-TEXT", "u:result:" + b + ":B-TEXT"}
-	if len(runs) != 2 || runs[1].SID == runs[0].SID || !runs[1].Continued || !runs[1].Linked || runs[1].Written != 1 || runs[1].Sessions != runs[1].Lines || !reflect.DeepEqual(runs[1].Shape, want) {
+	if len(runs) != 2 || runs[1].SID == runs[0].SID || !runs[1].Continued || runs[1].Auto || !runs[1].Linked || runs[1].Written != 1 || runs[1].Sessions != runs[1].Lines || !reflect.DeepEqual(runs[1].Shape, want) {
 		t.Fatalf("the slot's call message should be kept and only the results written: %+v", runs)
 	}
 }

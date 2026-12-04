@@ -164,10 +164,14 @@ func indexTranscript(sid, path string, data []byte) *transcriptIndex {
 			Type    string `json:"type"`
 			Message struct {
 				ID      string          `json:"id"`
+				Model   string          `json:"model"`
 				Content json.RawMessage `json:"content"`
 			} `json:"message"`
 		}
-		if json.Unmarshal(line, &row) != nil || row.Type != "assistant" || row.Message.ID == "" {
+		// a <synthetic> row is Claude Code's, not the model's: the "No
+		// response requested." it puts before words told after tool
+		// results, an API error. No caller holds it.
+		if json.Unmarshal(line, &row) != nil || row.Type != "assistant" || row.Message.ID == "" || row.Message.Model == "<synthetic>" {
 			continue
 		}
 		message := byID[row.Message.ID]
