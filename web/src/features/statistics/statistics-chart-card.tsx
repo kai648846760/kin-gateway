@@ -20,7 +20,7 @@ import { cn } from '@/lib/utils'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ModelVendorIcon } from '@/components/model-vendor-icon'
 import { BentoCard } from './bento'
-import { statisticsQueryOptions } from './queries'
+import { statisticsQueryOptions, type StatisticsSource } from './queries'
 import {
   STATS_RANGES,
   formatBucketTick,
@@ -81,14 +81,24 @@ export function StatisticsChartCard({
   tz,
   className,
   dimensionLabels,
+  range: controlledRange,
+  onRangeChange,
+  source,
 }: {
   /** 当前角色可用的维度，第一个为默认值。 */
   dimensions: StatsDimension[]
   tz: string
   className?: string
   dimensionLabels?: Partial<Record<StatsDimension, string>>
+  /** 由页面控制时间范围（和页面上其它卡片共用）；不传则卡片自己管。 */
+  range?: StatsRange
+  onRangeChange?: (range: StatsRange) => void
+  /** 换数据源；不传用面板统计接口。 */
+  source?: StatisticsSource
 }) {
-  const [range, setRange] = useState<StatsRange>('today')
+  const [ownRange, setOwnRange] = useState<StatsRange>('today')
+  const range = controlledRange ?? ownRange
+  const setRange = onRangeChange ?? setOwnRange
   const [dimension, setDimension] = useState<StatsDimension>(dimensions[0])
   const [metric, setMetric] = useState<StatsMetric>('cost')
   const [chartMode, setChartMode] = useState<'overlay' | 'stacked'>('overlay')
@@ -98,7 +108,9 @@ export function StatisticsChartCard({
     ? dimension
     : dimensions[0]
 
-  const stats = useQuery(statisticsQueryOptions(range, activeDimension, tz))
+  const stats = useQuery(
+    statisticsQueryOptions(range, activeDimension, tz, source)
+  )
   const data = stats.isPlaceholderData ? undefined : stats.data
   const awaitingSelection = stats.isPlaceholderData || stats.isLoading
   const series = useMemo(() => data?.series ?? [], [data])

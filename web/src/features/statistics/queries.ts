@@ -27,13 +27,48 @@ export function usageOverviewQueryOptions(tz: string) {
   })
 }
 
+/**
+ * 统计图的另一个数据源（公开的「Key 用量查询」页用 `/api/keylogs/statistics`）。
+ * 返回形状同面板 `/api/panel/statistics`。
+ */
+export type StatisticsSource = {
+  key: readonly unknown[]
+  load: (
+    range: StatsRange,
+    dimension: StatsDimension,
+    tz: string
+  ) => Promise<StatisticsData>
+  refetchInterval?: number
+  retry?: (failureCount: number, error: Error) => boolean
+  meta?: Record<string, unknown>
+}
+
 export function statisticsQueryOptions(
   range: StatsRange,
   dimension: StatsDimension,
-  tz: string
+  tz: string,
+  source?: StatisticsSource
 ) {
+  if (source) {
+    return queryOptions({
+      queryKey: [...source.key, range, dimension, tz] as readonly unknown[],
+      queryFn: () => source.load(range, dimension, tz),
+      staleTime: 10_000,
+      placeholderData: keepPreviousData,
+      refetchInterval: source.refetchInterval ?? 15_000,
+      refetchOnWindowFocus: false,
+      ...(source.retry ? { retry: source.retry } : {}),
+      ...(source.meta ? { meta: source.meta } : {}),
+    })
+  }
   return queryOptions({
-    queryKey: [...STATS_KEY, 'chart', range, dimension, tz] as const,
+    queryKey: [
+      ...STATS_KEY,
+      'chart',
+      range,
+      dimension,
+      tz,
+    ] as readonly unknown[],
     queryFn: () => {
       const qs = new URLSearchParams({ range, dimension, tz })
       return api<StatisticsData>(`/api/panel/statistics?${qs.toString()}`)

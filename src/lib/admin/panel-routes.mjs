@@ -327,6 +327,7 @@ import { countTokensEnabled } from '../protocol/user-count-tokens.mjs'
 import { rustKernelHealth, toPublicKernelHealth } from '../transport/rust-kernel-client.mjs'
 import { applyNativeTelemetry } from '../vm/fleet-update.mjs'
 import { loginWaitMs, recordLoginFailure, recordLoginSuccess } from './login-throttle.mjs'
+import { KEYLOGS_BAN_MS, KEYLOGS_FAIL_WINDOW_MS, KEYLOGS_MAX_FAILS } from './key-logs.mjs'
 import {
   redactTenantFilterOptions,
   redactTenantLogBatch,
@@ -665,6 +666,7 @@ export function createPanelHandler(ctx) {
   const proxyPool = ctx.proxyPool
   const apiKeyStore = ctx.apiKeyStore
   const keyPenalties = ctx.keyPenalties
+  const keyLogsGuard = ctx.keyLogsGuard
   const apiEndpointStore = ctx.apiEndpointStore
   const apiScheduler = ctx.apiScheduler
   const panelUsers = ctx.panelUsers
@@ -6760,6 +6762,35 @@ export function createPanelHandler(ctx) {
           })
         }
         return json(res, 200, panel.ok(keyPenaltySnapshot()))
+      }
+      // ========== 「Key 用量查询」页的 IP 封禁（输错 Key 计数；只给管理员） ==========
+      if (p === '/api/panel/keylogs-ip-guard' && (req.method === 'GET' || req.method === 'DELETE')) {
+        if (!keyLogsGuard) {
+          return json(res, 503, {
+            ok: false,
+            error: { type: 'api_error', code: 'keylogs_guard_unavailable', message: 'Key 用量查询页未启用' },
+          })
+        }
+        if (req.method === 'DELETE') {
+          const body = await readBody(req, 8 * 1024).catch(() => ({}))
+          const ip = String(body?.ip || '').trim()
+          if (!ip || !keyLogsGuard.unban(ip)) {
+            return json(res, 404, {
+              ok: false,
+              error: { type: 'not_found_error', code: 'keylogs_ip_not_found', message: '这个 IP 没有记录' },
+            })
+          }
+        }
+        return json(
+          res,
+          200,
+          panel.ok({
+            items: keyLogsGuard.list(),
+            max_fails: KEYLOGS_MAX_FAILS,
+            ban_hours: KEYLOGS_BAN_MS / 3600_000,
+            window_hours: KEYLOGS_FAIL_WINDOW_MS / 3600_000,
+          }),
+        )
       }
       if (req.method === 'DELETE' && p === '/api/panel/refusal-session-blocks') {
         const body = await readBody(req, 8 * 1024).catch(() => ({}))

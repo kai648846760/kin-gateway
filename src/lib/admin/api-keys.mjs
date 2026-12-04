@@ -189,6 +189,11 @@ export class ApiKeyStore {
     this.users = new UsersRepo(this.db)
   }
 
+  /** Key 的所属用户还在且启用（没有所属用户的旧 Key 算启用）。 */
+  isOwnerActive(rec) {
+    return this._ownerActive(rec)
+  }
+
   /** Keys owned by disabled or deleted users cannot authenticate. */
   _ownerActive(rec) {
     if (!rec?.user_id) return true // legacy unowned keys keep working

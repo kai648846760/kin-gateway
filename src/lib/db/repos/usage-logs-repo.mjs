@@ -32,6 +32,7 @@ import {
   totalTokens,
 } from './usage-log-preds.mjs'
 import { collapseBlockKeywords, foldInterceptRows } from '../../protocol/intercept-stats.mjs'
+import { keyLogFacets, keyLogPage, keyStatistics } from './key-usage.mjs'
 
 // Which slot family served a logged request, from its `via` (agent-tui:agy /
 // agy-api → google, Codex hops → openai). '' = not known (refused before a slot).
@@ -1235,6 +1236,21 @@ export class UsageLogsRepo {
     const last = page[page.length - 1]
     const hasMore = rows.length > n
     return { items: page, has_more: hasMore, next: hasMore ? { created_at: last.created_at, id: last.id } : null }
+  }
+
+  /** 公开「Key 用量查询」页的统计：只取这一个 Key（key-usage.mjs）。 */
+  keyStatistics(args = {}) {
+    return keyStatistics(this.db, args)
+  }
+
+  /** 公开「Key 用量查询」页的日志：只取这一个 Key，只出页面上的几列（key-usage.mjs）。 */
+  keyLogPage(args = {}) {
+    return keyLogPage(this.db, args)
+  }
+
+  /** 公开「Key 用量查询」页筛选下拉的选项：这个 Key 用过的模型、思考强度、状态码。 */
+  keyLogFacets(args = {}) {
+    return keyLogFacets(this.db, args)
   }
 
   _usageWindow({ vmId = null, apiKeyId = null, days = 30, rankExpr, rankKey, rankLimit = 8 } = {}) {

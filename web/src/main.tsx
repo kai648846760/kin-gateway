@@ -43,7 +43,9 @@ const queryClient = new QueryClient({
     },
   },
   queryCache: new QueryCache({
-    onError: (error) => {
+    onError: (error, query) => {
+      // 自己在页面上显示错误的查询（公开的 Key 用量查询页）不弹全局提示
+      if (query.meta?.silent) return
       if (error instanceof ApiError && error.status === 401) return
       handleServerError(error)
     },

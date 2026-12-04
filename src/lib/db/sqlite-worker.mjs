@@ -23,7 +23,7 @@ const VIEW_METHODS = new Set([
   'sessionSuggestions',
   'exportRows',
 ])
-const REPO_METHODS = new Set(['totals', 'aggregate', 'windowStats', 'keyUsagePeriods', 'keyRecentRequests'])
+const REPO_METHODS = new Set(['totals', 'aggregate', 'windowStats', 'keyUsagePeriods', 'keyRecentRequests', 'keyStatistics', 'keyLogPage', 'keyLogFacets'])
 
 const cache = new Map()
 

@@ -67,6 +67,8 @@ import { normalizeTiers, vmPlanType } from './lib/pool/quota-tiers.mjs'
 import { setActiveVmResolver } from './lib/pool/credential-weight.mjs'
 import { ApiKeyStore, makeApiKeyGateError, parseKeyPlanIds } from './lib/admin/api-keys.mjs'
 import { KeyPenaltyStore, makeKeyBanError } from './lib/admin/key-penalty.mjs'
+import { createKeyLogsHandler, KeyLogsGuard, KEYLOGS_PREFIX } from './lib/admin/key-logs.mjs'
+import { getCacheRuntime } from './lib/cache/index.mjs'
 import { keyScopeFromRequest, keyTierPolicyFromRecord } from './lib/admin/key-scope.mjs'
 import { VM_ORIGIN, ownerScopeFromRequest } from './lib/admin/resource-owner.mjs'
 import { filterModelCatalogForKey } from './lib/admin/key-models.mjs'
@@ -1204,6 +1206,21 @@ const handleKeySelf = createKeySelfHandler({
   plansStore,
 })
 
+// 公开的「Key 用量查询」页（/console#/apikeylogs）：凭 Key 看这个 Key 自己的统计和日志；
+// 同一 IP 输错 3 次封这个页面 24 小时（key-logs.mjs）。
+const keyLogsGuard = new KeyLogsGuard()
+const handleKeyLogs = createKeyLogsHandler({
+  json,
+  apiKeyStore,
+  keyPenalties,
+  guard: keyLogsGuard,
+  isMasterKey: (token) => Boolean(cfg.api_key) && timingSafeEqualStr(token, cfg.api_key),
+  secret: process.env.KIN_DB_SECRET || cfg.api_key,
+  getUsageLogs: () => requestLog.repo,
+  dashboard: { getOrLoad: (...args) => getCacheRuntime().dashboard.getOrLoad(...args) },
+  log: (event) => console.log(JSON.stringify(event)),
+})
+
 /**
  * 套餐门控(计费端点专用,鉴权后、拿到 model 时调用):用户名下多套餐按绑定
  * 顺序排队,第一个适用窗口有剩余的套餐归属本次请求;全部打满返回 402 错误体。
@@ -1533,6 +1550,7 @@ const handlePanel = createPanelHandler({
   },
   apiKeyStore,
   keyPenalties,
+  keyLogsGuard,
   apiEndpointStore,
   apiScheduler,
   panelUsers,
@@ -1779,6 +1797,10 @@ const server = http.createServer(async (req, res) => {
           status: 503,
         }).body,
       )
+    }
+
+    if (p.startsWith(KEYLOGS_PREFIX)) {
+      return await handleKeyLogs(req, res, url)
     }
 
     if (p.startsWith('/api/integration')) {

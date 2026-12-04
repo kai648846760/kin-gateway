@@ -35,7 +35,7 @@ const DIMENSION_COLUMN = { user: 'user_id', key: 'api_key_id', model: 'model', v
 const TOKENS_SQL = TOTAL_TOKENS_SQL
 
 /** created_at (`YYYY-MM-DDTHH:MM:SS.sssZ`) floored to its 15-minute UTC slot. */
-const SLOT_SQL = "substr(created_at, 1, 14) || printf('%02d', (CAST(substr(created_at, 15, 2) AS INTEGER) / 15) * 15)"
+export const SLOT_SQL = "substr(created_at, 1, 14) || printf('%02d', (CAST(substr(created_at, 15, 2) AS INTEGER) / 15) * 15)"
 
 function num(v) {
   const n = Number(v)
@@ -84,7 +84,7 @@ export function resolveWindow(range, tz, now = Date.now()) {
 }
 
 /** Index of the last bucket starting at or before `ms`. */
-function bucketIndex(buckets, ms) {
+export function bucketIndex(buckets, ms) {
   let lo = 0
   let hi = buckets.length - 1
   while (lo < hi) {
