@@ -121,6 +121,28 @@ export type RefusalDeviceBlock = {
   expires_at: string | null
 }
 
+/** One record that stops a logged request's caller (GET/DELETE /api/panel/usage-logs/:id/bans). */
+export type RequestBanItem = {
+  store: 'ban' | 'session_block' | 'fingerprint'
+  key: string
+  subject_kind: 'device' | 'session' | 'fingerprint'
+  identity_value: string
+  session_id: string | null
+  reason: string | null
+  violations?: number
+  hit_count: number
+  expires_at: string | null
+  active: boolean
+}
+
+export type RequestBans = {
+  request_id: string
+  session_id: string | null
+  device_id: string | null
+  items: RequestBanItem[]
+  lifted?: RequestBanItem[]
+}
+
 export type RiskAuditPolicy = {
   ban_steps: number[]
   blocked_tools: { name: string; message: string }[]

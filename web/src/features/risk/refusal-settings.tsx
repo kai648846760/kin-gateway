@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type {
   RefusalGuardConfig,
   RefusalSessionBlock,
+  RequestBanItem,
 } from '@/types/panel-routing'
 import type {
   UsageLogRow,
@@ -240,12 +241,18 @@ export function RefusalRecords({
 
   const unblock = useMutation({
     mutationFn: (deviceId: string) =>
-      api<RefusalGuardConfig>('/api/panel/refusal-device-blocks', {
-        method: 'DELETE',
-        body: JSON.stringify({ device_id: deviceId }),
-      }),
-    onSuccess: async () => {
-      toast.success('已解除 device 封禁')
+      api<RefusalGuardConfig & { lifted?: RequestBanItem[] }>(
+        '/api/panel/refusal-device-blocks',
+        {
+          method: 'DELETE',
+          body: JSON.stringify({ device_id: deviceId }),
+        }
+      ),
+    onSuccess: async (data) => {
+      const extra = (data.lifted?.length ?? 1) - 1
+      toast.success(
+        extra > 0 ? `已解除，并一并解除 ${extra} 条关联的会话封禁` : '已解除'
+      )
       setUnblockId(null)
       await qc.invalidateQueries({
         queryKey: refusalGuardsQueryOptions().queryKey,
@@ -310,6 +317,7 @@ export function RefusalRecords({
   const sessions: RefusalSessionBlock[] = data.sessions ?? []
   const sessionCount = data.session_count ?? sessions.length
   const deleting = data.items.find((item) => item.fingerprint === deleteFp)
+  const unblocking = devices.find((item) => item.device_id === unblockId)
 
   return (
     <div className='space-y-8 p-4'>
@@ -551,8 +559,16 @@ export function RefusalRecords({
         onOpenChange={(open) => {
           if (!open) setUnblockId(null)
         }}
-        title='解除这个 device'
-        desc={`解除后 ${unblockId || ''} 的新请求不再因为 device 封禁被拦。`}
+        title={
+          unblocking?.subject_kind === 'session'
+            ? '解除这个会话的封禁'
+            : '解除这台设备的封禁'
+        }
+        desc={
+          unblocking?.subject_kind === 'session'
+            ? `解除后会话 ${unblocking.identity_value} 的新请求不再因为这条记录被拦。`
+            : `解除后设备 ${unblocking?.identity_value || unblockId || ''} 的新请求不再被拦；它被记过违规的会话${unblocking?.session_id ? `（含触发会话 ${unblocking.session_id}）` : ''}、以及这些会话的会话封锁也一并解除。`
+        }
         confirmText='解除'
         cancelBtnText='取消'
         destructive

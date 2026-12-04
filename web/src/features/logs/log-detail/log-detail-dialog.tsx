@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
+import { useQuery } from '@tanstack/react-query'
 import type { UsageLogRow } from '@/types/panel-usage-logs'
 import { FileCode2, FileText, Gauge, GitBranch, XIcon } from 'lucide-react'
 import {
@@ -11,12 +12,15 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { meQueryOptions } from '@/features/auth/queries'
 import { StatusBadge } from '../log-cells'
 import type { DetailTab } from '../virtualized-logs-table'
 import { LogicTraceTab } from './logic-trace-tab'
 import { PerformanceTab } from './performance-tab'
 import { RawDataTab } from './raw-data-tab'
 import { SummaryTab } from './summary-tab'
+import { UnbanButton } from './unban-button'
+import { canUnbanRow } from './unban-model'
 
 export type DetailState = {
   row: UsageLogRow
@@ -47,6 +51,8 @@ export function LogDetailDialog({
     setTab(tenant && wanted === 'logic-trace' ? 'summary' : wanted)
   }, [state, tenant])
   const row = state?.row
+  const me = useQuery(meQueryOptions(!tenant))
+  const canUnban = canUnbanRow(row, me.data?.role, tenant)
 
   return (
     <Dialog open={!!state} onOpenChange={(open) => !open && onClose()}>
@@ -59,18 +65,25 @@ export function LogDetailDialog({
             <span className='sr-only'>关闭</span>
           </DialogPrimitive.Close>
           <DialogHeader className='border-b px-6 pt-5 pb-3'>
-            <DialogTitle className='flex items-center gap-2'>
-              请求详情
-              {row ? (
-                <StatusBadge
-                  statusCode={row.statusCode}
-                  finalState={row.finalState}
-                  errorCode={row.errorCode}
-                  inFlight={row.inFlight === true}
-                  livePhase={row.live?.phase ?? null}
-                />
+            <div className='flex items-center gap-2 pr-8'>
+              <DialogTitle className='flex items-center gap-2'>
+                请求详情
+                {row ? (
+                  <StatusBadge
+                    statusCode={row.statusCode}
+                    finalState={row.finalState}
+                    errorCode={row.errorCode}
+                    inFlight={row.inFlight === true}
+                    livePhase={row.live?.phase ?? null}
+                  />
+                ) : null}
+              </DialogTitle>
+              {row && canUnban ? (
+                <div className='ml-auto'>
+                  <UnbanButton row={row} />
+                </div>
               ) : null}
-            </DialogTitle>
+            </div>
             <DialogDescription className='font-mono text-xs break-all'>
               {row?.requestId || row?.id || '—'}
             </DialogDescription>

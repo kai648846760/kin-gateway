@@ -114,6 +114,7 @@ const REFUSAL_MATCH: Record<string, string> = {
   refusal_guard: '精确指纹',
   refusal_similar: '近似正文',
   refusal_device: '设备或会话封禁',
+  refusal_session: '会话封锁',
 }
 
 /** The part of the stored block message that says why: `nsfw: 关键词`. */

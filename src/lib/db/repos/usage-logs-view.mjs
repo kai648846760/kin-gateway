@@ -41,12 +41,15 @@ const EXPORT_SCAN_CAP = 10000
 const DEFAULT_VIA = 'go-worker-pool'
 const FAILED_ONLY_PRED = `((status IS NULL OR status < 200 OR status >= 300) OR (final_state IS NOT NULL AND final_state != '' AND final_state != 'verified') OR ${ERROR_PRED})`
 
+/** Final states the gateway itself refused (the log page's「被拦截」chip). */
 const BLOCKED_STATES = {
   distill_blocked: 'distill',
   refusal_guard: 'refusal_guard',
   refusal_similar: 'refusal_guard',
   refusal_device: 'refusal_guard',
+  refusal_session: 'refusal_guard',
   policy_blocked: 'policy',
+  claude_code_only: 'claude_code_only',
 }
 
 function num(v) {

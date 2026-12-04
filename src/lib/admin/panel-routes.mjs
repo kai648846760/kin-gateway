@@ -46,6 +46,7 @@ import { RefusalGuardsRepo } from '../db/repos/refusal-guards-repo.mjs'
 import { RefusalDeviceBlocksRepo } from '../db/repos/refusal-device-blocks-repo.mjs'
 import { requestDashboardBackfill } from '../db/pg/dashboard-aggregator.mjs'
 import { RefusalSessionBlocksRepo } from '../db/repos/refusal-session-blocks-repo.mjs'
+import { applyUnban, planRequestUnban, planUnban } from '../core/refusal-unban.mjs'
 import { SettingsRepo } from '../db/repos/settings-repo.mjs'
 import { parseCodexImportPayload, upsertCodexAccount, readCodexAccounts, writeCodexAccounts } from '../vm/codex-slot.mjs'
 import { agentModels, writeCodexCliAuth } from '../vm/agent-slot.mjs'
@@ -1007,6 +1008,10 @@ export function createPanelHandler(ctx) {
   function reloadDistill() {
     cfg.distill = loadDistillRules(distillFile())
     return cfg.distill
+  }
+
+  function refusalUnbanRepos(devices = new RefusalDeviceBlocksRepo()) {
+    return { devices, sessions: new RefusalSessionBlocksRepo(), guards: new RefusalGuardsRepo() }
   }
 
   function refusalGuardSnapshot() {
@@ -6676,18 +6681,50 @@ export function createPanelHandler(ctx) {
         repo.clear()
         return json(res, 200, panel.ok(refusalGuardSnapshot()))
       }
+      if ((req.method === 'GET' || req.method === 'DELETE') && /^\/api\/panel\/usage-logs\/[^/]+\/bans$/.test(p)) {
+        const requestId = decodeURIComponent(p.split('/')[4] || '')
+        const log = requestLog?.repo?.getByRequestId?.(requestId)
+        if (!log) {
+          return json(res, 404, {
+            ok: false,
+            error: { type: 'not_found_error', code: 'request_log_not_found', message: '请求日志不存在' },
+          })
+        }
+        const repos = refusalUnbanRepos()
+        const items = planRequestUnban(log, repos)
+        const subject = {
+          request_id: requestId,
+          session_id: log.session_id || null,
+          device_id: log.inbound_device_id || null,
+        }
+        if (req.method === 'GET') return json(res, 200, panel.ok({ ...subject, items }))
+        const body = await readBody(req, 8 * 1024).catch(() => ({}))
+        if (body?.confirm !== true) {
+          return json(res, 400, {
+            ok: false,
+            error: { type: 'invalid_request_error', code: 'confirm_required', message: '解禁须 confirm: true' },
+          })
+        }
+        const lifted = applyUnban(items, repos)
+        return json(res, 200, panel.ok({ ...subject, lifted, items: planRequestUnban(log, repos) }))
+      }
       if (req.method === 'DELETE' && p === '/api/panel/refusal-device-blocks') {
         const body = await readBody(req, 8 * 1024).catch(() => ({}))
         const repo = new RefusalDeviceBlocksRepo()
         const deviceId = String(body?.device_id || '').trim()
         if (deviceId) {
-          if (!repo.remove(deviceId)) {
+          // A device takes along the session strikes it was punished for, and
+          // those sessions' permanent blocks: otherwise the caller it was
+          // meant to forgive stays stopped by a row the operator never saw.
+          const repos = refusalUnbanRepos(repo)
+          const lifted = applyUnban(planUnban({ banKeys: [deviceId] }, repos), repos)
+          if (!lifted.length) {
             return json(res, 404, {
               ok: false,
               error: { type: 'not_found_error', code: 'refusal_device_not_found', message: 'device 不存在' },
             })
           }
-          return json(res, 200, panel.ok(refusalGuardSnapshot()))
+          return json(res, 200, panel.ok({ ...refusalGuardSnapshot(), lifted }))
         }
         if (body?.confirm !== true) {
           return json(res, 400, {

@@ -624,6 +624,11 @@ export function sanitizeErrorDetailsForLog(rawDetails, { status = null, upstream
   if (blockedBy) out.blocked_by = blockedBy
   const stream = sanitizeErrorToken(src.stream, 32)
   if (stream) out.stream = stream
+  // The refusal record that stopped a gate block (log page「解禁」).
+  if (typeof src.ban_key === 'string' && /^risk:[0-9a-f]{64}$/.test(src.ban_key)) out.ban_key = src.ban_key
+  if (typeof src.fingerprint === 'string' && /^[0-9a-f]{64}$/i.test(src.fingerprint)) out.fingerprint = src.fingerprint
+  const blockedSession = sanitizeErrorToken(src.blocked_session, 128)
+  if (blockedSession) out.blocked_session = blockedSession
 
   if (!Object.keys(out).length) return null
   if (Buffer.byteLength(JSON.stringify(out), 'utf8') > ERROR_DETAILS_MAX_BYTES) {

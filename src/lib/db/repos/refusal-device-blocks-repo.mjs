@@ -59,6 +59,21 @@ export class RefusalDeviceBlocksRepo {
         fingerprint = excluded.fingerprint, reason = excluded.reason, session_id = excluded.session_id,
         violations = excluded.violations, expires_at = excluded.expires_at
     `)
+    this._sessionRows = db.prepare(
+      "SELECT * FROM refusal_device_blocks WHERE subject_kind = 'session' AND session_id = ? ORDER BY device_id",
+    )
+    this._identityRows = db.prepare(
+      "SELECT * FROM refusal_device_blocks WHERE subject_kind = 'device' AND identity_value = ? ORDER BY device_id",
+    )
+    // A session strike is linked to the device row that took the same strike
+    // (alias_key = the session's key). Lifting the device lifts those sessions.
+    this._linkedSessions = db.prepare(`
+      SELECT b.* FROM risk_device_aliases a
+      JOIN refusal_device_blocks b ON b.device_id = a.alias_key
+      WHERE a.device_key = ? AND b.subject_kind = 'session'
+      ORDER BY b.device_id
+    `)
+    this._unlink = db.prepare('DELETE FROM risk_device_aliases WHERE alias_key = ?')
     this._list = db.prepare('SELECT * FROM refusal_device_blocks ORDER BY last_seen_at DESC, device_id LIMIT ?')
     this._count = db.prepare('SELECT COUNT(*) AS n FROM refusal_device_blocks')
     this._remove = db.prepare('DELETE FROM refusal_device_blocks WHERE device_id = ?')
@@ -152,6 +167,7 @@ export class RefusalDeviceBlocksRepo {
           null,
         )
       }
+      if (sessionKey && deviceKey && this._get.get(deviceKey)) this._bindAlias.run(sessionKey, deviceKey)
       this.db.exec('COMMIT')
       return existing || this.get(deviceKey || sessionKey)
     } catch (error) {
@@ -188,6 +204,72 @@ export class RefusalDeviceBlocksRepo {
     const id = String(deviceId || '').trim()
     if (!id) return false
     return this._remove.run(id).changes > 0
+  }
+
+  /**
+   * Rows that stop this caller now or carry its strike history: the session's
+   * own row, and the device or machine row (direct, aliased, or legacy).
+   * `principals` are the candidate owners the aliases were keyed under.
+   */
+  bansFor({ sessionId = '', deviceId = '', principals = [], anyOwner = false } = {}) {
+    const rows = new Map()
+    const add = (row) => {
+      if (row) rows.set(row.device_id, row)
+    }
+    const session = String(sessionId || '').trim()
+    if (session) for (const row of this._sessionRows.all(session)) add(row)
+    const value = String(deviceId || '').trim()
+    if (value) {
+      // Keys are per owner: the same install under another owner is not this
+      // caller's ban. `anyOwner` is for callers that cannot name the owner.
+      for (const principal of new Set(principals.filter(Boolean))) {
+        const alias = subjectKey({ principal }, 'device', value)
+        const row = this._get.get(this._alias.get(alias)?.device_key || alias)
+        if (row?.subject_kind !== 'session') add(row)
+      }
+      if (anyOwner) for (const row of this._identityRows.all(value)) add(row)
+      const legacy = this._get.get(value)
+      if (legacy && !legacy.identity_value) add(legacy)
+    }
+    return [...rows.values()].map(rowToRec)
+  }
+
+  /**
+   * Rows `lift(id)` removes: the row, and for a device row the session rows
+   * struck with it (the linked ones, and for rows written before the link
+   * existed, the session it names as the trigger).
+   */
+  liftPlan(deviceId) {
+    const row = this._get.get(String(deviceId || '').trim())
+    if (!row) return []
+    const rows = [row]
+    if (row.subject_kind !== 'session') {
+      const sessions = [
+        ...this._linkedSessions.all(row.device_id),
+        ...(row.session_id ? this._sessionRows.all(row.session_id) : []),
+      ]
+      for (const session of sessions) {
+        if (!rows.some((item) => item.device_id === session.device_id)) rows.push(session)
+      }
+    }
+    return rows.map(rowToRec)
+  }
+
+  /** Lifts one row (see `liftPlan`) and returns every row removed. */
+  lift(deviceId) {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const removed = this.liftPlan(deviceId)
+      for (const item of removed) {
+        if (item.subject_kind === 'session') this._unlink.run(item.device_id)
+        this._remove.run(item.device_id)
+      }
+      this.db.exec('COMMIT')
+      return removed
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   clear() {

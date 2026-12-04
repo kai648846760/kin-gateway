@@ -25,7 +25,7 @@ import { SettingsRepo } from '../db/repos/settings-repo.mjs'
 import { findAccount } from '../admin/panel-api.mjs'
 import { makeApiKeyGateError } from '../admin/api-keys.mjs'
 import { readJevConfig, scopeAccountFromVm } from './jev-intercept.mjs'
-import { observeUpstreamRisk, runProtocolIntercept, upstreamRiskClientError } from './intercept-gate.mjs'
+import { blockLogDetails, observeUpstreamRisk, runProtocolIntercept, upstreamRiskClientError } from './intercept-gate.mjs'
 import {
   toClaudeMessages,
   isClientStream,
@@ -561,6 +561,7 @@ export function createHandleProtocol(deps) {
     logBag.error_code = decision.error?.body?.error?.code || null
     logBag.error_message = decision.errorMessage || decision.error?.body?.error?.message || null
     logBag.intercept = decision.intercept || null
+    logBag.error_details = blockLogDetails(decision)
     logBag.jev_state = decision.jevState || null
     if (res.headersSent && logBag.protocol === 'anthropic.messages') {
       res.write(buildAnthropicSseError(decision.error.body.error))

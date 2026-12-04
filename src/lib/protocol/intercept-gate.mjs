@@ -172,6 +172,21 @@ function similarityRatio(value) {
   return n > 1 ? n / 100 : n
 }
 
+/**
+ * What the request log keeps about a block: the client-facing details plus
+ * the record that stopped it, so the log page can lift exactly that record.
+ */
+export function blockLogDetails(decision) {
+  if (!decision || decision.action !== 'block') return null
+  const details = { ...(decision.error?.body?.error?.details || {}) }
+  if (decision.kind === 'device' && decision.deviceId) details.ban_key = decision.deviceId
+  if (decision.kind === 'session' && decision.sessionId) details.blocked_session = decision.sessionId
+  if ((decision.kind === 'exact' || decision.kind === 'similar') && decision.fingerprint) {
+    details.fingerprint = decision.fingerprint
+  }
+  return details
+}
+
 export function commitProtocolBlock(decision, { repo, devices, sessions, policy, requestId } = {}) {
   if (!decision || decision.action !== 'block') return
   if (decision.kind === 'session') {
