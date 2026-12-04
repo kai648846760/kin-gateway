@@ -36,6 +36,18 @@ export function presentedApiKeyForLog(token) {
 }
 
 // 推理驱动 of a logged request: TUI (interactive), CLI (print), API (Codex API mode).
+/** One line per process when a request row cannot be written (a schema drift). */
+let requestLogInsertErrorReported = false
+function reportRequestLogInsertError(error) {
+  if (requestLogInsertErrorReported) return
+  requestLogInsertErrorReported = true
+  try {
+    console.error(
+      `[request-log] usage_logs insert failed; request rows are being dropped: ${error?.message || error}`,
+    )
+  } catch {}
+}
+
 const CLI_MODE_VALUES = new Set(['interactive', 'print', 'api'])
 const MODES = new Set(['off', 'normal', 'debug'])
 
@@ -916,11 +928,16 @@ export class RequestLogStore {
 
     const persist = () => {
       // 2.0: slots are shared and admin-only; vm_owner_user_id stays null (it used to grant log visibility).
+      // A failed insert must not be silent: a missing column (e.g. a migration that
+      // only reached one of the two schemas) would otherwise drop every request row
+      // while the requests themselves keep working. Report it once per process.
       try {
         withSavepoint(this.repo.db, 'reqlog_sum', () => {
           this.repo.insertSummaryIfAbsent(summary)
         })
-      } catch {}
+      } catch (error) {
+        reportRequestLogInsertError(error)
+      }
       if (this.jsonlMirror) this._appendJsonl(summary)
       if (ctx.mode !== 'debug') return
       const debugRec = {

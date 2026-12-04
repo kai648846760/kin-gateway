@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.56 — 2026-12-04 · 请求日志写入失败不再静默；两套迁移必须一致
+
+- **请求日志写失败被吞掉**：`usage_logs` 的插入外面是一个空 `catch`，所以 2.1.54 缺列时每一行请求日志都被丢掉，而请求本身照常处理，没有任何报错。现在第一次失败会在进程日志里写一行 `[request-log] usage_logs insert failed; request rows are being dropped: …`（每个进程一次）。
+- **迁移一致性守卫**：新增单测，任何一边（SQLite `src/lib/db/migrations` 或 Postgres `src/lib/db/pg/pg-migrations`）给 `usage_logs` 加了列，另一边没有，测试就会失败。这正是 2.1.54 的问题。
+- 开关仍然默认关；2.1.55 部署后它被面板保存成了开启，已改回关闭（见下）。
+
 ## 2.1.55 — 2026-12-04 · 补上 Postgres 的 inbound_family 迁移
 
 - **2.1.54 只给 SQLite 加了迁移**：生产用的是 Postgres，它有一套独立的迁移目录（`src/lib/db/pg/pg-migrations`，编号只到 021）。新列 `usage_logs.inbound_family` 没建上，而请求日志的写入异常是被吞掉的（`withSavepoint` 外面一个空 `catch`），所以部署后那一小段时间请求日志写不进库，请求本身照常处理。
