@@ -333,3 +333,22 @@ test('a real Claude Code 2.1.334 request (sdk-cli) is admitted', () => {
   })
   assert.equal(billing.fp3Verified, true)
 })
+
+test('observation mode (verifyCch: false) skips the body hash but keeps the other layers', () => {
+  const body = mainBody()
+  // A cch that does not cover the body: only the hash layer would fail.
+  const fp3 = computeFingerprintFromTextUtf16(body.messages[0].content, VERSION)
+  body.system[0] = billingBlock({ fp3, cch: 'abcde' })
+  const raw = Buffer.from(JSON.stringify(body), 'utf8')
+  assert.equal(classifyInboundFamily(cliHeaders(), body, { rawBodyBytes: raw }).family, 'third-party')
+  const observed = classifyInboundFamily(cliHeaders(), body, { rawBodyBytes: raw, verifyCch: false })
+  assert.equal(observed.family, 'claude-code')
+  assert.equal(observed.billing.cchVerified, false)
+  // Everything else still rejects.
+  const spoof = mainBody()
+  spoof.system[0] = billingBlock({ fp3: '000' })
+  assert.equal(
+    classifyInboundFamily(cliHeaders(), spoof, { rawBodyBytes: raw, verifyCch: false }).family,
+    'third-party',
+  )
+})

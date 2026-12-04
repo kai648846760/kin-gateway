@@ -904,6 +904,9 @@ export function createHandleProtocol(deps) {
         countTokens: protocol === 'anthropic.count_tokens',
         rawBodyBytes: req._kinRawBody || null,
         detectProxiedOfficialCc: detectProxiedOfficialCcFromRouting(routingNow),
+        // The cch hash walks the whole body; only pay for it when the answer
+        // decides the request.
+        verifyCch: claudeCodeOnlyFromRouting(routingNow),
       })
     if (familyVerdict) logBag.inbound_family = familyVerdictForLog(familyVerdict)
     if (claudeCodeOnlyFromRouting(routingNow) && !panelDiagnostics) {

@@ -863,8 +863,10 @@ function isSecurityMonitorSystem(system) {
  *   rawBodyBytes?: Buffer|string|null,
  *   detectProxiedOfficialCc?: boolean,
  *   probe?: boolean,
+ *   verifyCch?: boolean,
  * }} [opts] `countTokens` for /v1/messages/count_tokens (no messages to
- *   fingerprint); `probe` for the gateway's own health probe and panel test.
+ *   fingerprint); `probe` for the gateway's own health probe and panel test;
+ *   `verifyCch: false` skips the body-wide cch hash (observation mode).
  * @returns {{
  *   family: 'claude-code'|'claude-desktop'|'claude-code-relayed'|'third-party'|'gateway',
  *   official: boolean,
@@ -879,13 +881,15 @@ export function classifyInboundFamily(reqOrHeaders = {}, body = {}, opts = {}) {
   const safeBody = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
   const countTokens = opts.countTokens === true
   const requestClass = headerStr(h, 'x-claude-code-request-class').toLowerCase()
+  // `billing` is filled in below; every verdict carries it, early returns too.
+  let billingVerdict = null
   const result = (family, tier, failReasons = []) => ({
     family,
     official: family !== 'third-party',
     tier,
     failReasons,
     requestClass,
-    billing: null,
+    billing: billingVerdict,
   })
 
   if (opts.probe === true || isGatewayProbeRequest(h)) return result('gateway', 'gateway-probe')
@@ -900,12 +904,15 @@ export function classifyInboundFamily(reqOrHeaders = {}, body = {}, opts = {}) {
   const zeroTools = tools.length === 0
   const isSecurityMonitor = isSecurityMonitorSystem(safeBody.system)
   const userId = parseStrictOfficialUserId(safeBody?.metadata?.user_id)
+  // The cch is xxh64 over a re-projected copy of the whole body (~17 ms/MB),
+  // so it is only computed when the gate is on and the answer decides a
+  // request. Observation mode logs the other layers and skips it.
   const billing = verifyBillingHeader(safeBody.system, countTokens ? null : safeBody.messages, {
     uaVersion: uaStartsWithClaudeCli ? uaMatch?.[1] || '' : '',
     uaEntrypoint: uaStartsWithClaudeCli ? uaMatch?.[2] || '' : '',
-    rawBodyBytes: opts.rawBodyBytes ?? null,
+    rawBodyBytes: opts.verifyCch === false ? null : (opts.rawBodyBytes ?? null),
   })
-  result.billing = billing
+  billingVerdict = billing
 
   const hardFails = []
   if (hasOpenAIToolShape(safeBody)) hardFails.push('openai_tool_shape')

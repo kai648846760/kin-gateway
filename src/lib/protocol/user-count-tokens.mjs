@@ -274,6 +274,7 @@ export async function handleUserCountTokens(req, res, deps) {
       countTokens: true,
       rawBodyBytes: req._kinRawBody || null,
       detectProxiedOfficialCc: detectProxiedOfficialCcFromRouting(routing),
+      verifyCch: true,
     })
     if (verdict.official !== true) {
       const err = claudeCodeOnlyError()
