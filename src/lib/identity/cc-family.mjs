@@ -1,11 +1,11 @@
 /**
  * Claude Code family check for inbound traffic (面板「入站准入 → 仅允许 Claude Code 家族请求」).
  *
- * The gate runs before a slot is picked: with it on, a request that does not
+ * The gate runs before a slot is picked: with it on (the default: only an
+ * explicit `false` turns it off), a request to a Claude model that does not
  * look like an official Claude client is answered 403 `claude_code_only`
  * without spending a seat. With it off nothing is rejected — the verdict is
- * still computed and written to the request log (`inbound_family`), so the
- * rules can be checked against real traffic before the gate is switched on.
+ * still computed and written to the request log (`inbound_family`).
  *
  * What is admitted:
  * - Claude Code, direct: `claude-cli/x.y.z (external, <entrypoint>)` with the
@@ -15,6 +15,11 @@
  *   probe, WebSearch / WebFetch side queries, the security classifier, and
  *   compaction / title / summary / child calls. These carry the same header
  *   bundle but not always the main system prompt.
+ * - Claude Code, billing-verified: the header bundle and user_id hold, and the
+ *   billing block's fp3 is the one the binary computes over this request, but
+ *   the system prompt opens with no official identity (auto mode's
+ *   classifier, a custom subagent's or an SDK caller's own prompt) or the
+ *   claude-code beta is missing (some side requests).
  * - Claude Desktop: the Electron chat client and Desktop's gateway sign-in
  *   probe. Desktop sends no Claude Code headers and no billing block, so it is
  *   recognised by its own shape (see `isClaudeDesktopRequest`).
@@ -86,10 +91,20 @@ const META_WRAPPER_TAGS = Object.freeze([
 /**
  * Claude Code's own tools, by name (CC 2.1.32x–2.1.33x). A client that speaks
  * another protocol names its own tools here instead.
+ *
+ * Several of these ship behind feature flags, and new ones arrive with almost
+ * every release, so the list is never complete for long. A request whose
+ * billing block proves the Claude Code binary built it (`billingVerified`:
+ * the fp3 over its first user turn, and the cch when it is checked) may also
+ * carry a PascalCase tool that is not listed yet; lower-case and snake_case
+ * names, which other harnesses use, stay rejected.
  */
 export const CLAUDE_CODE_TOOL_NAMES = Object.freeze([
   'Agent',
   'Artifact',
+  'ArtifactCheck',
+  'ArtifactComments',
+  'ArtifactData',
   'AskUserQuestion',
   'Bash',
   'BashOutput',
@@ -102,10 +117,12 @@ export const CLAUDE_CODE_TOOL_NAMES = Object.freeze([
   'DeferredToolPlaceholder',
   'DesignSync',
   'Edit',
+  'EndConversation',
   'EnterPlanMode',
   'EnterWorktree',
   'ExitPlanMode',
   'ExitWorktree',
+  'GetGoal',
   'Glob',
   'Grep',
   'KillShell',
@@ -114,25 +131,37 @@ export const CLAUDE_CODE_TOOL_NAMES = Object.freeze([
   'ListAgents',
   'ListMcpResourcesTool',
   'ListPeers',
+  'McpTaskCheck',
+  'McpTaskResumePolling',
+  'McpTaskShowQuestion',
   'Monitor',
   'MultiEdit',
   'NotebookEdit',
+  'OfferChromeSetup',
+  'PauseGoal',
   'PowerShell',
+  'ProposeGoal',
   'PushNotification',
   'REPL',
   'Read',
+  'ReadCloudSession',
   'ReadMcpResourceDirTool',
   'ReadMcpResourceTool',
+  'ReadNotifications',
+  'ReadWidgetContext',
   'RemoteTrigger',
   'ReportFindings',
   'ScheduleWakeup',
   'SendMessage',
   'SendUserFile',
   'SendUserMessage',
+  'SetGoal',
+  'ShowOnboardingRolePicker',
   'Skill',
   'Sleep',
   'Snip',
   'StructuredOutput',
+  'SubagentHandback',
   'SubscribePR',
   'Task',
   'TaskCreate',
@@ -173,7 +202,12 @@ export const OFFICIAL_CC_CHILD_PROMPT_PREFIXES = Object.freeze([
   'You are an interactive CLI tool that helps users',
   'You are an assistant for performing a web search tool use',
 ])
-const OFFICIAL_TITLE_PREFIX = 'You write short session titles'
+/** Session-title calls: the older prompt, and the one since about 2.1.33x. */
+const OFFICIAL_TITLE_PREFIXES = Object.freeze([
+  'You write short session titles',
+  'You are naming a coding session',
+])
+const isTitlePrompt = (text) => OFFICIAL_TITLE_PREFIXES.some((prefix) => text.startsWith(prefix))
 const SIDE_QUERY_IDENTITY_PREFIXES = Object.freeze([
   "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
 ])
@@ -695,8 +729,21 @@ function hasOpenAIToolShape(body) {
   return !!(choice && typeof choice === 'object' && String(choice.type || '').toLowerCase() === 'function')
 }
 
-function isOfficialToolName(name, tool, { allowClassifierTool = false } = {}) {
+/** A built-in Claude Code tool name: PascalCase, letters and digits only. */
+const BUILTIN_TOOL_NAME_RE = /^[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)*$/
+
+/**
+ * The billing block is Claude Code's own: well-formed, its version and
+ * entrypoint the UA's, and its fp3 the one the binary computes over this
+ * request's first user turn (and its cch the body's, when checked).
+ */
+function billingVerified(billing) {
+  return !!(billing?.present && billing.valid && billing.fp3Verified)
+}
+
+function isOfficialToolName(name, tool, { allowClassifierTool = false, allowUnlistedBuiltin = false } = {}) {
   if (typeof name === 'string' && TOOL_NAME_SET.has(name)) return true
+  if (allowUnlistedBuiltin && typeof name === 'string' && !tool?.type && BUILTIN_TOOL_NAME_RE.test(name)) return true
   if (typeof name === 'string' && OFFICIAL_MCP_TOOL_RE.test(name) && !name.startsWith('mcp__openclaw__')) return true
   if (typeof tool?.type === 'string' && VERSIONED_SERVER_TOOL_TYPE_RE.test(tool.type)) return true
   if (allowClassifierTool && name === 'classify_result') return true
@@ -708,14 +755,14 @@ function isAnchoredOfficialPrefix(text, { allowChild = true, allowTitle = false 
   if (!t) return false
   const prefixes = allowChild ? OFFICIAL_CC_CHILD_PROMPT_PREFIXES : OFFICIAL_CC_IDENTITY_PREFIXES
   if (prefixes.some((prefix) => t.startsWith(prefix))) return true
-  return !!(allowTitle && t.startsWith(OFFICIAL_TITLE_PREFIX))
+  return !!(allowTitle && isTitlePrompt(t))
 }
 
 function isForeignOfficialSystemBlock(text, { isSecurityMonitor = false, allowTitle = false } = {}) {
   const t = stripInvisible(text).trimStart()
   if (!t) return false
   if (isSecurityMonitor && SECURITY_MONITOR_PREFIXES.some((prefix) => t.startsWith(prefix))) return false
-  if (allowTitle && t.startsWith(OFFICIAL_TITLE_PREFIX)) return false
+  if (allowTitle && isTitlePrompt(t)) return false
   if (BILLING_RE.test(t)) return false
   if (t.startsWith('# Environment')) return false
   if (t === '__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__') return false
@@ -918,8 +965,9 @@ export function classifyInboundFamily(reqOrHeaders = {}, body = {}, opts = {}) {
   if (hasOpenAIToolShape(safeBody)) hardFails.push('openai_tool_shape')
   const cloneId = detectCloneHarness(h, safeBody)
   if (cloneId) hardFails.push(`clone:${cloneId}`)
+  const verified = billingVerified(billing)
   for (const tool of tools) {
-    if (!isOfficialToolName(tool?.name, tool, { allowClassifierTool: isSecurityMonitor })) {
+    if (!isOfficialToolName(tool?.name, tool, { allowClassifierTool: isSecurityMonitor, allowUnlistedBuiltin: verified })) {
       hardFails.push(`non_official_tool:${String(tool?.name || tool?.type || 'unknown').slice(0, 64)}`)
     }
   }
@@ -957,18 +1005,24 @@ export function classifyInboundFamily(reqOrHeaders = {}, body = {}, opts = {}) {
     }
     const isChildOrTitleOnly =
       OFFICIAL_CC_CHILD_PROMPT_PREFIXES.some((prefix) => anchorTrimmed.startsWith(prefix)) ||
-      anchorTrimmed.startsWith(OFFICIAL_TITLE_PREFIX)
-    const isExplicitAuxClass =
-      AUXILIARY_REQUEST_CLASSES.has(requestClass) &&
-      isAnchoredOfficialPrefix(anchorBlock, { allowChild: true, allowTitle: zeroTools })
+      isTitlePrompt(anchorTrimmed)
+    const anchored = isAnchoredOfficialPrefix(anchorBlock, { allowChild: true, allowTitle: zeroTools })
+    const isExplicitAuxClass = AUXILIARY_REQUEST_CLASSES.has(requestClass) && anchored
+    if (headerCheck.hasCodeBeta && anchored) return result('claude-code', 'claude-code-direct')
     if (!headerCheck.hasCodeBeta && (isExplicitAuxClass || (zeroTools && isChildOrTitleOnly))) {
       return result('claude-code', 'claude-code-auxiliary')
     }
+    // Claude Code's own requests that open with no identity line or another
+    // prompt: auto mode's permission classifier and its critique
+    // (`skipSystemPromptPrefix`: billing block, then "You are a security
+    // monitor…", no tools, 64 tokens), the agent and subagent-config
+    // classifiers, a custom subagent's or an SDK caller's own system prompt,
+    // side requests sent without the claude-code beta. The header bundle and
+    // the user_id are already checked above; the billing block, computed by
+    // the binary over this very request, is what admits them.
+    if (verified) return result('claude-code', 'claude-code-billing-verified')
     if (!headerCheck.hasCodeBeta) return result('third-party', 'spoofed_cc', ['missing_claude_code_beta'])
-    if (!isAnchoredOfficialPrefix(anchorBlock, { allowChild: true, allowTitle: zeroTools })) {
-      return result('third-party', 'spoofed_cc', ['missing_official_system_prefix'])
-    }
-    return result('claude-code', 'claude-code-direct')
+    return result('third-party', 'spoofed_cc', ['missing_official_system_prefix'])
   }
 
   if (isClaudeDesktopRequest(h, safeBody)) return result('claude-desktop', 'desktop')
@@ -1031,9 +1085,9 @@ export function classifyInboundFamily(reqOrHeaders = {}, body = {}, opts = {}) {
   return result('third-party', 'third-party', ['insufficient_proxied_signals'])
 }
 
-/** The panel switch 「仅允许 Claude Code 家族请求」. */
+/** The panel switch 「仅允许 Claude Code 家族请求」: on unless set false. */
 export function claudeCodeOnlyFromRouting(routing = null) {
-  return routing?.compatibility?.claude_code_only === true
+  return routing?.compatibility?.claude_code_only !== false
 }
 
 /** The panel switch 「识别代理转发的官方 CC」. */

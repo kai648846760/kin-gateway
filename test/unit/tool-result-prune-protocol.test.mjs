@@ -57,7 +57,13 @@ async function fixture(t, { enabled = true, failSeed = false } = {}) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const routing = {
     sticky: { outbound_session: 'passthrough' },
-    compatibility: { persona_preset: 'official_full', overlay_preset: 'off', preserve_pruned_tool_results: enabled },
+    // Plain test requests, not Claude Code: the family gate is on by default.
+    compatibility: {
+      persona_preset: 'official_full',
+      overlay_preset: 'off',
+      preserve_pruned_tool_results: enabled,
+      claude_code_only: false,
+    },
   }
   const routingFile = path.join(root, 'routing.json')
   fs.writeFileSync(routingFile, JSON.stringify(routing))

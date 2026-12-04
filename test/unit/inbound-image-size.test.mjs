@@ -233,7 +233,8 @@ async function createProtocolFixture(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const routing = {
     sticky: { outbound_session: 'passthrough' },
-    compatibility: { persona_preset: 'official_full', overlay_preset: 'off' },
+    // Plain test requests, not Claude Code: the family gate is on by default.
+    compatibility: { persona_preset: 'official_full', overlay_preset: 'off', claude_code_only: false },
   }
   const routingFile = path.join(root, 'routing.json')
   fs.writeFileSync(routingFile, JSON.stringify(routing))
@@ -363,6 +364,8 @@ test('handleUserCountTokens intercepts oversized images before pool lookup', asy
       messages: [{ role: 'user', content: [pngBlock(8001, 500)] }],
     }),
     cfg: { limits: { max_body_bytes: 1024 * 1024 } },
+    // A plain test request, not Claude Code: the family gate is on by default.
+    getRoutingConfig: () => ({ compatibility: { claude_code_only: false } }),
     getPoolScheduler: () => {
       poolLookups++
       return null

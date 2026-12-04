@@ -26,11 +26,11 @@ export function thinkingDisplayFromCompat(
     : 'summarized'
 }
 
-/** `routing.compatibility.claude_code_only`：「仅允许 Claude Code 家族请求」，缺省关。 */
+/** `routing.compatibility.claude_code_only`：「仅允许 Claude Code 家族请求」，缺省开，显式 false 才关。 */
 export function claudeCodeOnlyFromCompat(
   compat: Record<string, unknown> | undefined
 ): boolean {
-  return compat?.claude_code_only === true
+  return compat?.claude_code_only !== false
 }
 
 /** `routing.compatibility.detect_proxied_official_cc`：「识别代理转发的官方 CC」，缺省关。 */

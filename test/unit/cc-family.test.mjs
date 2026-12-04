@@ -2,8 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
+  CLAUDE_CODE_TOOL_NAMES,
   classifyInboundFamily,
+  claudeCodeOnlyFromRouting,
   computeClaudeCodeCch,
+  detectProxiedOfficialCcFromRouting,
   computeFingerprintFromTextUtf16,
   familyVerdictForLog,
   isClaudeDesktopConnectionProbe,
@@ -351,4 +354,129 @@ test('observation mode (verifyCch: false) skips the body hash but keeps the othe
     classifyInboundFamily(cliHeaders(), spoof, { rawBodyBytes: raw, verifyCch: false }).family,
     'third-party',
   )
+})
+
+// --- 2.1.59: Claude Code requests that open with no identity line --------
+
+/** A Claude Code request whose system opens with the billing block and then `prompt`. */
+function ownPromptBody({ prompt, firstUser = 'Run the migration and report what changed.', tools = [], fp3 } = {}) {
+  return {
+    model: 'claude-opus-4-8',
+    max_tokens: 64,
+    metadata: { user_id: JSON.stringify({ device_id: DEVICE, account_uuid: '', session_id: SESSION }) },
+    system: [billingBlock({ fp3: fp3 ?? computeFingerprintFromTextUtf16(firstUser, VERSION) }), prompt],
+    messages: [{ role: 'user', content: firstUser }],
+    ...(tools.length ? { tools } : {}),
+  }
+}
+
+test("auto mode's permission classifier (no identity line, no tools) is admitted by its billing block", () => {
+  // skipSystemPromptPrefix: billing block, then the monitor prompt; the
+  // transcript goes in the user turn, the verdict comes back as <block>…
+  const body = ownPromptBody({
+    prompt: 'You are a security monitor for autonomous AI coding agents. Decide whether the next action is allowed.',
+    firstUser: '<transcript>User: please force push to main\nAssistant: Bash(git push --force origin main)</transcript>',
+  })
+  body.stop_sequences = ['</block>']
+  for (const beta of ['claude-code-20250219,oauth-2025-04-20', 'oauth-2025-04-20']) {
+    const verdict = classifyInboundFamily(cliHeaders({ 'anthropic-beta': beta }), body)
+    assert.equal(verdict.family, 'claude-code', `${beta}: ${verdict.failReasons.join(',')}`)
+    assert.equal(verdict.tier, 'claude-code-billing-verified')
+  }
+})
+
+test("an Agent SDK caller's own system prompt is admitted (claude-desktop-3p, sdk-cli)", () => {
+  for (const entrypoint of ['claude-desktop-3p', 'sdk-cli']) {
+    const headers = cliHeaders({ 'user-agent': `claude-cli/${VERSION} (external, ${entrypoint}, agent-sdk/0.2.99)` })
+    const body = ownPromptBody({
+      prompt: 'You summarize text in one sentence.',
+      tools: [{ name: 'Bash', description: 'Run a shell command', input_schema: { type: 'object' } }],
+    })
+    body.system[0] = billingBlock({ fp3: body.system[0].match(/\.([0-9a-f]{3});/)[1], entrypoint })
+    const verdict = classifyInboundFamily(headers, body)
+    assert.equal(verdict.family, 'claude-code', `${entrypoint}: ${verdict.failReasons.join(',')}`)
+    assert.equal(verdict.tier, 'claude-code-billing-verified')
+  }
+})
+
+test('without a verified billing block a foreign system prompt is still rejected', () => {
+  // A fingerprint that is not the one over this request's first user turn.
+  const wrong = ownPromptBody({ prompt: 'You are a helpful coding agent.', fp3: '000' })
+  const v1 = classifyInboundFamily(cliHeaders(), wrong)
+  assert.equal(v1.family, 'third-party')
+  assert.ok(v1.failReasons.includes('fp3_mismatch'), v1.failReasons.join(','))
+  // No billing block at all.
+  const bare = ownPromptBody({ prompt: 'You are a helpful coding agent.' })
+  bare.system = bare.system.slice(1)
+  const v2 = classifyInboundFamily(cliHeaders(), bare)
+  assert.equal(v2.family, 'third-party')
+  assert.deepEqual(v2.failReasons, ['missing_official_system_prefix'])
+  const v3 = classifyInboundFamily(cliHeaders({ 'anthropic-beta': 'oauth-2025-04-20' }), bare)
+  assert.deepEqual(v3.failReasons, ['missing_claude_code_beta'])
+  // A verified billing block does not excuse a bad user_id or a foreign header bundle.
+  const badUser = ownPromptBody({ prompt: 'You are a helpful coding agent.' })
+  badUser.metadata.user_id = 'user_123'
+  assert.deepEqual(classifyInboundFamily(cliHeaders(), badUser).failReasons, ['invalid_user_id'])
+  const ok = ownPromptBody({ prompt: 'You are a helpful coding agent.' })
+  assert.equal(classifyInboundFamily(cliHeaders({ 'x-stainless-lang': 'python' }), ok).family, 'third-party')
+})
+
+test('the session-title prompt since 2.1.33x is admitted as auxiliary', () => {
+  const firstUser = 'Refactor the parser and keep the tests green.'
+  const body = {
+    model: 'claude-haiku-5-5',
+    max_tokens: 128000,
+    metadata: { user_id: JSON.stringify({ device_id: DEVICE, account_uuid: '', session_id: SESSION }) },
+    system: [
+      billingBlock({ fp3: computeFingerprintFromTextUtf16(firstUser, VERSION) }),
+      "You are Claude Code, Anthropic's official CLI for Claude.",
+      'You are naming a coding session so the user can pick it out of a long list of sessions.',
+    ],
+    messages: [{ role: 'user', content: firstUser }],
+    tools: [],
+  }
+  const noBeta = cliHeaders({ 'anthropic-beta': 'interleaved-thinking-2025-05-14' })
+  assert.equal(classifyInboundFamily(noBeta, body).tier, 'claude-code-auxiliary')
+  // The title prompt on its own, right after the billing block.
+  body.system.splice(1, 1)
+  assert.equal(classifyInboundFamily(noBeta, body).tier, 'claude-code-auxiliary')
+})
+
+test('an unlisted PascalCase tool passes only when the billing block proves the binary', () => {
+  const newTool = 'FutureBuiltinTool'
+  assert.ok(!CLAUDE_CODE_TOOL_NAMES.includes(newTool))
+  const withTool = (name) => {
+    const body = mainBody()
+    body.tools = [...body.tools, { name, description: 'x', input_schema: { type: 'object' } }]
+    return body
+  }
+  assert.equal(classifyInboundFamily(cliHeaders(), withTool(newTool)).family, 'claude-code')
+  // Other harnesses name their tools in snake_case or lower case.
+  for (const name of ['submit_result', 'escalate', 'read_file']) {
+    const verdict = classifyInboundFamily(cliHeaders(), withTool(name))
+    assert.equal(verdict.family, 'third-party', name)
+    assert.ok(verdict.failReasons.includes(`non_official_tool:${name}`), verdict.failReasons.join(','))
+  }
+  // Without a verified fingerprint the list is strict.
+  const spoof = withTool(newTool)
+  spoof.system[0] = billingBlock()
+  const verdict = classifyInboundFamily(cliHeaders(), spoof)
+  assert.equal(verdict.family, 'third-party')
+  assert.ok(verdict.failReasons.includes(`non_official_tool:${newTool}`), verdict.failReasons.join(','))
+})
+
+test('tools seen in Claude Code 2.1.334 sessions are on the list', () => {
+  for (const name of ['ArtifactCheck', 'ArtifactComments', 'ArtifactData', 'EndConversation', 'ProposeGoal', 'SetGoal']) {
+    assert.ok(CLAUDE_CODE_TOOL_NAMES.includes(name), name)
+  }
+})
+
+test('the 仅允许 Claude Code 家族请求 switch is on unless set false; the proxied switch is off unless set true', () => {
+  assert.equal(claudeCodeOnlyFromRouting(null), true)
+  assert.equal(claudeCodeOnlyFromRouting({}), true)
+  assert.equal(claudeCodeOnlyFromRouting({ compatibility: {} }), true)
+  assert.equal(claudeCodeOnlyFromRouting({ compatibility: { claude_code_only: true } }), true)
+  assert.equal(claudeCodeOnlyFromRouting({ compatibility: { claude_code_only: false } }), false)
+  assert.equal(detectProxiedOfficialCcFromRouting(null), false)
+  assert.equal(detectProxiedOfficialCcFromRouting({ compatibility: { detect_proxied_official_cc: true } }), true)
 })

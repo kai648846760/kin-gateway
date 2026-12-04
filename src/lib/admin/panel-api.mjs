@@ -1502,8 +1502,9 @@ function presentCompatibility(compat) {
     'blocked_clients',
     'count_tokens',
   ]) delete out[key]
-  // 「入站准入」两个开关：缺省都关。
-  out.claude_code_only = out.claude_code_only === true
+  // 「入站准入」：「仅允许 Claude Code 家族请求」缺省开（只有显式 false 才关），
+  // 「识别代理转发的官方 CC」缺省关。与 cc-family.mjs 的两个读取函数一致。
+  out.claude_code_only = out.claude_code_only !== false
   out.detect_proxied_official_cc = out.detect_proxied_official_cc === true
   const display = String(out.thinking_display ?? '')
     .trim()

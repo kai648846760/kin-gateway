@@ -102,6 +102,21 @@ test('buildRouting defaults a missing thinking display to summarized', () => {
   assert.equal(pinned.compatibility.thinking_display, 'passthrough')
 })
 
+test('buildRouting shows 仅允许 Claude Code 家族请求 on unless routing sets it false', () => {
+  const build = (compatibility) =>
+    buildRouting({
+      routingConfig: { sticky: {}, quota: {}, concurrency: {}, ...(compatibility ? { compatibility } : {}) },
+      stickyRouter: { stats: () => ({ active_sessions: 0 }) },
+    }).data.compatibility
+  assert.equal(build(null).claude_code_only, true)
+  assert.equal(build({}).claude_code_only, true)
+  assert.equal(build({ claude_code_only: true }).claude_code_only, true)
+  assert.equal(build({ claude_code_only: false }).claude_code_only, false)
+  // 「识别代理转发的官方 CC」 stays off unless set.
+  assert.equal(build(null).detect_proxied_official_cc, false)
+  assert.equal(build({ detect_proxied_official_cc: true }).detect_proxied_official_cc, true)
+})
+
 test('buildRouting exposes effective Codex routing to the panel', () => {
   const data = buildRouting({
     routingConfig: { codex: { clients: { official_codex: 'allow' } } },

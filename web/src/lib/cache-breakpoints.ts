@@ -114,10 +114,3 @@ export function cacheBreakpointsFromCompat(
 ): CacheBreakpoints {
   return normalizeCacheBreakpoints(compat?.cache_breakpoints)
 }
-
-/** `detectProxiedOfficialCcFromRouting`：默认开，只有显式 false 才关。 */
-export function detectProxiedOfficialCcFromCompat(
-  compat: Record<string, unknown> | undefined
-): boolean {
-  return compat?.detect_proxied_official_cc !== false
-}

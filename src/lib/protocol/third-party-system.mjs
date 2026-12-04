@@ -10,9 +10,11 @@
  *
  * Runs once on the caller body, ahead of every hop. Official-looking blocks
  * are not relocated, but an official CLI identity does not exempt other blocks.
- * Bound to routing.compatibility.claude_code_only (面板「仅允许 Claude Code 家族请求」): off admits third-party clients and
- * relocates their system; on rejects them at the gate with 403
- * claude_code_only before any slot is picked, so nothing is relocated.
+ * Relocation is currently off: the open driver forwards caller system prompts
+ * unchanged. Third-party clients are kept out instead by the panel switch
+ * 「仅允许 Claude Code 家族请求」 (routing.compatibility.claude_code_only, on
+ * unless set false), which answers them 403 claude_code_only before any slot
+ * is picked.
  */
 export function hasForeignSystemBlock(system) {
   return false

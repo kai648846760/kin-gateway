@@ -57,14 +57,14 @@ export function ProtocolPane({
       <PaneSection
         icon={ShieldCheck}
         title='入站准入'
-        desc='决定哪些客户端可以直接调用 Claude 模型。关着时所有请求照常放行，判定结果仍写进请求日志的「客户端家族」一栏，可以先看一段时间再打开。'
+        desc='决定哪些客户端可以直接调用 Claude 模型。每个请求的判定结果都记在请求详情的「客户端家族」里，开关关着时也照样记录，可以拿来核对。'
       >
         <SettingRow
           label='仅允许 Claude Code 家族请求'
           desc={
             claudeCodeOnlyFromCompat(compat)
-              ? '开：只放行官方 Claude Code（含子代理、WebSearch、count_tokens、标题/压缩等辅助请求）和 Claude Desktop；其他客户端一律 403 claude_code_only，不选号、不上游。'
-              : '关：第三方客户端照常放行（第三方 agent 的 system 会被搬到首条用户消息里）。'
+              ? '开（默认）：只放行官方 Claude Code 和 Claude Desktop。Claude Code 包括终端 CLI、IDE 插件、Agent SDK、Desktop 里的 Claude Code，以及它们的子代理、自动模式权限判定、WebSearch、count_tokens、标题/压缩等辅助请求。其他客户端一律 403 claude_code_only，不选号，也不发往上游。'
+              : '关：不拦任何请求，第三方客户端也照常放行。'
           }
         >
           <Switch

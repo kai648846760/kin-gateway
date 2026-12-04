@@ -86,7 +86,8 @@ function memorySessions() {
 function harness(t, { answer, settings = {} }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'third-party-session-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
-  const routing = { compatibility: { persona_preset: 'official_full' } }
+  // Plain test requests, not Claude Code: the family gate is on by default.
+  const routing = { compatibility: { persona_preset: 'official_full', claude_code_only: false } }
   const routingFile = path.join(root, 'routing.json')
   fs.writeFileSync(routingFile, JSON.stringify(routing))
   const vm = { id: 'fixture-slot', official_cc_inference: 'cli-hop', claude: { account_tier: 'max' } }

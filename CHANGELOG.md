@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.1.59 — 2026-12-04 · 「仅允许 Claude Code 家族请求」默认打开，不再误拦官方客户端
+
+- **默认打开**：`routing.compatibility.claude_code_only` 只有显式写 `false` 才关。后端判定、面板接口和面板开关三处默认值一致。生产 `routing.json` 里写明的值保持不变。
+- **误拦的根因**：2.1.54 的规则要求系统提示开头是官方身份行。但 Claude Code 自己有一批请求不带身份行：自动模式的权限判定及其复核（系统提示直接是 "You are a security monitor…"，不带工具，max_tokens 64）、agent/子代理配置判定、Agent SDK 调用方自己的提示词，以及部分不带 `claude-code-20250219` beta 的旁路请求。生产上被拦的 Claude Desktop 3p 请求（opus-4-8，不带工具，约 7 万 token 缓存，输出 1–11 token）和 sdk-cli 请求都属于这一类。
+- **新规则**：请求头整套、`metadata.user_id`、会话头一致，并且计费头的 fp3 与 CLI 对这条请求首条用户消息算出的结果一致时，就算没有身份行也放行，判定记为 `claude-code/claude-code-billing-verified`。fp3 对不上、没有计费头、user_id 非法或请求头不对，照旧拒绝。
+- **会话标题的新提示词**：2.1.33x 起标题请求改为 "You are naming a coding session…"，现在两种写法都认。
+- **工具白名单**：补上 2.1.334 实测出现的 `ArtifactCheck`/`ArtifactComments`/`ArtifactData`/`EndConversation`/`ProposeGoal`/`SetGoal` 等 17 个。CLI 几乎每个版本都加新工具，所以计费头校验通过的请求，也允许名单里还没有的 PascalCase 工具名；snake_case 或小写的工具名（其他 agent 的写法）仍然拒绝。
+- **面板文字**：「入站准入」写清默认开、放行的范围（终端 CLI、IDE、Agent SDK、Desktop 里的 Claude Code 及其辅助请求、Claude Desktop），以及判定结果记在请求详情的「客户端家族」里。删掉了已经失效的「第三方 system 会被搬到首条用户消息」的说法。另外删掉了 `cache-breakpoints.ts` 里一份没人用、默认值相反的重复函数。
+- **测试**：新增自动模式判定、SDK 自带提示词、无计费头或 fp3 不符仍拒绝、新标题提示词、未列名工具和两个开关默认值的用例；面板接口和前端开关的默认值也各有用例。三个与闸门无关、用普通请求打网关的测试，在各自的 routing 里显式关掉闸门。
+
 ## 2.1.58 — 2026-12-04 · 换槽后续做工具循环不再「突然停住」
 
 - **现象**：多人同时使用时，Claude Code 执行到一半会无故停住（模型只回一段思考或一两句话就 end_turn），客户端随后出现「上一轮没有可见输出」的提示。
