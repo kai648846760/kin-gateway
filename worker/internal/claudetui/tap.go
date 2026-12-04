@@ -51,6 +51,17 @@ const GuardEnv = "KIN_CLAUDE_GUARD"
 // on its own, and the caller would get thinking blocks with no summary.
 const DisplayEnv = "KIN_CLAUDE_THINKING_DISPLAY"
 
+// CallerEnvEnv gives tap.js the caller's machine facts, a JSON list of
+// items of Claude Code's environment report (" - Platform: darwin"): the
+// report Claude Code adds to each request describes the slot it runs in,
+// and tap.js tells these in place of its directory, platform, shell, OS,
+// git state and scratchpad folder, dropping any the caller never stated;
+// in each "# Environment update" too, with what it says of the slot's
+// earlier ones ("The scratchpad directory announced earlier (<path>) is
+// out of use …"). The rest of the report, and of the request, is Claude
+// Code's.
+const CallerEnvEnv = "KIN_CLAUDE_CALLER_ENV"
+
 // CallsEnv tells tap.js the file to write the side requests' usage to:
 // every reply of Claude Code's own beside the turn (titles, summaries,
 // suggestions, cache warms) has a cost the gateway never sees otherwise.

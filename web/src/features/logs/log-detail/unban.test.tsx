@@ -55,6 +55,45 @@ describe('log detail unban', () => {
     expect(canUnbanRow(null, 'admin')).toBe(false)
   })
 
+  it('is offered only where a refusal record is behind the row', () => {
+    // blocked by a record the button lifts
+    for (const finalState of [
+      'refusal_device',
+      'refusal_session',
+      'refusal_guard',
+      'refusal_similar',
+    ])
+      expect(canUnbanRow(row({ finalState }), 'admin')).toBe(true)
+    // the upstream refusal that recorded them
+    for (const errorCode of ['refusal_guard', 'third_party_client'])
+      expect(
+        canUnbanRow(row({ finalState: 'failed', errorCode }), 'admin')
+      ).toBe(true)
+    // blocked by a rule: nothing to lift
+    for (const finalState of [
+      'claude_code_only',
+      'policy_blocked',
+      'distill_blocked',
+    ])
+      expect(canUnbanRow(row({ finalState }), 'admin')).toBe(false)
+    expect(
+      canUnbanRow(
+        row({ finalState: 'claude_code_only', errorCode: 'claude_code_only' }),
+        'admin'
+      )
+    ).toBe(false)
+    // ordinary failures and successes
+    expect(
+      canUnbanRow(
+        row({ finalState: 'failed', errorCode: 'upstream_error' }),
+        'admin'
+      )
+    ).toBe(false)
+    expect(
+      canUnbanRow(row({ finalState: 'verified', errorCode: null }), 'admin')
+    ).toBe(false)
+  })
+
   it('names each record the way the risk page does', () => {
     expect(banItemLabel(item())).toBe('会话封禁')
     expect(banItemLabel(item({ subject_kind: 'device' }))).toBe('设备／机器封禁')

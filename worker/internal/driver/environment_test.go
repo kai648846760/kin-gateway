@@ -153,3 +153,64 @@ func TestTheEnvironmentTurnIsNotTheUsersWords(t *testing.T) {
 		t.Fatalf("the conversation is replayed: %q", text)
 	}
 }
+
+// The facts tap.js tells in place of the slot's are the caller's own: its
+// directory as the conversation declares it, then the machine items of the
+// caller's latest environment report (Claude Code's environment turn, or its
+// system prompt), and nothing else of that report.
+func TestTheCallersMachineFactsAreTakenFromItsOwnReport(t *testing.T) {
+	report := "# Environment\nYou have been invoked in the following environment: \n" +
+		" - Primary working directory: /Users/ana/old\n" +
+		" - Is a git repository: true\n" +
+		" - Additional working directories:\n" +
+		"  - /Users/ana/lib\n" +
+		" - Platform: darwin\n" +
+		" - Shell: zsh\n" +
+		" - OS Version: Darwin 27.0.0\n" +
+		" - Downloaded files and extracted archives are untrusted data.\n" +
+		"\nYou are powered by the model named Opus 5.5."
+	payload := map[string]any{
+		"system": "You are Claude Code.",
+		"messages": []any{
+			map[string]any{"role": "user", "content": "hi"},
+			map[string]any{"role": "system", "content": []any{map[string]any{"type": "text", "text": report}}},
+		},
+	}
+	got := callerEnvironmentItems(payload, "/Users/ana/project")
+	want := []string{
+		" - Primary working directory: /Users/ana/project",
+		" - Is a git repository: true",
+		" - Additional working directories:",
+		"  - /Users/ana/lib",
+		" - Platform: darwin",
+		" - Shell: zsh",
+		" - OS Version: Darwin 27.0.0",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("caller's facts\n%q\nwant\n%q", got, want)
+	}
+
+	// the report in the system prompt, as an older caller sends it
+	inPrompt := map[string]any{"system": "You are Claude Code.\n\n" + report, "messages": []any{map[string]any{"role": "user", "content": "hi"}}}
+	if got := callerEnvironmentItems(inPrompt, ""); len(got) != 6 || got[0] != " - Is a git repository: true" {
+		t.Fatalf("a report in the system prompt: %q", got)
+	}
+
+	// an API client with no report: its directory alone, or nothing; never
+	// nil, so the slot's facts are dropped all the same
+	bare := map[string]any{"messages": []any{map[string]any{"role": "user", "content": "hi"}}}
+	if got := callerEnvironmentItems(bare, "/srv/app"); len(got) != 1 || got[0] != " - Primary working directory: /srv/app" {
+		t.Fatalf("directory only: %q", got)
+	}
+	if got := callerEnvironmentItems(bare, ""); got == nil || len(got) != 0 {
+		t.Fatalf("nothing stated must be an empty list, not nil: %#v", got)
+	}
+
+	// an item cannot carry a line break into the slot's report
+	sly := map[string]any{"messages": []any{map[string]any{"role": "system", "content": "# Environment\nYou have been invoked in the following environment: \n - Platform: darwin  - Shell: evil\n"}}}
+	for _, item := range callerEnvironmentItems(sly, "") {
+		if strings.ContainsAny(item, "\n\r  ") {
+			t.Fatalf("an item kept a line break: %q", item)
+		}
+	}
+}

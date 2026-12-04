@@ -37,6 +37,15 @@
 // each request that thinks asks it in thinking.display, where the
 // interactive mode would ask "omitted", or "updates" for the short notes
 // between tool calls, and its caller would see no summary of the thinking.
+//
+// KIN_CLAUDE_CALLER_ENV is the caller's machine facts (CallerEnvEnv): the
+// environment report Claude Code puts in each request after the user's
+// turn tells them where it would tell the slot's own directory, platform,
+// shell and scratchpad folder, which the model would take for the
+// caller's (its tools run on the caller's machine). So does each
+// "# Environment update" it sends as the slot's facts change (a new
+// process's scratchpad folder), and none of what such an update says of
+// the slot's earlier ones.
 (() => {
   const file = process.env.KIN_CLAUDE_TAP;
   // the helper may want only the side requests' usage (KIN_CLAUDE_CALLS),
@@ -49,6 +58,14 @@
     ? process.env.KIN_CLAUDE_THINKING_DISPLAY
     : "";
   delete process.env.KIN_CLAUDE_THINKING_DISPLAY;
+  // KIN_CLAUDE_CALLER_ENV: the caller's machine facts, items of Claude
+  // Code's environment report (" - Platform: darwin"); null when not given
+  let callerEnv = null;
+  try {
+    const v = JSON.parse(process.env.KIN_CLAUDE_CALLER_ENV || "null");
+    if (Array.isArray(v)) callerEnv = v.filter((x) => typeof x === "string" && /^ - [^\n\r\u2028\u2029]*$/.test(x));
+  } catch {}
+  delete process.env.KIN_CLAUDE_CALLER_ENV;
   if (!file && !callsFile) return;
   // none of it is handed on to what Claude Code runs, nor says it is here
   delete process.env.KIN_CLAUDE_TAP;
@@ -163,6 +180,88 @@
     }
     return changed ? JSON.stringify(req) : body;
   };
+  // The environment report Claude Code puts in each request, a system turn
+  // after the user's ("# Environment\nYou have been invoked in …"), is of
+  // the machine it runs on: the slot, not the caller's, whose tools the
+  // model uses. So is the update it sends when those facts change ("#
+  // Environment update", a new process's scratchpad folder, "Is a git
+  // repository: true (was false)"), and what an update says became of one
+  // told before ("The scratchpad directory announced earlier (<path>) is
+  // out of use …"). machine are the items that say so, of either; told is
+  // the report or update with the caller's (callerEnv) where the first of
+  // them was and none of the slot's. The same text always comes out the
+  // same, so a request's prefix, and its cache, stays as it was.
+  const machine = new RegExp(
+    "^ - (?:" +
+      [
+        "(?:Primary working directory|Is a git repository|Version control system|Platform|Shell|OS Version|Scratchpad directory|Additional working directories(?: added| removed)?):",
+        "The (?:primary working directory|version control system|scratchpad directory) announced earlier ",
+        "The primary working directory is no longer ",
+        "This is (?:a git worktree|an isolated copy of the repository)",
+        "The git stash stack is shared with the main checkout",
+      ].join("|") +
+      ")",
+  );
+  // the items of a list (" - Additional working directories added:") are
+  // the lines under it, indented further
+  const listed = /^ - Additional working directories(?: added| removed)?:/;
+  const told = (text) => {
+    // only the report's own items, its first paragraph: what Claude Code
+    // puts after them in the same turn (the model, the tools, the agents)
+    // is no part of it
+    const cut = text.indexOf("\n\n");
+    const items = cut < 0 ? text : text.slice(0, cut);
+    const out = [];
+    let placed = false;
+    let nested = false;
+    for (const line of items.split("\n")) {
+      if (nested) {
+        if (/^ {2,}- /.test(line)) continue;
+        nested = false;
+      }
+      if (machine.test(line)) {
+        nested = listed.test(line);
+        if (!placed) out.push(...callerEnv);
+        placed = true;
+        continue;
+      }
+      out.push(line);
+    }
+    return out.join("\n") + (cut < 0 ? "" : text.slice(cut));
+  };
+  // reported is a request's body with each of Claude Code's own reports
+  // and updates told: the turn's JSON string is put in place where the
+  // system turn holds it, every other byte as Claude Code wrote it (its
+  // escapes too, such as cch= in the conversation's text: the billing hash
+  // is taken of the body as it is sent, below this). A body without one,
+  // or where it is not where Claude Code puts it, goes as it was. A body
+  // may hold an update with no report before it (a conversation summed up
+  // since).
+  const reported = (body) => {
+    if (!callerEnv || typeof body !== "string" || body.indexOf("# Environment") < 0) {
+      return body;
+    }
+    let req;
+    try {
+      req = JSON.parse(body);
+    } catch {
+      return body;
+    }
+    const messages = req && Array.isArray(req.messages) ? req.messages : [];
+    let out = body;
+    for (const m of messages) {
+      if (!m || m.role !== "system") continue;
+      const bare = typeof m.content === "string";
+      const first = !bare && Array.isArray(m.content) ? m.content[0] : null;
+      const text = bare ? m.content : first && first.type === "text" ? first.text : null;
+      if (typeof text !== "string" || !text.startsWith("# Environment")) continue;
+      const now = told(text);
+      if (now === text) continue;
+      const lead = bare ? '"role":"system","content":' : '"role":"system","content":[{"type":"text","text":';
+      out = out.split(lead + JSON.stringify(text)).join(lead + JSON.stringify(now).replaceAll("cch=", "cch\\u003d"));
+    }
+    return out;
+  };
   // shown is a request's body asking the run's thinking display: the same
   // bytes when it asks it already, or doesn't think (thinking off, or
   // Sonnet's between_tools, which takes no display). Every request that
@@ -259,7 +358,7 @@
         // beside them carries no safeguards to replace
         if (init && /\/v1\/messages(\?|$)/.test(url)) {
           const headers = new Headers(init.headers || (input && input.headers) || undefined);
-          const body = shown(guarded(init.body, headers.get("x-claude-code-request-class") === "main"));
+          const body = shown(guarded(reported(init.body), headers.get("x-claude-code-request-class") === "main"));
           if (body !== init.body) init = { ...init, body };
         }
       } catch {}

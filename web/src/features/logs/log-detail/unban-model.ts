@@ -37,7 +37,27 @@ export function fingerprintUnknown(row: UsageLogRow, items: RequestBanItem[]) {
 }
 
 
-/** 只有管理员能解禁（封禁记录的接口只对管理员开放），进行中的请求还没有日志行。 */
+/**
+ * 上游拒答、由它记下封禁的那条请求的错误码：拒答（记指纹、设备违规、会话封锁）
+ * 和第三方客户端（记会话封锁）。
+ */
+const REFUSAL_ORIGIN_CODES = new Set(['refusal_guard', 'third_party_client'])
+
+/**
+ * 这条请求和拒答记录有关、解禁能改变什么：被拒答记录拦下的，或上游拒答、记下
+ * 封禁的那一条。按规则拦的（仅限官方客户端的 403、策略、蒸馏）没有记录可解，
+ * 普通失败和成功的请求也没有。
+ */
+export function unbannable(row: UsageLogRow): boolean {
+  return (
+    blockedByRefusal(row) || REFUSAL_ORIGIN_CODES.has(row.errorCode || '')
+  )
+}
+
+/**
+ * 只有管理员能解禁（封禁记录的接口只对管理员开放），进行中的请求还没有日志行，
+ * 且只在和拒答记录有关的请求上给（unbannable）。
+ */
 export function canUnbanRow(
   row: UsageLogRow | null | undefined,
   role: string | null | undefined,
@@ -48,6 +68,7 @@ export function canUnbanRow(
     role === 'admin' &&
     !!row?.requestId &&
     row.inFlight !== true &&
-    !!(row.clientSessionId || row.inboundDeviceId)
+    !!(row.clientSessionId || row.inboundDeviceId) &&
+    unbannable(row)
   )
 }

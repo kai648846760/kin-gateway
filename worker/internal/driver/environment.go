@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,16 +15,24 @@ import (
 // Left alone, the model answers "my working directory is /home/kincli" and
 // reasons about a filesystem it cannot see.
 //
-// Two things keep the caller's own environment in front of the model:
+// Three things keep the caller's own environment in front of the model:
 //   - a note appended to the caller's system prompt, saying the sandbox is not
 //     the caller's machine and naming the caller's working directory;
+//   - the environment report Claude Code adds to each request (a system turn
+//     after the user's) told with the caller's facts in place of the slot's:
+//     tap.js puts callerEnvironmentItems where the slot's directory, platform,
+//     shell, OS, git state and scratchpad folder were, and drops those the
+//     caller never stated. Each "# Environment update" the slot's CLI sends as
+//     its own facts change (a new process's scratchpad folder) is told the
+//     same way, with what it says of the slot's earlier ones ("announced
+//     earlier … no longer applies"). The rest of the report, and every other
+//     byte of the request, stays Claude Code's;
 //   - the CLI itself running in the caller's directory, when the slot has that
-//     path, so the environment Claude Code renders is the caller's.
+//     path.
 
 const callerEnvironmentNote = "\n\n# Where this session runs\n" +
 	"The tools in this session run on the caller's machine, not on the machine this assistant process runs in. " +
-	"The process is a sandbox slot with no access to the caller's filesystem: a file path only means something as an argument to a caller tool. " +
-	"Any working directory, operating system or shell reported below or elsewhere in this prompt describes that sandbox and is not the caller's. "
+	"The process is a sandbox slot with no access to the caller's filesystem: a file path only means something as an argument to a caller tool. "
 
 // systemWithCallerEnvironment is the caller's system text with the session's
 // environment described: which directory the caller is working in, and that
@@ -34,7 +43,124 @@ func systemWithCallerEnvironment(system, callerCwd string) string {
 		return system
 	}
 	return system + callerEnvironmentNote +
-		"The caller's working directory is " + quoteCallerCwd(cwd) + "."
+		"The caller's working directory is " + quoteCallerCwd(cwd) + ". " +
+		"An environment report that names another working directory describes that sandbox, not the caller's machine."
+}
+
+// callerEnvironmentMarker opens the list of facts in Claude Code's
+// environment report ("# Environment\nYou have been invoked in …").
+const callerEnvironmentMarker = "You have been invoked in the following environment:"
+
+// callerMachineKeys are the report's items that describe the machine it was
+// made on: the ones tap.js takes out of the slot's report.
+var callerMachineKeys = []string{
+	"Primary working directory", "Is a git repository", "Version control system",
+	"Additional working directories", "Platform", "Shell", "OS Version", "Scratchpad directory",
+}
+
+// callerEnvironmentLimit bounds what the CLI is started with (tap.js reads it
+// from its environment, which a single value of over 128 KiB cannot be in).
+const (
+	callerEnvironmentItemMax = 4096
+	callerEnvironmentMax     = 16384
+)
+
+func callerMachineItem(line string) bool {
+	rest, ok := strings.CutPrefix(line, " - ")
+	if !ok {
+		return false
+	}
+	for _, key := range callerMachineKeys {
+		if strings.HasPrefix(rest, key+":") {
+			return true
+		}
+	}
+	return false
+}
+
+// callerEnvironmentItems are the caller's own machine facts as items of
+// Claude Code's environment report (" - Platform: darwin"), for tap.js to
+// tell in place of the slot's: the working directory the conversation runs
+// in, then the rest as the caller's latest report states them. A caller with
+// no report (an API client) has only its directory, or nothing: the slot's
+// facts are dropped all the same. Never nil.
+func callerEnvironmentItems(payload map[string]any, callerCwd string) []string {
+	items := []string{}
+	size := 2
+	add := func(line string) {
+		line = strings.Map(func(r rune) rune {
+			if r < 0x20 || r == 0x7f || r == 0x2028 || r == 0x2029 {
+				return -1
+			}
+			return r
+		}, line)
+		if strings.TrimSpace(line) == "" || len(line) > callerEnvironmentItemMax {
+			return
+		}
+		encoded, _ := json.Marshal(line)
+		if size+len(encoded)+1 > callerEnvironmentMax {
+			return
+		}
+		size += len(encoded) + 1
+		items = append(items, line)
+	}
+	if cwd := strings.TrimSpace(callerCwd); cwd != "" {
+		add(" - Primary working directory: " + quoteCallerCwd(cwd))
+	}
+	report := callerEnvironmentReport(payload)
+	if report == "" {
+		return items
+	}
+	nested := false
+	for _, line := range strings.Split(report, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if nested {
+			if strings.HasPrefix(line, "  ") && strings.HasPrefix(strings.TrimLeft(line, " "), "- ") {
+				add(line)
+				continue
+			}
+			nested = false
+		}
+		if !callerMachineItem(line) {
+			continue
+		}
+		// the directory is the conversation's (callerCwd), as the note says it
+		if strings.HasPrefix(line, " - Primary working directory:") {
+			continue
+		}
+		add(line)
+		nested = strings.HasPrefix(line, " - Additional working directories:")
+	}
+	return items
+}
+
+// callerEnvironmentReport is the list of facts of the caller's latest
+// environment report: in its environment turn, else in its system prompt.
+// "" when it sent none.
+func callerEnvironmentReport(payload map[string]any) string {
+	texts := []string{systemPrompt(payload["system"])}
+	messages, _ := payload["messages"].([]any)
+	for _, item := range messages {
+		if message, ok := item.(map[string]any); ok && isSystemTurn(message) {
+			texts = append(texts, renderSystemTurn(message["content"]))
+		}
+	}
+	for i := len(texts) - 1; i >= 0; i-- {
+		at := strings.LastIndex(texts[i], callerEnvironmentMarker)
+		if at < 0 {
+			continue
+		}
+		rest := texts[i][at+len(callerEnvironmentMarker):]
+		// the facts are the item lines straight after the marker's line
+		_, rest, _ = strings.Cut(rest, "\n")
+		lines := strings.Split(rest, "\n")
+		end := 0
+		for end < len(lines) && (strings.HasPrefix(lines[end], " - ") || strings.HasPrefix(lines[end], "  ")) {
+			end++
+		}
+		return strings.Join(lines[:end], "\n")
+	}
+	return ""
 }
 
 // quoteCallerCwd renders the caller's path as one inert sentence fragment: no

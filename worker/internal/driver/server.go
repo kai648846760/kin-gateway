@@ -826,7 +826,7 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		log.Printf("conversation #%s: the turn carries a document; running it as claude -p, the interactive mode cannot paste one", key[strings.LastIndex(key, "#")+1:])
 		interactive = false
 	}
-	options := sessionOptions{model: stringValue(payload["model"]), system: requestSystem(payload, callerCwd), maxTokens: maxTokens, tools: tools, names: names, choice: toolChoice(payload), effort: effort, thinkOff: thinkOff, cacheTTL: cacheTTL, display: thinkingDisplayFor(policy.thinkingDisplay, payload), interactive: interactive, agent: agent, callerCwd: callerCwd}
+	options := sessionOptions{model: stringValue(payload["model"]), system: requestSystem(payload, callerCwd), maxTokens: maxTokens, tools: tools, names: names, choice: toolChoice(payload), effort: effort, thinkOff: thinkOff, cacheTTL: cacheTTL, display: thinkingDisplayFor(policy.thinkingDisplay, payload), interactive: interactive, agent: agent, callerCwd: callerCwd, callerEnv: callerEnvironmentItems(payload, callerCwd)}
 	if agentPrint {
 		options.agentMode = agenttui.ModePrint
 	}
@@ -1085,6 +1085,11 @@ type sessionOptions struct {
 	// callerCwd is the conversation's working directory as its caller declared
 	// it. Not part of matches(): it is already in system, which is compared.
 	callerCwd string
+	// callerEnv is the caller's machine facts (callerEnvironmentItems), told
+	// in Claude Code's environment report in place of the slot's. Read once,
+	// as a process starts; not part of matches(): a caller's machine does not
+	// change under a conversation.
+	callerEnv []string
 }
 
 // cliModeInteractive is the envelope's cli_mode for Claude Code's interactive mode.
@@ -1735,6 +1740,15 @@ func startSession(cfg config.Config, key string, options sessionOptions) (*cliSe
 		childCredential = loaded
 	}
 	env := cliEnvironment(cfg, childCredential, options.cacheTTL)
+	// The caller's machine facts, for tap.js to tell in the environment report
+	// Claude Code adds to each request, where the slot's would be
+	// (environment.go). Without a tap (a Claude Code that isn't Bun) the
+	// report is the slot's, and the system prompt's note says so.
+	if options.agent == "" && options.callerEnv != nil {
+		if items, err := json.Marshal(options.callerEnv); err == nil {
+			env = append(env, claudetui.CallerEnvEnv+"="+string(items))
+		}
+	}
 	// a -p run's Claude Code makes side calls too (titles, summaries, a
 	// cache warm): a calls-only tap copies their usage, which the gateway
 	// never sees in the -p stream. The interactive mode's helper has its
