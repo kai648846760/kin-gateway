@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.55 — 2026-12-04 · 补上 Postgres 的 inbound_family 迁移
+
+- **2.1.54 只给 SQLite 加了迁移**：生产用的是 Postgres，它有一套独立的迁移目录（`src/lib/db/pg/pg-migrations`，编号只到 021）。新列 `usage_logs.inbound_family` 没建上，而请求日志的写入异常是被吞掉的（`withSavepoint` 外面一个空 `catch`），所以部署后那一小段时间请求日志写不进库，请求本身照常处理。
+- 现在补了 `022_usage_logs_inbound_family.sql`。生产已手工补列并确认日志恢复（新行的「客户端家族」立刻有值）。
+- **教训**：以后动 `usage_logs` 的列，SQLite（`src/lib/db/migrations`）和 Postgres（`src/lib/db/pg/pg-migrations`）两处都要加。
+- 没有其他改动。
+
 ## 2.1.54 — 2026-12-04 · 恢复「仅允许 Claude Code 家族请求」：先观察后拦截
 
 - **开关不见了**：2.0.0 重写时把入站客户端校验整个做成了空壳（`claude-code-only.mjs` 里所有函数都返回 false），面板上「入站准入 → 仅允许 Claude Code 家族请求」也跟着消失。现在补回来了。
