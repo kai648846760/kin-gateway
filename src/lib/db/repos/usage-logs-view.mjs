@@ -169,6 +169,8 @@ function specialSettings(row) {
 
 function blockedBy(row) {
   if (BLOCKED_STATES[row.final_state]) return BLOCKED_STATES[row.final_state]
+  // 风险审计「惩罚」封禁的 Key：鉴权就拒绝，没有 final_state
+  if (row.error_code === 'api_key_banned') return 'key_penalty'
   if (row.error_class === 'distill') return 'distill'
   return null
 }

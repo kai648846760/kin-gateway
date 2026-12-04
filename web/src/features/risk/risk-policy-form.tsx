@@ -571,7 +571,7 @@ function PolicyPicker({
   )
 }
 
-function PresetNumber({
+export function PresetNumber({
   label,
   value,
   options,
@@ -688,7 +688,7 @@ function ToolPicker({
   )
 }
 
-function RemoveButton({
+export function RemoveButton({
   label,
   onClick,
 }: {

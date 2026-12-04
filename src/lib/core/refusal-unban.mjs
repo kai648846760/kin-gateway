@@ -3,6 +3,8 @@
  * three separate stores (device/session strikes, the permanent session block,
  * and the refused-prompt fingerprint); an operator who forgives the request
  * means all of them, so the plan lists every record and `apply` removes them.
+ * A fourth, the risk audit's key penalty (key-penalty.mjs), stops the
+ * request's API key: listed while it runs, lifted with its strike count kept.
  */
 
 const FINGERPRINT_RE = /^[0-9a-f]{64}$/i
@@ -119,7 +121,7 @@ export function planRequestUnban(log, repos, now = Date.now()) {
   }) || []
   const banKeys = rows.map((row) => row.device_id)
   if (details.ban_key) banKeys.push(String(details.ban_key))
-  return planUnban(
+  const items = planUnban(
     {
       banKeys,
       sessionIds: [log.session_id, details.blocked_session],
@@ -128,10 +130,30 @@ export function planRequestUnban(log, repos, now = Date.now()) {
     repos,
     now,
   )
+  const keyBan = log.api_key_id ? repos.keys?.get?.(log.api_key_id) : null
+  if (keyBan?.banned_at && keyActive(keyBan, now)) {
+    items.push({
+      store: 'api_key',
+      key: keyBan.key_id,
+      subject_kind: 'api_key',
+      identity_value: keyBan.key_id,
+      session_id: null,
+      reason: keyBan.ban_reason || null,
+      violations: keyBan.offenses,
+      hit_count: null,
+      expires_at: keyBan.banned_until || null,
+      active: true,
+    })
+  }
+  return items
+}
+
+function keyActive(rec, now) {
+  return !rec.banned_until || Date.parse(rec.banned_until) > now
 }
 
 /** Removes every planned record. Returns the items actually removed. */
-export function applyUnban(items, { devices, sessions, guards } = {}) {
+export function applyUnban(items, { devices, sessions, guards, keys } = {}) {
   const lifted = new Set()
   const done = new Set()
   for (const item of items) {
@@ -143,6 +165,9 @@ export function applyUnban(items, { devices, sessions, guards } = {}) {
       if (sessions?.remove?.(item.key)) done.add(item)
     } else if (item.store === 'fingerprint') {
       if (guards?.remove?.(item.key)) done.add(item)
+    } else if (item.store === 'api_key') {
+      // the key's strike count stays: the next ban goes on up its rule's ladder
+      if (keys?.unban?.(item.key)) done.add(item)
     }
   }
   return items.filter((item) => done.has(item))

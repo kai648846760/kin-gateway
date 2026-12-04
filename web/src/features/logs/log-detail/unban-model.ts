@@ -11,13 +11,21 @@ export function blockedByRefusal(row: UsageLogRow): boolean {
   return (row.finalState || '').startsWith('refusal_')
 }
 
+/** 这条请求是被风险审计「惩罚」封禁的 Key 拦下的（鉴权就拒绝，没有会话和设备）。 */
+export function blockedByKeyPenalty(row: UsageLogRow): boolean {
+  return row.errorCode === 'api_key_banned'
+}
+
 export function banItemLabel(item: RequestBanItem): string {
+  if (item.store === 'api_key') return 'API Key 封禁（惩罚）'
   if (item.store === 'fingerprint') return '拒答指纹'
   if (item.store === 'session_block') return '会话封锁（上游拒答）'
   return item.subject_kind === 'session' ? '会话封禁' : '设备／机器封禁'
 }
 
 export function banItemState(item: RequestBanItem): string {
+  if (item.store === 'api_key')
+    return item.expires_at ? `封禁至 ${fmtExpiresAt(item.expires_at)}` : '永久'
   if (item.store === 'fingerprint')
     return item.expires_at ? `有效至 ${fmtExpiresAt(item.expires_at)}` : '永久'
   if (item.store === 'session_block') return '永久'
@@ -36,7 +44,6 @@ export function fingerprintUnknown(row: UsageLogRow, items: RequestBanItem[]) {
   )
 }
 
-
 /**
  * 上游拒答、由它记下封禁的那条请求的错误码：拒答（记指纹、设备违规、会话封锁）
  * 和第三方客户端（记会话封锁）。
@@ -44,13 +51,15 @@ export function fingerprintUnknown(row: UsageLogRow, items: RequestBanItem[]) {
 const REFUSAL_ORIGIN_CODES = new Set(['refusal_guard', 'third_party_client'])
 
 /**
- * 这条请求和拒答记录有关、解禁能改变什么：被拒答记录拦下的，或上游拒答、记下
- * 封禁的那一条。按规则拦的（仅限官方客户端的 403、策略、蒸馏）没有记录可解，
- * 普通失败和成功的请求也没有。
+ * 这条请求和封禁记录有关、解禁能改变什么：被拒答记录拦下的，上游拒答、记下
+ * 封禁的那一条，或被「惩罚」封禁的 Key 拦下的。按规则拦的（仅限官方客户端的
+ * 403、策略、蒸馏）没有记录可解，普通失败和成功的请求也没有。
  */
 export function unbannable(row: UsageLogRow): boolean {
   return (
-    blockedByRefusal(row) || REFUSAL_ORIGIN_CODES.has(row.errorCode || '')
+    blockedByRefusal(row) ||
+    blockedByKeyPenalty(row) ||
+    REFUSAL_ORIGIN_CODES.has(row.errorCode || '')
   )
 }
 
@@ -68,7 +77,11 @@ export function canUnbanRow(
     role === 'admin' &&
     !!row?.requestId &&
     row.inFlight !== true &&
-    !!(row.clientSessionId || row.inboundDeviceId) &&
+    !!(
+      row.clientSessionId ||
+      row.inboundDeviceId ||
+      (blockedByKeyPenalty(row) && row.keyId)
+    ) &&
     unbannable(row)
   )
 }

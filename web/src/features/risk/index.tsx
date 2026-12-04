@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useBlocker, useNavigate, useSearch } from '@tanstack/react-router'
 import { VIEW_TITLES } from '@/config/nav'
 import type { UsageLogRow } from '@/types/panel-usage-logs'
-import { Activity, ScanText, ShieldCheck } from 'lucide-react'
+import { Activity, Gavel, ScanText, ShieldCheck } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PageHeader } from '@/components/page-header'
@@ -17,6 +17,7 @@ import { Panel } from './blocks'
 import { DistillSettings } from './distill-settings'
 import { HardRegexSettings } from './hard-regex-settings'
 import { JevUsagePanel } from './jev-usage'
+import { KeyPenaltyPage } from './key-penalty'
 import {
   PREFLIGHT_RULES,
   type PreflightRule,
@@ -35,6 +36,7 @@ import { RiskStatus } from './status-panel'
 const PAGES = [
   { id: 'preflight', label: '前置', icon: ShieldCheck, hint: '硬规则与封禁' },
   { id: 'jev', label: 'Jev', icon: ScanText, hint: '模型与降级策略' },
+  { id: 'penalty', label: '惩罚', icon: Gavel, hint: '按规则封禁 Key' },
   { id: 'status', label: '状态', icon: Activity, hint: '统计与日志' },
 ] as const
 
@@ -61,6 +63,7 @@ export function RiskAuditPage() {
   const [ruleDirty, setRuleDirty] = useState(false)
   const [modelDirty, setModelDirty] = useState(false)
   const [routingDirty, setRoutingDirty] = useState(false)
+  const [penaltyDirty, setPenaltyDirty] = useState(false)
   const [focusRule, setFocusRule] = useState<string | null>(null)
   const [detail, setDetail] = useState<DetailState | null>(null)
   const open = useCallback((row: UsageLogRow) => setDetail({ row }), [])
@@ -69,14 +72,16 @@ export function RiskAuditPage() {
   }, [])
 
   useBlocker({
-    enableBeforeUnload: scopeDirty || ruleDirty || modelDirty || routingDirty,
+    enableBeforeUnload:
+      scopeDirty || ruleDirty || modelDirty || routingDirty || penaltyDirty,
     shouldBlockFn: ({ next }) => {
       const target =
         next.routeId === '/_authenticated/risk' ? riskSearch(next.search) : null
       const leavesPage = !target || target.view !== view
       const leavesRule = leavesPage || (target?.rule ?? 'distill') !== rule
       const discardsDraft =
-        (leavesPage && (scopeDirty || modelDirty || routingDirty)) ||
+        (leavesPage &&
+          (scopeDirty || modelDirty || routingDirty || penaltyDirty)) ||
         (leavesRule && ruleDirty)
       if (
         discardsDraft &&
@@ -87,6 +92,7 @@ export function RiskAuditPage() {
         setScopeDirty(false)
         setModelDirty(false)
         setRoutingDirty(false)
+        setPenaltyDirty(false)
       }
       if (leavesRule) setRuleDirty(false)
       return false
@@ -114,7 +120,7 @@ export function RiskAuditPage() {
       >
         <TabsList
           aria-label='风险审计页面'
-          className='grid h-auto min-h-12 w-full grid-cols-3 border p-1 sm:min-h-14'
+          className='grid h-auto min-h-12 w-full grid-cols-4 border p-1 sm:min-h-14'
         >
           {PAGES.map(({ id, label, icon: Icon, hint }) => (
             <TabsTrigger
@@ -144,6 +150,12 @@ export function RiskAuditPage() {
           <JevSettings
             onModelDirty={setModelDirty}
             onRoutingDirty={setRoutingDirty}
+          />
+        </TabsContent>
+        <TabsContent value='penalty' className='min-w-0 space-y-4'>
+          <KeyPenaltyPage
+            onOpenSource={openSource}
+            onDirtyChange={setPenaltyDirty}
           />
         </TabsContent>
         <TabsContent value='status' className='min-w-0 space-y-4'>

@@ -606,6 +606,33 @@ export class RequestLogStore {
     this._cleanupTimer = null
     // 进行中的请求(日志页实时显示),request_id → { ctx, req, bag }
     this._live = new Map()
+    // 每条请求结束时的回调(onFinish),日志关着也调
+    this._observers = []
+  }
+
+  /**
+   * 每条请求结束时回调一次(日志模式为 off 时也调),拿到 Key、状态码、错误码和最终
+   * 状态。风险审计「惩罚」按它给 Key 计数。回调出错不影响写日志。
+   */
+  onFinish(fn) {
+    if (typeof fn === 'function') this._observers.push(fn)
+  }
+
+  _notifyFinish(ctx, extra) {
+    if (!this._observers.length) return
+    const ev = {
+      request_id: ctx?.request_id || null,
+      api_key_kind: extra.api_key_kind || null,
+      api_key_id: extra.api_key_id || null,
+      status: extra.status ?? null,
+      error_code: extra.error_code || null,
+      final_state: extra.final_state || null,
+    }
+    for (const fn of this._observers) {
+      try {
+        fn(ev)
+      } catch {}
+    }
   }
 
   /**
@@ -810,6 +837,7 @@ export class RequestLogStore {
    */
   finish(ctx, extra = {}) {
     this.endLive(ctx)
+    this._notifyFinish(ctx, extra || {})
     if (!ctx || ctx.mode === 'off') return null
     const duration_ms = Math.max(0, Date.now() - (ctx.t0 || Date.now()))
     const usage = normalizeUsage(disjointOpenaiUsage(extra.usage || {}) || {})

@@ -66,6 +66,7 @@ import { AccountQuota } from './lib/pool/account-quota.mjs'
 import { normalizeTiers, vmPlanType } from './lib/pool/quota-tiers.mjs'
 import { setActiveVmResolver } from './lib/pool/credential-weight.mjs'
 import { ApiKeyStore, makeApiKeyGateError, parseKeyPlanIds } from './lib/admin/api-keys.mjs'
+import { KeyPenaltyStore, makeKeyBanError } from './lib/admin/key-penalty.mjs'
 import { keyScopeFromRequest, keyTierPolicyFromRecord } from './lib/admin/key-scope.mjs'
 import { VM_ORIGIN, ownerScopeFromRequest } from './lib/admin/resource-owner.mjs'
 import { filterModelCatalogForKey } from './lib/admin/key-models.mjs'
@@ -484,6 +485,8 @@ accountQuota.setVmLookup((vmId) => getVm(cfg.paths.project, vmId))
 setActiveVmResolver(() => getActiveVmId(cfg.paths.project))
 
 const apiKeyStore = new ApiKeyStore({ dataDir: cfg.paths.data })
+// 风险审计「惩罚」：按规则累计命中的 Key 被封禁，鉴权时拒绝（key-penalty.mjs）
+const keyPenalties = new KeyPenaltyStore()
 try {
   const health = apiKeyStore.secretHealth()
   if (health.unreadable > 0) {
@@ -531,6 +534,21 @@ if (routingConfig?.logging) {
     mutedErrorClasses: routingConfig.logging.muted_error_classes,
   })
 }
+requestLog.onFinish((ev) => {
+  const result = keyPenalties.observe(ev)
+  if (result?.banned) {
+    console.log(
+      JSON.stringify({
+        event: 'api-key-penalty-ban',
+        key_id: result.rec.key_id,
+        offenses: result.rec.offenses,
+        banned_until: result.rec.banned_until,
+        reason: result.rec.ban_reason,
+        request_id: ev.request_id,
+      }),
+    )
+  }
+})
 runAtActivation('request-log-cleanup', () => {
   try {
     requestLog.cleanup()
@@ -1120,6 +1138,11 @@ function requireAuth(req, res, { keyGate = true } = {}) {
   // must name the key and its owner, not look like anonymous traffic.
   req.apiKeyKind = 'managed'
   req.apiKeyRecord = managed.record
+  // 风险审计「惩罚」封禁的 Key：先于额度和并发，不选号、不发往上游
+  const ban = keyGate ? keyPenalties.activeBan(managed.record.id) : null
+  if (ban) {
+    return rejectAuth(req, res, makeKeyBanError(ban))
+  }
   const gate = keyGate ? apiKeyStore.canAccept(managed.record) : { ok: true }
   if (!gate.ok) {
     return rejectAuth(req, res, makeApiKeyGateError(gate))
@@ -1509,6 +1532,7 @@ const handlePanel = createPanelHandler({
     return proxyPool
   },
   apiKeyStore,
+  keyPenalties,
   apiEndpointStore,
   apiScheduler,
   panelUsers,

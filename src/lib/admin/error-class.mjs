@@ -33,6 +33,7 @@ const CODE_MAP = {
   vm_pool_unavailable: 'request',
   api_key_model_not_allowed: 'request',
   claude_code_only: 'request',
+  api_key_banned: 'request',
   client_blocked: 'request',
   third_party_client: 'request',
   invalid_json: 'request',
@@ -141,6 +142,7 @@ export const SLA_OK_ERROR_CODES = new Set([
   'vm_pool_unavailable',
   'api_key_model_not_allowed',
   'claude_code_only',
+  'api_key_banned',
   'client_blocked',
   'third_party_client',
   // Pool queue full / timeout moved from 429 to 529; SLA keeps counting them as it did at 429.

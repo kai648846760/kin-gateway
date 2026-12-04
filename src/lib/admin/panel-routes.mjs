@@ -118,6 +118,7 @@ import {
 } from './price-catalog.mjs'
 import { buildPricing } from './pricing-view.mjs'
 import { normalizeKeyPlanIds, publicKeyView } from './api-keys.mjs'
+import { PENALTY_CODES, banActive } from './key-penalty.mjs'
 import {
   assertKeyResourceOwnership,
   assertVmScope,
@@ -663,6 +664,7 @@ export function createPanelHandler(ctx) {
   const accountQuota = ctx.accountQuota
   const proxyPool = ctx.proxyPool
   const apiKeyStore = ctx.apiKeyStore
+  const keyPenalties = ctx.keyPenalties
   const apiEndpointStore = ctx.apiEndpointStore
   const apiScheduler = ctx.apiScheduler
   const panelUsers = ctx.panelUsers
@@ -1011,7 +1013,7 @@ export function createPanelHandler(ctx) {
   }
 
   function refusalUnbanRepos(devices = new RefusalDeviceBlocksRepo()) {
-    return { devices, sessions: new RefusalSessionBlocksRepo(), guards: new RefusalGuardsRepo() }
+    return { devices, sessions: new RefusalSessionBlocksRepo(), guards: new RefusalGuardsRepo(), keys: keyPenalties }
   }
 
   function refusalGuardSnapshot() {
@@ -1028,6 +1030,67 @@ export function createPanelHandler(ctx) {
       devices: devices.list(),
       session_count: sessions.count(),
       sessions: sessions.list(),
+    }
+  }
+
+  /** 风险审计「惩罚」页：规则、下拉里的常用错误码、有记录的 Key（封禁中的在前）。 */
+  function keyPenaltySnapshot() {
+    const now = Date.now()
+    const config = keyPenalties.config()
+    const rules = new Map(config.rules.map((rule) => [rule.id, rule]))
+    const userNames = new Map()
+    const userName = (id) => {
+      if (id == null || id === '') return null
+      if (!userNames.has(id)) {
+        let name = null
+        try {
+          name = panelUsers.getById(id)?.username || null
+        } catch {}
+        userNames.set(id, name)
+      }
+      return userNames.get(id)
+    }
+    const keys = keyPenalties.list().map((rec) => {
+      const key = apiKeyStore.getById(rec.key_id)
+      const view = key && !key.deleted_at ? publicKeyView(key) : null
+      const active = banActive(rec, now)
+      const hits = []
+      for (const [ruleId, list] of Object.entries(rec.hits || {})) {
+        const rule = rules.get(ruleId)
+        if (!rule) continue
+        const windowMs = rule.window_minutes * 60_000
+        const count = list.filter((t) => !windowMs || now - Date.parse(t) < windowMs).length
+        if (count) hits.push({ rule_id: ruleId, count, threshold: rule.threshold })
+      }
+      return {
+        key_id: rec.key_id,
+        key_name: view?.name ?? null,
+        key_masked: view?.key ?? null,
+        key_status: view?.status ?? null,
+        key_deleted: !view,
+        user_id: view?.user_id ?? null,
+        user_name: userName(view?.user_id),
+        state: active ? 'banned' : rec.banned_at ? 'expired' : 'watching',
+        offenses: rec.offenses,
+        banned_at: rec.banned_at,
+        banned_until: rec.banned_until,
+        ban_rule_id: rec.ban_rule_id,
+        ban_reason: rec.ban_reason,
+        ban_request_id: rec.ban_request_id,
+        last_hit_at: rec.last_hit_at,
+        last_hit_code: rec.last_hit_code,
+        last_hit_request_id: rec.last_hit_request_id,
+        updated_at: rec.updated_at,
+        hits,
+      }
+    })
+    const order = { banned: 0, watching: 1, expired: 2 }
+    keys.sort((a, b) => order[a.state] - order[b.state] || String(b.updated_at).localeCompare(String(a.updated_at)))
+    return {
+      config,
+      codes: PENALTY_CODES,
+      keys,
+      banned_count: keys.filter((k) => k.state === 'banned').length,
     }
   }
 
@@ -6655,6 +6718,49 @@ export function createPanelHandler(ctx) {
         new RefusalGuardsRepo().clear()
         return json(res, 200, panel.ok(refusalGuardSnapshot()))
       }
+      // ========== 风险审计「惩罚」：按规则封禁 Key（只给管理员，panel-acl 默认拒绝其他角色） ==========
+      if (p === '/api/panel/key-penalties' && (req.method === 'GET' || req.method === 'PUT')) {
+        if (!keyPenalties) {
+          return json(res, 503, {
+            ok: false,
+            error: { type: 'api_error', code: 'key_penalty_unavailable', message: '惩罚功能未启用' },
+          })
+        }
+        if (req.method === 'PUT') {
+          const body = await readBody(req, 64 * 1024).catch(() => null)
+          const saved = keyPenalties.saveConfig(body)
+          if (!saved.ok) {
+            return json(res, 400, {
+              ok: false,
+              error: {
+                type: 'invalid_request_error',
+                code: 'invalid_key_penalty_rules',
+                message: saved.problems.join('；'),
+                problems: saved.problems,
+              },
+            })
+          }
+        }
+        return json(res, 200, panel.ok(keyPenaltySnapshot()))
+      }
+      if (req.method === 'DELETE' && /^\/api\/panel\/key-penalties\/[^/]+$/.test(p)) {
+        if (!keyPenalties) {
+          return json(res, 503, {
+            ok: false,
+            error: { type: 'api_error', code: 'key_penalty_unavailable', message: '惩罚功能未启用' },
+          })
+        }
+        const keyId = decodeURIComponent(p.split('/')[4] || '')
+        const body = await readBody(req, 8 * 1024).catch(() => ({}))
+        const result = keyPenalties.unban(keyId, { resetOffenses: body?.reset_offenses === true })
+        if (result === false) {
+          return json(res, 404, {
+            ok: false,
+            error: { type: 'not_found_error', code: 'key_penalty_not_found', message: '这个 Key 没有惩罚记录' },
+          })
+        }
+        return json(res, 200, panel.ok(keyPenaltySnapshot()))
+      }
       if (req.method === 'DELETE' && p === '/api/panel/refusal-session-blocks') {
         const body = await readBody(req, 8 * 1024).catch(() => ({}))
         const repo = new RefusalSessionBlocksRepo()
@@ -6696,6 +6802,7 @@ export function createPanelHandler(ctx) {
           request_id: requestId,
           session_id: log.session_id || null,
           device_id: log.inbound_device_id || null,
+          api_key_id: log.api_key_id || null,
         }
         if (req.method === 'GET') return json(res, 200, panel.ok({ ...subject, items }))
         const body = await readBody(req, 8 * 1024).catch(() => ({}))

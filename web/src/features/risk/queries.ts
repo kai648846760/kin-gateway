@@ -1,4 +1,5 @@
 import { queryOptions } from '@tanstack/react-query'
+import type { KeyPenaltySnapshot } from '@/types/panel-key-penalty'
 import type {
   DistillRules,
   JevInterceptConfig,
@@ -112,5 +113,14 @@ export function jevInterceptQueryOptions() {
   return queryOptions({
     queryKey: ['panel', 'jev-intercept'] as const,
     queryFn: () => api<JevInterceptConfig>('/api/panel/jev-intercept'),
+  })
+}
+
+/** `GET /api/panel/key-penalties`：惩罚规则、常用错误码和有记录的 Key。 */
+export function keyPenaltiesQueryOptions() {
+  return queryOptions({
+    queryKey: ['panel', 'key-penalties'] as const,
+    queryFn: () => api<KeyPenaltySnapshot>('/api/panel/key-penalties'),
+    ...LIVE,
   })
 }
