@@ -26,6 +26,20 @@ export function thinkingDisplayFromCompat(
     : 'summarized'
 }
 
+/** `routing.compatibility.claude_code_only`：「仅允许 Claude Code 家族请求」，缺省关。 */
+export function claudeCodeOnlyFromCompat(
+  compat: Record<string, unknown> | undefined
+): boolean {
+  return compat?.claude_code_only === true
+}
+
+/** `routing.compatibility.detect_proxied_official_cc`：「识别代理转发的官方 CC」，缺省关。 */
+export function detectProxiedOfficialCcFromCompat(
+  compat: Record<string, unknown> | undefined
+): boolean {
+  return compat?.detect_proxied_official_cc === true
+}
+
 /** `routing.inference.session_idle_ttl_seconds`：kernel 原生 sticky 槽空闲，默认 600。 */
 export function sessionIdleTtlFromInference(
   inference: Record<string, unknown> | undefined

@@ -889,6 +889,9 @@ export class RequestLogStore {
       inbound_device_id: sessionIdForLog(extra.inbound_device_id),
       // Gate verdict JSON from intercept-gate; the risk audit groups on it.
       intercept: extra.intercept ? String(extra.intercept).slice(0, 400) : null,
+      // 「仅允许 Claude Code 家族请求」的判定（family/tier/reasons）。开关关着也写，
+      // 用来在真流量上核对规则；不参与筛选，只是让日志能查。
+      inbound_family: extra.inbound_family ? String(extra.inbound_family).slice(0, 400) : null,
       // Exact classifyJev payload.state. Context, not a span the model named.
       jev_state: extra.jev_state ? String(extra.jev_state).slice(0, 64000) : null,
       image_model: extra.image_model || null,

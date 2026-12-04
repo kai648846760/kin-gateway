@@ -1,0 +1,335 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import {
+  classifyInboundFamily,
+  computeClaudeCodeCch,
+  computeFingerprintFromTextUtf16,
+  familyVerdictForLog,
+  isClaudeDesktopConnectionProbe,
+  isClaudeDesktopRequest,
+  parseStrictOfficialUserId,
+  projectClaudeCodeCchText,
+  verifyBillingHeader,
+  verifyClaudeCodeHeaders,
+} from '../../src/lib/identity/cc-family.mjs'
+
+const SESSION = '6f1d2c3b-4a59-4e8f-9a0b-1c2d3e4f5a6b'
+const DEVICE = 'a3f1c9d2e4b60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90'
+const VERSION = '2.1.335'
+
+function billingBlock({ version = VERSION, fp3, entrypoint = 'cli', cch = '1a2b3' } = {}) {
+  return `x-anthropic-billing-header: cc_version=${version}${fp3 ? `.${fp3}` : ''}; cc_entrypoint=${entrypoint}; cch=${cch};`
+}
+
+function cliHeaders(over = {}) {
+  return {
+    'user-agent': `claude-cli/${VERSION} (external, cli)`,
+    'x-app': 'cli',
+    'anthropic-version': '2023-06-01',
+    'anthropic-dangerous-direct-browser-access': 'true',
+    'anthropic-beta': 'claude-code-20250219,oauth-2025-04-20',
+    'x-stainless-lang': 'js',
+    'x-stainless-os': 'MacOS',
+    'x-stainless-arch': 'arm64',
+    'x-stainless-runtime': 'bun',
+    'x-stainless-runtime-version': '1.2.21',
+    'x-stainless-package-version': '0.68.0',
+    'x-stainless-retry-count': '0',
+    'x-stainless-timeout': '600',
+    'x-claude-code-session-id': SESSION,
+    ...over,
+  }
+}
+
+function mainBody({ system, messages } = {}) {
+  const firstUser = messages?.[0]?.content ?? 'Refactor the parser and keep the tests green.'
+  return {
+    model: 'claude-opus-5-5',
+    max_tokens: 32000,
+    metadata: { user_id: JSON.stringify({ device_id: DEVICE, account_uuid: '', session_id: SESSION }) },
+    system: system ?? [
+      billingBlock({ fp3: computeFingerprintFromTextUtf16(firstUser, VERSION) }),
+      "You are Claude Code, Anthropic's official CLI for Claude",
+      'You are an interactive agent that helps users with software engineering tasks. '.repeat(3),
+    ],
+    messages: messages ?? [{ role: 'user', content: firstUser }],
+    tools: [{ name: 'Bash', description: 'Run a shell command', input_schema: { type: 'object' } }],
+  }
+}
+
+test('a normal Claude Code turn is admitted as claude-code', () => {
+  const verdict = classifyInboundFamily(cliHeaders(), mainBody())
+  assert.equal(verdict.family, 'claude-code')
+  assert.equal(verdict.tier, 'claude-code-direct')
+  assert.deepEqual(verdict.failReasons, [])
+})
+
+test('the fingerprint is over the 4th, 7th and 20th character of the first user text', () => {
+  // Indices 4, 7 and 20 of 'abcdefghijklmnopqrstu' are e, h and u.
+  const fp = computeFingerprintFromTextUtf16('abcdefghijklmnopqrstu', VERSION)
+  assert.match(fp, /^[0-9a-f]{3}$/)
+  assert.equal(fp, computeFingerprintFromTextUtf16('abcdefghijklmnopqrstu', VERSION))
+  assert.notEqual(fp, computeFingerprintFromTextUtf16('abcdEfghijklmnopqrstu', VERSION))
+  assert.notEqual(fp, computeFingerprintFromTextUtf16('abcdefghijklmnopqrstu', '2.1.300'))
+})
+
+test('a copied header bundle with the wrong fingerprint is rejected', () => {
+  const body = mainBody()
+  body.system[0] = billingBlock({ fp3: '000' })
+  const verdict = classifyInboundFamily(cliHeaders(), body)
+  assert.equal(verdict.family, 'third-party')
+  assert.ok(verdict.failReasons.includes('fp3_mismatch'), verdict.failReasons.join(','))
+})
+
+test('a body that no longer matches its cch is rejected when the raw bytes are known', () => {
+  const body = mainBody()
+  const fp3 = computeFingerprintFromTextUtf16(body.messages[0].content, VERSION)
+  // The cch covers the body with the billing value reset to 00000, so it can
+  // be computed before the real value is put in.
+  body.system[0] = billingBlock({ fp3 })
+  const cch = computeClaudeCodeCch(Buffer.from(projectClaudeCodeCchText(JSON.stringify(body)), 'utf8'))
+  body.system[0] = billingBlock({ fp3, cch })
+  const raw = Buffer.from(JSON.stringify(body), 'utf8')
+  assert.equal(classifyInboundFamily(cliHeaders(), body, { rawBodyBytes: raw }).family, 'claude-code')
+  // The same headers and billing block, but the bytes that arrive are another
+  // body's: the cch no longer covers them.
+  const other = { ...body, messages: [...body.messages, { role: 'assistant', content: 'Sure.' }] }
+  const bad = classifyInboundFamily(cliHeaders(), other, { rawBodyBytes: Buffer.from(JSON.stringify(other), 'utf8') })
+  assert.equal(bad.family, 'third-party')
+  assert.ok(bad.failReasons.includes('cch_mismatch'), bad.failReasons.join(','))
+})
+
+test('a client that names its own tool is rejected', () => {
+  const body = mainBody()
+  body.tools = [{ name: 'str_replace_editor', input_schema: { type: 'object' } }]
+  const verdict = classifyInboundFamily(cliHeaders(), body)
+  assert.equal(verdict.family, 'third-party')
+  assert.ok(verdict.failReasons.some((r) => r.startsWith('non_official_tool:')), verdict.failReasons.join(','))
+})
+
+test('an OpenAI-shaped tool list is rejected', () => {
+  const body = mainBody()
+  body.tools = [{ type: 'function', function: { name: 'Bash' } }]
+  assert.equal(classifyInboundFamily(cliHeaders(), body).family, 'third-party')
+})
+
+test('a clone harness in the system prompt is rejected', () => {
+  const body = mainBody()
+  body.system = [billingBlock({ fp3: computeFingerprintFromTextUtf16(body.messages[0].content, VERSION) }), 'You are OpenCode, an interactive CLI tool.']
+  const verdict = classifyInboundFamily(cliHeaders(), body)
+  assert.equal(verdict.family, 'third-party')
+  assert.ok(verdict.failReasons.includes('clone:opencode'), verdict.failReasons.join(','))
+})
+
+test('a claude-cli UA with the wrong Stainless bundle is rejected', () => {
+  const verdict = classifyInboundFamily(cliHeaders({ 'x-stainless-os': 'BeOS' }), mainBody())
+  assert.equal(verdict.family, 'third-party')
+  assert.ok(verdict.failReasons.includes('invalid_stainless_os'), verdict.failReasons.join(','))
+})
+
+test('a user_id session that differs from the session header is rejected', () => {
+  const body = mainBody()
+  body.metadata.user_id = JSON.stringify({
+    device_id: DEVICE,
+    account_uuid: '',
+    session_id: '11111111-2222-4333-8444-555555555555',
+  })
+  const verdict = classifyInboundFamily(cliHeaders(), body)
+  assert.equal(verdict.family, 'third-party')
+  assert.ok(verdict.failReasons.includes('session_mismatch'), verdict.failReasons.join(','))
+})
+
+test('the quota probe and WebSearch side queries are admitted without the main system prompt', () => {
+  const quota = {
+    model: 'claude-haiku-5-5',
+    max_tokens: 1,
+    metadata: { user_id: { device_id: DEVICE, session_id: SESSION } },
+    messages: [{ role: 'user', content: 'quota' }],
+  }
+  assert.equal(classifyInboundFamily(cliHeaders(), quota).tier, 'claude-code-auxiliary')
+  const side = {
+    model: 'claude-haiku-5-5',
+    max_tokens: 1024,
+    metadata: { user_id: { device_id: DEVICE, session_id: SESSION } },
+    system: [
+      billingBlock({ fp3: computeFingerprintFromTextUtf16('Perform a web search for the query: weather', VERSION) }),
+      "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+    ],
+    messages: [{ role: 'user', content: 'Perform a web search for the query: weather' }],
+    tools: [{ type: 'web_search_20250305', name: 'web_search' }],
+  }
+  assert.equal(classifyInboundFamily(cliHeaders(), side).tier, 'claude-code-auxiliary')
+})
+
+test('a title / compaction call without the beta is admitted as auxiliary', () => {
+  const body = {
+    model: 'claude-haiku-5-5',
+    max_tokens: 256,
+    metadata: { user_id: { device_id: DEVICE, session_id: SESSION } },
+    system: [
+      billingBlock({ fp3: computeFingerprintFromTextUtf16('summarize: refactor the parser', VERSION) }),
+      'You write short session titles for Claude Code conversations.',
+    ],
+    messages: [{ role: 'user', content: 'summarize: refactor the parser' }],
+  }
+  const headers = cliHeaders({ 'anthropic-beta': 'oauth-2025-04-20' })
+  assert.equal(classifyInboundFamily(headers, body).tier, 'claude-code-auxiliary')
+})
+
+test('count_tokens needs the beta but no messages', () => {
+  const body = { model: 'claude-opus-5-5', messages: [{ role: 'user', content: 'hi' }] }
+  assert.equal(classifyInboundFamily(cliHeaders(), body, { countTokens: true }).family, 'claude-code')
+  const noBeta = cliHeaders({ 'anthropic-beta': 'oauth-2025-04-20' })
+  assert.equal(classifyInboundFamily(noBeta, body, { countTokens: true }).family, 'third-party')
+})
+
+test('Claude Desktop chat is admitted', () => {
+  const headers = {
+    'user-agent':
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Claude/6.28899.6 Chrome/156.0.0.0 Electron/45.3.3 Safari/537.36',
+    'anthropic-version': '2023-06-01',
+  }
+  const body = {
+    model: 'claude-opus-5-5',
+    max_tokens: 4096,
+    messages: [{ role: 'user', content: 'hello' }],
+    system: 'You are Claude, made by Anthropic.',
+  }
+  assert.equal(isClaudeDesktopRequest(headers, body), true)
+  const verdict = classifyInboundFamily(headers, body)
+  assert.equal(verdict.family, 'claude-desktop')
+  assert.equal(verdict.official, true)
+})
+
+test("Desktop's sign-in probe is recognised and answered without a model", () => {
+  const headers = {
+    'user-agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Claude/6.28899.6 Chrome/156.0.0.0 Electron/45.3.3 Safari/537.36',
+    'anthropic-version': '2023-06-01',
+  }
+  assert.equal(isClaudeDesktopConnectionProbe(headers, { model: 'claude-haiku-5-5', max_tokens: 1, messages: [{ role: 'user', content: '.' }] }), true)
+  assert.equal(isClaudeDesktopConnectionProbe(headers, { model: 'claude-haiku-5-5', max_tokens: 4096, messages: [{ role: 'user', content: '.' }] }), false)
+})
+
+test('a Desktop UA with a foreign tool is not Desktop', () => {
+  const headers = {
+    'user-agent':
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Claude/6.28899.6 Chrome/156.0.0.0 Electron/45.3.3 Safari/537.36',
+    'anthropic-version': '2023-06-01',
+  }
+  const body = {
+    model: 'claude-opus-5-5',
+    max_tokens: 4096,
+    messages: [{ role: 'user', content: 'hello' }],
+    tools: [{ name: 'Bash', input_schema: { type: 'object' } }],
+  }
+  assert.equal(isClaudeDesktopRequest(headers, body), false)
+  assert.equal(classifyInboundFamily(headers, body).family, 'third-party')
+})
+
+test('a plain curl request is third-party', () => {
+  const verdict = classifyInboundFamily({ 'user-agent': 'curl/8.7.1', 'anthropic-version': '2023-06-01' }, {
+    model: 'claude-opus-5-5',
+    max_tokens: 100,
+    messages: [{ role: 'user', content: 'hi' }],
+  })
+  assert.equal(verdict.family, 'third-party')
+  assert.equal(verdict.official, false)
+})
+
+test('a relayed official turn is admitted only when the proxied switch is on', () => {
+  const body = mainBody()
+  const relayed = { 'user-agent': 'python-requests/2.32.3', 'anthropic-version': '2023-06-01' }
+  const off = classifyInboundFamily(relayed, body)
+  assert.equal(off.family, 'third-party')
+  const on = classifyInboundFamily(relayed, body, { detectProxiedOfficialCc: true })
+  assert.equal(on.family, 'claude-code-relayed')
+})
+
+test('the gateway probe is exempt', () => {
+  const verdict = classifyInboundFamily({ 'user-agent': 'kin-gateway-native-cli-test/1.0' }, {})
+  assert.equal(verdict.family, 'gateway')
+})
+
+test('user_id parsing accepts the JSON and the legacy form and nothing else', () => {
+  assert.ok(parseStrictOfficialUserId({ device_id: DEVICE, session_id: SESSION }))
+  assert.ok(parseStrictOfficialUserId(`user_${DEVICE}_account__session_${SESSION}`))
+  assert.equal(parseStrictOfficialUserId({ device_id: '0'.repeat(64), session_id: SESSION }), null)
+  assert.equal(parseStrictOfficialUserId({ device_id: DEVICE, session_id: 'not-a-uuid' }), null)
+  assert.equal(parseStrictOfficialUserId('user_short'), null)
+})
+
+test('the billing block reports its fields', () => {
+  const b = verifyBillingHeader([billingBlock({ fp3: 'abc' })], null, { uaVersion: VERSION, uaEntrypoint: 'cli' })
+  assert.equal(b.present, true)
+  assert.equal(b.version, VERSION)
+  assert.equal(b.fp3, 'abc')
+  assert.equal(b.entrypoint, 'cli')
+  assert.equal(b.cch, '1a2b3')
+  assert.equal(b.valid, true)
+  const wrongVersion = verifyBillingHeader([billingBlock({ fp3: 'abc' })], null, { uaVersion: '2.1.300' })
+  assert.ok(wrongVersion.failReasons.includes('billing_version_mismatch'))
+  const zero = verifyBillingHeader([billingBlock({ fp3: 'abc', cch: '00000' })], null)
+  assert.ok(zero.failReasons.includes('cch_zero'))
+})
+
+test('a request log line names the family, the tier and the reason', () => {
+  const verdict = classifyInboundFamily({ 'user-agent': 'curl/8.7.1' }, {
+    model: 'claude-opus-5-5',
+    messages: [{ role: 'user', content: 'hi' }],
+  })
+  assert.match(familyVerdictForLog(verdict), /^third-party\/third-party \(/)
+})
+
+test('a <system-reminder> wrapper before the first turn does not break the fingerprint', () => {
+  const userText = 'Refactor the parser and keep the tests green.'
+  const wrapped = `<system-reminder>\nSome note\n</system-reminder>\n${userText}`
+  const body = mainBody({ messages: [{ role: 'user', content: wrapped }] })
+  body.system[0] = billingBlock({ fp3: computeFingerprintFromTextUtf16(userText, VERSION) })
+  assert.equal(classifyInboundFamily(cliHeaders(), body).family, 'claude-code')
+})
+
+test('the real-world entrypoints parse: sdk-cli, orca, t3-code, claude-desktop-3p', () => {
+  for (const entry of ['sdk-cli', 'orca', 't3-code', 'claude-desktop-3p']) {
+    const headers = cliHeaders({ 'user-agent': `claude-cli/${VERSION} (external, ${entry}, agent-sdk/0.3.330)` })
+    assert.equal(verifyClaudeCodeHeaders(headers).ok, true, entry)
+    assert.equal(verifyClaudeCodeHeaders(headers).uaEntrypoint, entry)
+  }
+  // A `, <host>` suffix is accepted too.
+  const hosted = cliHeaders({ 'user-agent': `claude-cli/${VERSION} (external, cli, some-host)` })
+  assert.equal(verifyClaudeCodeHeaders(hosted).ok, true)
+})
+
+test('the fingerprint is taken block by block when the first turn opens with a wrapper', () => {
+  // What the CLI actually sends: a <system-reminder> block, then the prompt.
+  const prompt = 'Reply with the single word: ok'
+  const body = mainBody({
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: '<system-reminder>\nSome note\n</system-reminder>' },
+          { type: 'text', text: prompt },
+        ],
+      },
+    ],
+  })
+  body.system[0] = billingBlock({ fp3: computeFingerprintFromTextUtf16(prompt, VERSION) })
+  assert.equal(classifyInboundFamily(cliHeaders(), body).family, 'claude-code')
+})
+
+test('a real Claude Code 2.1.334 request (sdk-cli) is admitted', () => {
+  // Captured from the real CLI against a local listener; the raw body is kept
+  // byte-for-byte because the cch and fp3 are computed over it.
+  const fixture = JSON.parse(readFileSync(new URL('../fixtures/cc-2.1.334-request.json', import.meta.url), 'utf8'))
+  const body = JSON.parse(fixture.raw)
+  const verdict = classifyInboundFamily(fixture.headers, body, { rawBodyBytes: Buffer.from(fixture.raw, 'utf8') })
+  assert.equal(verdict.family, 'claude-code', verdict.failReasons.join(','))
+  assert.equal(verdict.tier, 'claude-code-direct')
+  const billing = verifyBillingHeader(body.system, body.messages, {
+    uaVersion: '2.1.334',
+    uaEntrypoint: 'sdk-cli',
+  })
+  assert.equal(billing.fp3Verified, true)
+})

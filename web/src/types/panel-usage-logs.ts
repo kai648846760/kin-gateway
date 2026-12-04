@@ -121,6 +121,8 @@ export type UsageLogRow = {
   clientSessionId: string | null
   /** 入站剥离前的客户端 device id。 */
   inboundDeviceId: string | null
+  /** 「仅允许 Claude Code 家族请求」的判定：family/tier（未通过时带原因）。 */
+  inboundFamily?: string | null
   upstreamStatus?: number | null
   upstream400Message?: string | null
   /** 最终服务的账号展示名（`final_account_id` 优先）。 */

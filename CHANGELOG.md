@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.1.54 — 2026-12-04 · 恢复「仅允许 Claude Code 家族请求」：先观察后拦截
+
+- **开关不见了**：2.0.0 重写时把入站客户端校验整个做成了空壳（`claude-code-only.mjs` 里所有函数都返回 false），面板上「入站准入 → 仅允许 Claude Code 家族请求」也跟着消失。现在补回来了。
+- **判定不再只看请求头**。按 Claude Code 自己的协议逐层核对，任一层不对就拒绝：
+  - 直接拒绝：其他 agent 的特征（OpenCode、Cline/Roo/Kilo、Codex CLI、OpenClaw、Hermes、omp/pi 等，先去掉零宽字符再匹配）、非 Claude Code 的工具名（只认它自带的约 66 个工具、`mcp__x__y`、官方服务端工具）、OpenAI 格式的工具。
+  - 请求头：`claude-cli/x.y.z (external, <入口>)` 的严格格式（含 `sdk-cli`、`orca`、`t3-code`、`claude-desktop-3p`、`local-agent` 这些真实入口和 `, <host>` 后缀）、`x-app`、`anthropic-version`、browser-access、8 个 `x-stainless-*`、小写 UUIDv4 会话头、`claude-code-20250219` beta。
+  - 请求体：`metadata.user_id`（JSON 或旧的 `user_<hex>_account_<uuid>_session_<uuid>` 形式）要合法，其中的会话要和会话头一致。
+  - 计费头 `x-anthropic-billing-header:`：版本和入口要和 UA 一致；`fp3` 由首条用户消息的第 4、7、20 个字符加固定盐和版本做 SHA-256 得出（前 3 位）；`cch` 是原始请求体做 xxh64 的低 20 位（计算前把计费值归零、清空所有 model 值、去掉 fallbacks / fallback_credit_token / 数字 max_tokens）。这两项随内容和整段请求体变化，只复制请求头的客户端过不去。
+  - 辅助请求单独放行：count_tokens、额度探测、WebSearch/WebFetch 子请求、安全分类器、标题/压缩/子代理。
+- **Claude Desktop 也放行**（和上游不同，上游只放行它的 Cowork 模式和登录探测）：按 Electron UA + Messages 请求形状认，仍拒绝带其他 agent 特征、非 MCP/官方工具、或 CLI 会话头的请求。Desktop 连网关的登录探测请求（一条 `.`，max_tokens 1）本地直接回 200，不选号、不花账号。
+- **先观察后拦截**：开关默认关。关着时**不拦任何请求**，判定结果写进每个请求日志的「客户端家族」一栏（如 `claude-code/claude-code-direct`、`third-party/third-party (clone:opencode)`）。确认没有误判后再打开，打开后非官方客户端在选号之前 403 `claude_code_only`，不占槽位。
+- **识别代理转发的官方 CC**：另一个开关，默认关。打开后 UA 不是 `claude-cli/` 时，按计费头指纹、user_id 和官方 system 前缀判断是不是自家网关转了一手的官方 Claude Code。
+- **验证**：生产 7 天 52 个真实 UA 全部正确解析（含之前漏掉的 `orca`、`t3-code`、`claude-desktop-3p`、`local-agent` 入口）；本机真实 CLI 2.1.334 的请求抓到本地核对，`fp3` 逐位一致，并留作固定测试样本 `test/fixtures/cc-2.1.334-request.json`。
+- **已知限制**：`cch` 只在拿得到原始请求字节时校验（目前只有网关自己读 body 的路径）；交互式 TUI 的真实请求未单独抓取，上线后建议先看「客户端家族」日志一轮再打开开关。
+- 新列 `usage_logs.inbound_family`（迁移 085）。
+- 单测覆盖：正常主对话、伪造指纹、请求体改动后 cch 不匹配、自命名工具、OpenAI 工具形状、其他 agent 特征、Stainless 头错误、会话不一致、额度探测与 WebSearch 子请求、无 beta 的标题请求、count_tokens、Desktop 聊天与登录探测、Desktop 带外来工具、curl、代理转发开关、网关探针、user_id 两种形式、计费头字段、日志行、真实 2.1.334 请求。
+
 ## 2.1.53 — 2026-12-04 · 换槽不再整段重贴：历史写成槽内会话直接 resume
 
 - **换槽时整段重贴对话**：对话换到一个没有它历史的槽（或原进程已退出、历史改道）时，worker 以前把整段对话（`User:` / `Assistant:` / `[tool use]`…）塞进新会话的第一条消息。上游看到的是一个全新会话，第一条消息却是几十万字的另一段对话记录。2.1.52 查到的「被判成第三方客户端」全部出自这种重贴。

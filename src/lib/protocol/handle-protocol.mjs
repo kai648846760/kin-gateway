@@ -51,6 +51,14 @@ import { codexDriver, isClaudeVm } from '../vm/vm-kind.mjs'
 import { slotAllowsModel } from '../pool/slot-model-gate.mjs'
 import { isMultipartFormData, normalizeImageEditBody } from './image-edit-multipart.mjs'
 import { readRawBody } from '../http/respond.mjs'
+import {
+  classifyInboundFamily,
+  claudeCodeOnlyError,
+  claudeCodeOnlyFromRouting,
+  detectProxiedOfficialCcFromRouting,
+  familyVerdictForLog,
+  isClaudeDesktopConnectionProbe,
+} from '../identity/cc-family.mjs'
 import { disjointOpenaiUsage } from './openai-usage.mjs'
 import { costColumnsFromUsage } from '../admin/pricing.mjs'
 import { detectInboundPlatform } from './platform-detect.mjs'
@@ -887,6 +895,49 @@ export function createHandleProtocol(deps) {
     const routingNow = getRouting()
     const pinVmId = pinnedVmIdFromRequest(req, apiKeyStore?.users)
     const panelDiagnostics = req.apiKeyKind === 'master' && !!pinVmId
+    // 面板「入站准入 → 仅允许 Claude Code 家族请求」：关着时只把判定写进请求日志
+    // （inbound_family），不拦任何请求；打开后非官方客户端在选号之前 403。
+    // Desktop 的连网关探测请求即使开着也本地应答，不花账号。
+    const familyVerdict = panelDiagnostics
+      ? null
+      : classifyInboundFamily(req, inbound, {
+        countTokens: protocol === 'anthropic.count_tokens',
+        rawBodyBytes: req._kinRawBody || null,
+        detectProxiedOfficialCc: detectProxiedOfficialCcFromRouting(routingNow),
+      })
+    if (familyVerdict) logBag.inbound_family = familyVerdictForLog(familyVerdict)
+    if (claudeCodeOnlyFromRouting(routingNow) && !panelDiagnostics) {
+      if (protocol === 'anthropic.messages' && isClaudeDesktopConnectionProbe(req.headers, inbound)) {
+        stats.requests++
+        stats.by_route[protocol] = (stats.by_route[protocol] || 0) + 1
+        logBag.via = 'desktop-connection-probe'
+        logBag.attempt_count = 0
+        logBag.usage = { input_tokens: 0, output_tokens: 0 }
+        logBag.stop_reason = 'end_turn'
+        logBag.final_state = 'desktop-connection-probe'
+        return json(res, 200, {
+          id: `msg_probe_${logCtx.request_id}`,
+          type: 'message',
+          role: 'assistant',
+          model: inbound.model,
+          content: [{ type: 'text', text: 'OK' }],
+          stop_reason: 'end_turn',
+          stop_sequence: null,
+          usage: logBag.usage,
+        })
+      }
+      if (
+        detectInboundPlatform(inbound?.model).platform === 'anthropic' &&
+        (protocol !== 'anthropic.messages' || familyVerdict?.official !== true)
+      ) {
+        stats.errors++
+        const errorResult = claudeCodeOnlyError()
+        logBag.final_state = 'claude_code_only'
+        logBag.error_code = ErrorCode.CLAUDE_CODE_ONLY
+        logBag.error_message = errorResult.body?.error?.message || null
+        return json(res, errorResult.status, errorResult.body)
+      }
+    }
     if (rejectKeyModel(req, res, protocol, inbound?.model, logBag)) return
     const riskState = { policy: refusalPolicy(), repo: refusalRepo(), devices: deviceRepo(), sessions: sessionRepo() }
     const gateArgs = { req, inbound, fp, logBag, requestId: logCtx.request_id, res, identity: auditIdentity, riskState }

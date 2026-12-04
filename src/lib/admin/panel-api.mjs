@@ -1498,12 +1498,13 @@ function presentCompatibility(compat) {
   for (const key of [
     'cch_enabled',
     'cc_entrypoint',
-    'claude_code_only',
     'official_cc_passthrough',
-    'detect_proxied_official_cc',
     'blocked_clients',
     'count_tokens',
   ]) delete out[key]
+  // 「入站准入」两个开关：缺省都关。
+  out.claude_code_only = out.claude_code_only === true
+  out.detect_proxied_official_cc = out.detect_proxied_official_cc === true
   const display = String(out.thinking_display ?? '')
     .trim()
     .toLowerCase()

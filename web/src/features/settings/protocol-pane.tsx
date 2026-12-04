@@ -3,12 +3,14 @@ import {
   SESSION_IDLE_TTL_SECONDS_MAX,
   SESSION_IDLE_TTL_SECONDS_MIN,
 } from '@/types/panel-routing'
-import { Brain, Clock3, Database } from 'lucide-react'
+import { Brain, Clock3, Database, ShieldCheck } from 'lucide-react'
 import { cacheTtlFromCompat } from '@/lib/cache-breakpoints'
 import { Switch } from '@/components/ui/switch'
 import { SettingRow } from '@/components/setting-row'
 import { OutboundReference } from './outbound-reference'
 import {
+  claudeCodeOnlyFromCompat,
+  detectProxiedOfficialCcFromCompat,
   sessionIdleTtlFromInference,
   thinkingDisplayFromCompat,
 } from './protocol-authority'
@@ -49,6 +51,44 @@ export function ProtocolPane({
               ['1h', '1 小时（1h）'],
             ]}
             onChange={(cache_ttl) => onCompatChange({ ...compat, cache_ttl })}
+          />
+        </SettingRow>
+      </PaneSection>
+      <PaneSection
+        icon={ShieldCheck}
+        title='入站准入'
+        desc='决定哪些客户端可以直接调用 Claude 模型。关着时所有请求照常放行，判定结果仍写进请求日志的「客户端家族」一栏，可以先看一段时间再打开。'
+      >
+        <SettingRow
+          label='仅允许 Claude Code 家族请求'
+          desc={
+            claudeCodeOnlyFromCompat(compat)
+              ? '开：只放行官方 Claude Code（含子代理、WebSearch、count_tokens、标题/压缩等辅助请求）和 Claude Desktop；其他客户端一律 403 claude_code_only，不选号、不上游。'
+              : '关：第三方客户端照常放行（第三方 agent 的 system 会被搬到首条用户消息里）。'
+          }
+        >
+          <Switch
+            checked={claudeCodeOnlyFromCompat(compat)}
+            onCheckedChange={(on) =>
+              onCompatChange({ ...compat, claude_code_only: on })
+            }
+            aria-label='仅允许 Claude Code 家族请求'
+          />
+        </SettingRow>
+        <SettingRow
+          label='识别代理转发的官方 CC'
+          desc={
+            detectProxiedOfficialCcFromCompat(compat)
+              ? '开：UA 不是 claude-cli/ 时，按计费头的版本指纹、user_id 和官方 system 前缀判断是不是转发的官方 Claude Code（自家网关转一手的情况）。'
+              : '关：只认直连的 claude-cli/ 请求头。'
+          }
+        >
+          <Switch
+            checked={detectProxiedOfficialCcFromCompat(compat)}
+            onCheckedChange={(on) =>
+              onCompatChange({ ...compat, detect_proxied_official_cc: on })
+            }
+            aria-label='识别代理转发的官方 CC'
           />
         </SettingRow>
       </PaneSection>

@@ -173,6 +173,7 @@ const SUMMARY_COLUMNS = [
   'image_cost',
   'upstream_type',
   'error_details',
+  'inbound_family',
 ]
 
 function parseErrorDetails(value) {

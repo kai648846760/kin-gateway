@@ -245,6 +245,8 @@ export function toUsageLogRow(row, names, chain = []) {
     /** 推理驱动:'interactive' = Tui(交互模式),'print' = Cli(-p);非 Claude 槽为 null。 */
     cliMode: ['interactive', 'print', 'api'].includes(row.cli_mode) ? row.cli_mode : null,
     inboundDeviceId: row.inbound_device_id ?? null,
+    /** 「仅允许 Claude Code 家族请求」的判定：family/tier（以及没通过时的原因）。 */
+    inboundFamily: row.inbound_family || null,
     upstreamStatus: nullableNum(row.upstream_status),
     upstream400Message: row.upstream_400_message ?? null,
     jevState: row.jev_state || null,

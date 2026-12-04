@@ -65,6 +65,9 @@ function collectBody(req, maxBytes) {
 
 export function readBody(req, maxBytes) {
   return collectBody(req, maxBytes).then((buf) => {
+    // The family check hashes the bytes as they came in (Claude Code's cch is
+    // over the raw body), so the turn keeps them beside the parsed object.
+    req._kinRawBody = buf
     const raw = buf.toString('utf8')
     if (!raw) return {}
     try {

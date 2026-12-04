@@ -22,6 +22,12 @@ import { listQuotaFromHeaders, publicUsageWindow, usageWindowsEmpty } from '../p
 import { ownerScopeFromRequest, vmMatchesOwnerScope } from '../admin/resource-owner.mjs'
 import { keyAllowsVm, keyScopeFromRequest, vmPoolDenial } from '../admin/key-scope.mjs'
 import { keyModelError } from '../admin/key-models.mjs'
+import {
+  classifyInboundFamily,
+  claudeCodeOnlyError,
+  claudeCodeOnlyFromRouting,
+  detectProxiedOfficialCcFromRouting,
+} from '../identity/cc-family.mjs'
 import { getVm, listVms } from '../vm/vm-registry.mjs'
 import { validateImageDimensions } from './images.mjs'
 import { isClaudeVm, isCodexVm } from '../vm/vm-kind.mjs'
@@ -261,6 +267,18 @@ export async function handleUserCountTokens(req, res, deps) {
         status: 400,
       }).body,
     )
+  }
+  // 面板「仅允许 Claude Code 家族请求」：count_tokens 也按同一套规则放行/拦截。
+  if (claudeCodeOnlyFromRouting(routing) && req.apiKeyKind !== 'master') {
+    const verdict = classifyInboundFamily(req, inbound, {
+      countTokens: true,
+      rawBodyBytes: req._kinRawBody || null,
+      detectProxiedOfficialCc: detectProxiedOfficialCcFromRouting(routing),
+    })
+    if (verdict.official !== true) {
+      const err = claudeCodeOnlyError()
+      return json(res, err.status, err.body)
+    }
   }
   const parsed = parseCountTokensBody(inbound)
   if (!parsed.ok) return json(res, parsed.error.status, parsed.error.body)

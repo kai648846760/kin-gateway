@@ -307,6 +307,7 @@ export function SummaryTab({
       {row.sessionId ||
       row.clientSessionId ||
       row.inboundDeviceId ||
+      row.inboundFamily ||
       row.reasoningEffort ||
       row.cliMode ||
       row.requestId ? (
@@ -348,6 +349,16 @@ export function SummaryTab({
                 </span>
                 <span className='min-w-0 truncate font-mono text-xs'>
                   {row.inboundDeviceId}
+                </span>
+              </div>
+            ) : null}
+            {row.inboundFamily ? (
+              <div className='flex items-center gap-2 p-4'>
+                <span className='shrink-0 text-xs text-muted-foreground'>
+                  客户端家族
+                </span>
+                <span className='min-w-0 truncate font-mono text-xs'>
+                  {row.inboundFamily}
                 </span>
               </div>
             ) : null}
