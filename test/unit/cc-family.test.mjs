@@ -465,6 +465,53 @@ test('an unlisted PascalCase tool passes only when the billing block proves the 
   assert.ok(verdict.failReasons.includes(`non_official_tool:${newTool}`), verdict.failReasons.join(','))
 })
 
+test('the WebSearch side query passes with any server-tool form of web_search once billing proves the binary', () => {
+  // 2026-12-05: an official 2.1.334 Agent SDK session's web search side query
+  // was rejected as non_official_tool:web_search. The CLI declares the server
+  // tool as {type: web_search_20250305, name: web_search}; the form that
+  // arrived was not that one. Any server-shaped web_search is fine when the
+  // billing block's fp3 verifies.
+  const firstUser = 'Perform a web search for the query: claude usage limits'
+  const sideQuery = (tool, fp3) => {
+    const body = ownPromptBody({
+      prompt: 'You run a web search for another Claude model, which is waiting on the result and can search again.',
+      firstUser,
+      tools: [tool],
+      fp3,
+    })
+    body.tool_choice = { type: 'auto' }
+    return body
+  }
+  const forms = [
+    { type: 'web_search_20250305', name: 'web_search', max_uses: 8 },
+    { type: 'web_search_20260209', name: 'web_search', max_uses: 8 },
+    { type: 'web_search', name: 'web_search', max_uses: 8 },
+    { type: 'web_search_v2', name: 'web_search' },
+    { name: 'web_search', max_uses: 8 },
+  ]
+  for (const tool of forms) {
+    const verdict = classifyInboundFamily(cliHeaders(), sideQuery(tool))
+    assert.equal(verdict.family, 'claude-code', `${JSON.stringify(tool)}: ${verdict.failReasons.join(',')}`)
+  }
+  // Without a verified fingerprint only the versioned type is trusted, and the
+  // reason names the form that arrived.
+  const unverified = classifyInboundFamily(cliHeaders(), sideQuery({ name: 'web_search', max_uses: 8 }, '000'))
+  assert.equal(unverified.family, 'third-party')
+  assert.ok(unverified.failReasons.includes('non_official_tool:web_search[no_schema]'), unverified.failReasons.join(','))
+  const typed = classifyInboundFamily(cliHeaders(), sideQuery({ type: 'web_search', name: 'web_search' }, '000'))
+  assert.ok(typed.failReasons.includes('non_official_tool:web_search[web_search]'), typed.failReasons.join(','))
+  // Another harness's own web_search function (it has a schema) stays out.
+  const custom = classifyInboundFamily(
+    cliHeaders(),
+    sideQuery({ name: 'web_search', description: 'search', input_schema: { type: 'object' } }),
+  )
+  assert.equal(custom.family, 'third-party')
+  assert.ok(custom.failReasons.includes('non_official_tool:web_search'), custom.failReasons.join(','))
+  // A non-server name without a schema is still not a server tool.
+  const odd = classifyInboundFamily(cliHeaders(), sideQuery({ name: 'search_files' }))
+  assert.equal(odd.family, 'third-party')
+})
+
 test('tools seen in Claude Code 2.1.334 sessions are on the list', () => {
   for (const name of ['ArtifactCheck', 'ArtifactComments', 'ArtifactData', 'EndConversation', 'ProposeGoal', 'SetGoal']) {
     assert.ok(CLAUDE_CODE_TOOL_NAMES.includes(name), name)

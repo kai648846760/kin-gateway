@@ -2,6 +2,7 @@ import { lazy, Suspense, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { VIEW_TITLES } from '@/config/nav'
 import type { ApiKeyItem } from '@/types/panel-keys'
+import type { MyPlan } from '@/types/plans'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { copyText } from '@/lib/clipboard'
@@ -59,12 +60,16 @@ export function KeysPage() {
     ...plansQueryOptions(),
     enabled: me.isSuccess && !isAdmin,
   })
+  // Keys bind to a plan, not to one copy of it: a user holding the same plan
+  // twice sees it once here, and a key bound to it draws on every copy.
+  const planName = new Map<string, string>()
+  for (const p of (myPlans.data?.items || []) as unknown as MyPlan[]) {
+    const id = p.plan_id || p.id
+    if (!planName.has(id)) planName.set(id, p.base_name || p.name)
+  }
   const planOptions = isAdmin
     ? undefined
-    : (myPlans.data?.items || []).map((p) => ({ id: p.id, name: p.name }))
-  const planName = new Map(
-    (myPlans.data?.items || []).map((p) => [p.id, p.name])
-  )
+    : [...planName].map(([id, name]) => ({ id, name }))
   const vms = useQuery(vmsListQueryOptions())
   const vmItems = vms.data?.items || []
   const [createOpen, setCreateOpen] = useState(false)

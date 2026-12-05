@@ -194,7 +194,7 @@ export function windowCellParts(st?: PlanWindowStatus | null): WindowCellParts {
   }
 }
 
-/** 「基础版、Team 版 已于 2026-12-01 到期回收」。 */
+/** 「基础版、Team 版 已于 2026-12-01 过期」。 */
 export function planLapseText(lapse: PlanLapse | null | undefined): string {
   if (!lapse) return ''
   const names = lapse.plans.map((p) => p.name).filter(Boolean)
@@ -209,5 +209,21 @@ export function planLapseText(lapse: PlanLapse | null | undefined): string {
         day: '2-digit',
       })
     : ''
-  return `${names.length ? names.join('、') : '套餐'}${day ? ` 已于 ${day} 到期回收` : ' 已到期回收'}`
+  return `${names.length ? names.join('、') : '套餐'}${day ? ` 已于 ${day} 过期` : ' 已过期'}`
+}
+
+/** 套餐没设时的默认倍数(和后端 DEFAULT_FABLE_7D_WEIGHT 一致)。 */
+export const DEFAULT_FABLE_7D_WEIGHT = 3
+
+/** 套餐的 Fable 扣 7 天倍数;缺省 / 非法按 3。 */
+export function fableWeight(
+  plan?: { fable_7d_weight?: number } | null
+): number {
+  const n = Number(plan?.fable_7d_weight)
+  return Number.isFinite(n) && n >= 0 && n <= 100 ? n : DEFAULT_FABLE_7D_WEIGHT
+}
+
+/** 「按 Fable 花费的 3 倍扣 7 天」;倍数 0 时「不扣 7 天」。 */
+export function fableWeightText(weight: number): string {
+  return weight === 0 ? '不扣 7 天' : `按 Fable 花费的 ${weight} 倍扣 7 天`
 }

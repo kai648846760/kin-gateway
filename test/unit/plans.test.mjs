@@ -13,6 +13,7 @@ function estimate(points, rows, opts) {
 }
 import { UsageLogsRepo } from '../../src/lib/db/repos/usage-logs-repo.mjs'
 import {
+  PLAN_FABLE_7D_WEIGHT,
   PlanStore,
   accountWindowEstimate,
   assertPlanAvailable,
@@ -30,6 +31,15 @@ function store(t) {
 }
 
 const FIXED = { name: '基础', mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 100 }
+
+/** 按模型分开的花费:fable = Fable 模型的花费,others = 其他模型;7d 查询带 fableWeight 时按倍数加总。 */
+function splitCost(fable, others) {
+  return {
+    sumUserCost: (uid, since, opts = {}) =>
+      opts.fableOnly ? fable : opts.excludeFable ? others : others + (opts.fableWeight || 1) * fable,
+    sumVmCost: () => 0,
+  }
+}
 
 function usageRepo({ user5h = 0, user7d = 0, vm = 0 } = {}) {
   return {
@@ -358,15 +368,22 @@ test('多套餐排队:前面的打满自动走后面的,全部打满才拒绝', 
   assert.deepEqual(s.setUserPlans('u2', [b.id, 'ghost', a.id, a.id]), [a.id])
 })
 
-test('fable off:fable 模型回退 5h/7d 判定', (t) => {
+test('fable off:Fable 模型只看 7d(不看 5h),Fable 花费按 3 倍计入 7d', (t) => {
   const s = store(t)
   const plan = s.create({ name: 'off版', mode_5h: 'fixed', limit_5h: 100, mode_7d: 'fixed', limit_7d: 1000 })
   assert.equal(plan.mode_fable, 'off')
   assert.equal(planWindowStatus(plan, 'fable', { userId: 'u1' }).mode, 'off')
-  const repo = { sumUserCost: () => 400, sumVmCost: () => 0 }
-  const d = assertPlanAvailable(plan, 'u1', { model: 'claude-fable-5', usageRepo: repo })
+  // 非 Fable 花了 400(5h 打满),Fable 花了 150 → 7d = 400 + 3×150 = 850 / 1000
+  const repo = splitCost(150, 400)
+  assert.equal(assertPlanAvailable(plan, 'u1', { model: 'claude-fable-5', usageRepo: repo }).ok, true, '5h 满了不影响 Fable')
+  assert.equal(assertPlanAvailable(plan, 'u1', { model: 'claude-opus-5-5', usageRepo: repo }).limit_type, 'plan_5h')
+  assert.equal(planWindowStatus(plan, '7d', { userId: 'u1', usageRepo: repo }).used, 850)
+  assert.equal(planWindowStatus(plan, '5h', { userId: 'u1', usageRepo: repo }).used, 400)
+  // Fable 再多 50 → 7d = 400 + 600 = 1000:Fable 和其他模型都拒绝(报 7d)
+  const full = splitCost(200, 400)
+  const d = assertPlanAvailable(plan, 'u1', { model: 'claude-fable-5', usageRepo: full })
   assert.equal(d.ok, false)
-  assert.equal(d.limit_type, 'plan_5h', '未配置 fable 时 fable 模型也受 5h 约束')
+  assert.equal(d.limit_type, 'plan_7d')
 })
 
 test('isFableModel 识别 fable 家族', () => {
@@ -376,38 +393,65 @@ test('isFableModel 识别 fable 家族', () => {
   assert.equal(isFableModel(''), false)
 })
 
-test('fable fixed:Fable 是 5h/7d 的子额度 —— Fable 请求要过 Fable 窗口和 5h/7d,非 Fable 只过 5h/7d', (t) => {
+test('fable fixed:Fable 请求过 Fable + 7d(不看 5h),非 Fable 过 5h + 7d(不看 Fable)', (t) => {
   const s = store(t)
   const plan = s.create({
     name: '带fable',
     mode_5h: 'fixed', limit_5h: 100, mode_7d: 'fixed', limit_7d: 1000,
     mode_fable: 'fixed', limit_fable: 20,
   })
-  // fable 用了 19.9/20(剩 0.5% <1%)→ 即便它在 5h 里也早打满,fable 模型仍拒绝
-  const repo = { sumUserCost: (uid, since, opts = {}) => (opts.fableOnly ? 19.9 : 400), sumVmCost: () => 0 }
-  const d = assertPlanAvailable(plan, 'u1', { model: 'claude-fable-5', usageRepo: repo })
+  const at = splitCost
+  const gate = (repo, model) => assertPlanAvailable(plan, 'u1', { model, usageRepo: repo })
+  // Fable 用了 19.9/20(剩 0.5% <1%)→ Fable 拒绝(报 Fable),其他模型照常
+  assert.equal(gate(at(19.9, 50), 'claude-fable-5').limit_type, 'plan_fable')
+  assert.equal(gate(at(19.9, 50), 'claude-opus-5-5').ok, true, 'Fable 用满只停 Fable')
+  // 5h 已打满、Fable 和 7d 都有余量:Fable 照常(Fable 不扣 5h),其他模型拒绝
+  assert.equal(gate(at(10, 400), 'claude-fable-5').ok, true, '5h 用满不影响 Fable')
+  assert.equal(gate(at(10, 400), 'claude-opus-5-5').limit_type, 'plan_5h')
+  // 7d 打满:7d = 970 + 3×10 = 1000 → 所有模型都拒绝
+  const d = gate(at(10, 970), 'claude-fable-5')
   assert.equal(d.ok, false)
-  assert.equal(d.limit_type, 'plan_fable')
-  // fable 剩一半但 5h 已打满:Fable 用的也是全模型额度,一样拒绝(报 5h)
-  const repo2 = { sumUserCost: (uid, since, opts = {}) => (opts.fableOnly ? 10 : 400), sumVmCost: () => 0 }
-  const d2 = assertPlanAvailable(plan, 'u1', { model: 'claude-fable-5', usageRepo: repo2 })
-  assert.equal(d2.ok, false)
-  assert.equal(d2.limit_type, 'plan_5h')
-  // 非 fable 模型:被 5h 拦下,不看 fable 窗口
-  const d3 = assertPlanAvailable(plan, 'u1', { model: 'claude-opus-5-5', usageRepo: repo2 })
-  assert.equal(d3.ok, false)
-  assert.equal(d3.limit_type, 'plan_5h')
-  // 5h/7d 都有余量、fable 剩一半:放行
-  const repo3 = { sumUserCost: (uid, since, opts = {}) => (opts.fableOnly ? 10 : 50), sumVmCost: () => 0 }
-  assert.equal(assertPlanAvailable(plan, 'u1', { model: 'claude-fable-5', usageRepo: repo3 }).ok, true)
-  // fable 打满、5h/7d 有余量:Fable 拒绝,其他模型照常
-  const repo4 = { sumUserCost: (uid, since, opts = {}) => (opts.fableOnly ? 19.9 : 50), sumVmCost: () => 0 }
-  assert.equal(assertPlanAvailable(plan, 'u1', { model: 'claude-fable-5', usageRepo: repo4 }).limit_type, 'plan_fable')
-  assert.equal(assertPlanAvailable(plan, 'u1', { model: 'claude-opus-5-5', usageRepo: repo4 }).ok, true)
-  // 状态视图:fable fixed 的用量来自 fableOnly 花费
-  const st = planWindowStatus(plan, 'fable', { userId: 'u1', usageRepo: repo2 })
+  assert.equal(d.limit_type, 'plan_7d', '7d 用满 Fable 也不能用')
+  assert.equal(gate(at(10, 970), 'claude-opus-5-5').limit_type, 'plan_5h')
+  // 状态视图:Fable 窗口只算 Fable(1 倍);5h 只算非 Fable;7d = 非 Fable + Fable × 3
+  const repo = at(10, 50)
+  const st = planWindowStatus(plan, 'fable', { userId: 'u1', usageRepo: repo })
   assert.equal(st.limit, 20)
   assert.equal(st.used, 10)
+  assert.equal(planWindowStatus(plan, '5h', { userId: 'u1', usageRepo: repo }).used, 50)
+  assert.equal(planWindowStatus(plan, '7d', { userId: 'u1', usageRepo: repo }).used, 80)
+  assert.equal(PLAN_FABLE_7D_WEIGHT, 3)
+})
+
+test('Fable 扣 7 天的倍数每个套餐自己设:默认 3,可改成别的、0 = 不扣 7 天;范围外报错', (t) => {
+  const s = store(t)
+  const base = { mode_5h: 'fixed', limit_5h: 100, mode_7d: 'fixed', limit_7d: 1000, mode_fable: 'fixed', limit_fable: 500 }
+  const dflt = s.create({ name: '默认倍数', ...base })
+  assert.equal(dflt.fable_7d_weight, 3)
+  const two = s.create({ name: '两倍', ...base, fable_7d_weight: 2 })
+  assert.equal(two.fable_7d_weight, 2)
+  assert.equal(s.get(two.id).fable_7d_weight, 2, '存进数据库再读出来')
+  const repo = splitCost(100, 50)
+  const used7d = (plan) => planWindowStatus(plan, '7d', { userId: 'u1', usageRepo: repo }).used
+  assert.equal(used7d(dflt), 350)
+  assert.equal(used7d(two), 250)
+  // 改成 1.5 倍、0 倍(Fable 不扣 7 天)
+  assert.equal(used7d(s.update(two.id, { fable_7d_weight: 1.5 })), 200)
+  const zero = s.update(two.id, { fable_7d_weight: 0 })
+  assert.equal(zero.fable_7d_weight, 0)
+  assert.equal(used7d(zero), 50)
+  // 倍数 0:7d 只看非 Fable,Fable 照样受 Fable 额度限制
+  const full7d = splitCost(100, 1000)
+  assert.equal(assertPlanAvailable(zero, 'u1', { model: 'claude-fable-5', usageRepo: full7d }).limit_type, 'plan_7d', '7d 用满所有模型都停')
+  assert.equal(assertPlanAvailable(zero, 'u1', { model: 'claude-fable-5', usageRepo: splitCost(100, 900) }).ok, true)
+  // 只改别的字段不动倍数
+  assert.equal(s.update(two.id, { notes: 'x' }).fable_7d_weight, 0)
+  // 范围外 / 非数字报错,不静默改成默认
+  assert.throws(() => s.update(two.id, { fable_7d_weight: -1 }), /0 到 100/)
+  assert.throws(() => s.update(two.id, { fable_7d_weight: 101 }), /0 到 100/)
+  assert.throws(() => s.create({ name: '坏倍数', ...base, fable_7d_weight: 'abc' }), /0 到 100/)
+  // 两位小数
+  assert.equal(s.update(two.id, { fable_7d_weight: 2.345 }).fable_7d_weight, 2.35)
 })
 
 test('fable fixed 0 = 套餐不含 Fable:Fable 请求排到含 Fable 的套餐,都不含时拒绝;5h/7d 仍要求 > 0', (t) => {
@@ -440,7 +484,7 @@ test('fable fixed 0 = 套餐不含 Fable:Fable 请求排到含 Fable 的套餐,�
   assert.equal(d2.ok, true)
   assert.equal(d2.plan.id, withFable.id)
   // 含 Fable 的套餐也用满:报「额度不足」,不是排在前面的「不含 Fable」
-  const full = { sumUserCost: (uid, since, opts = {}) => (opts.fableOnly ? 20 : 0), sumVmCost: () => 0 }
+  const full = splitCost(20, 0)
   const d3 = assertPlanAvailable([noFable, withFable], 'u1', { model: 'claude-fable-5-2', usageRepo: full })
   assert.equal(d3.ok, false)
   assert.equal(d3.message, '当前额度不足')
@@ -500,7 +544,7 @@ test('密钥绑定套餐:只消耗所选套餐,仍按用户的套餐顺序依次
   assert.deepEqual(plansForKey(mine, ['gone']), [])
 })
 
-test('Fable 是 5h/7d 的子额度:Fable 花费计入 5h/7d、也开启 5h/7d 计时;Fable 走额外用量的独立预算除外', (t) => {
+test('真实日志:Fable 扣 Fable(1 倍)+ 7d(3 倍)、不扣 5h;Fable 窗口和 7d 同一个刷新时间(没用过 Fable 也一样)', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-plans-fable-'))
   const db = createDatabase({ dbPath: path.join(dir, 'plans.db') })
   t.after(() => db.close?.())
@@ -508,7 +552,7 @@ test('Fable 是 5h/7d 的子额度:Fable 花费计入 5h/7d、也开启 5h/7d �
   const logs = new UsageLogsRepo(db)
   const withFable = s.create({ name: 'F', mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 100, mode_fable: 'fixed', limit_fable: 50 })
   const noFable = s.create({ name: 'N', mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 100 })
-  // Fable 对齐到一个走额外用量(usage credits)的号:那里的 Fable 不占 5h/7d
+  // Fable 对齐到走额外用量(usage credits)的号:也一样按 Fable + 7d×3 扣
   const credits = {
     account_id: 'acc-credits',
     vm_id: 'vm-c',
@@ -517,6 +561,7 @@ test('Fable 是 5h/7d 的子额度:Fable 花费计入 5h/7d、也开启 5h/7d �
   }
   const accountsRepo = { get: (id) => (id === credits.account_id ? credits : null), list: () => [credits] }
   const separate = s.create({ name: 'S', mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 100, mode_fable: 'auto', account_id_fable: credits.account_id })
+  const idleFable = s.create({ name: 'I', mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 100, mode_fable: 'fixed', limit_fable: 50 })
   const now = Date.now()
   const row = (id, planId, model, cost, agoMin) =>
     logs.insertSummary({
@@ -537,31 +582,39 @@ test('Fable 是 5h/7d 的子额度:Fable 花费计入 5h/7d、也开启 5h/7d �
   row('o2', noFable.id, 'claude-opus-5-5', 2, 30)
   row('f3', separate.id, 'claude-fable-5-2', 9, 60)
   row('o3', separate.id, 'claude-opus-5-5', 2, 30)
+  // 只用过 opus 的套餐(两天前开的 7d 窗口)
+  row('o4', idleFable.id, 'claude-opus-5-5', 2, 2 * 24 * 60)
   const deps = { userId: 'u1', usageRepo: logs, plansRepo: s, accountsRepo, now }
+  const iso = (agoMin) => Date.parse(new Date(now - agoMin * 60e3).toISOString())
 
-  const f5 = planWindowStatus(withFable, '5h', deps)
-  assert.equal(f5.used, 11, '5h 是全模型额度:fable 的 9 美元也计入')
-  assert.equal(Date.parse(f5.reset_at), Date.parse(new Date(now - 60 * 60e3).toISOString()) + 5 * 3600e3, '5h 计时从第一笔请求(fable)开始')
-  assert.equal(planWindowStatus(withFable, '7d', deps).used, 11)
-  assert.equal(planWindowStatus(withFable, 'fable', deps).used, 9, 'Fable 窗口只算 fable 花费')
-  // 5h 已用 11 / 10:Fable 和其他模型都拒绝(Fable 的余量不能绕过 5h/7d)
-  const fableGate = assertPlanAvailable(withFable, 'u1', { model: 'claude-fable-5-2', usageRepo: logs, plansRepo: s, accountsRepo, now })
-  assert.equal(fableGate.ok, false)
-  assert.equal(fableGate.limit_type, 'plan_5h')
-  assert.equal(assertPlanAvailable(withFable, 'u1', { model: 'claude-opus-5-5', usageRepo: logs, plansRepo: s, accountsRepo, now }).ok, false)
+  for (const plan of [withFable, separate]) {
+    const f5 = planWindowStatus(plan, '5h', deps)
+    assert.equal(f5.used, 2, `${plan.name}: 5h 不扣 Fable`)
+    assert.equal(Date.parse(f5.reset_at), iso(30) + 5 * 3600e3, `${plan.name}: 5h 由非 Fable 请求开窗`)
+    const f7 = planWindowStatus(plan, '7d', deps)
+    assert.equal(f7.used, 2 + 27, `${plan.name}: 7d = 2 + 9×3`)
+    assert.equal(Date.parse(f7.reset_at), iso(60) + 7 * 864e5, `${plan.name}: 7d 由第一笔请求(Fable)开窗`)
+    const ff = planWindowStatus(plan, 'fable', deps)
+    assert.equal(ff.used, 9, `${plan.name}: Fable 窗口按 1 倍`)
+    assert.equal(ff.reset_at, f7.reset_at, `${plan.name}: Fable 和 7d 同一个刷新时间`)
+  }
+  // 没配 Fable 窗口:Fable 一样不扣 5h、按 3 倍扣 7d
+  assert.equal(planWindowStatus(noFable, '5h', deps).used, 2)
+  assert.equal(planWindowStatus(noFable, '7d', deps).used, 29)
+  // 5h 已用 2/10 但 Fable 不看 5h;7d 29/100 有余量 → Fable 放行
+  assert.equal(assertPlanAvailable(withFable, 'u1', { model: 'claude-fable-5-2', usageRepo: logs, plansRepo: s, accountsRepo, now }).ok, true)
 
-  const n5 = planWindowStatus(noFable, '5h', deps)
-  assert.equal(n5.used, 11, '没配 Fable 窗口:fable 计入 5h/7d')
-  assert.equal(assertPlanAvailable(noFable, 'u1', { model: 'claude-opus-5-5', usageRepo: logs, plansRepo: s, now }).ok, false)
+  // 没用过 Fable:Fable 窗口照样显示 7d 的刷新时间,已用 0
+  const i7 = planWindowStatus(idleFable, '7d', deps)
+  const iF = planWindowStatus(idleFable, 'fable', deps)
+  assert.equal(iF.used, 0)
+  assert.equal(iF.idle, undefined)
+  assert.equal(iF.reset_at, i7.reset_at)
+  assert.equal(Date.parse(iF.reset_at), iso(2 * 24 * 60) + 7 * 864e5)
+  // 5h:两天前那笔早过了 5 小时,现在没有进行中的 5h 窗口
+  assert.equal(planWindowStatus(idleFable, '5h', deps).idle, true)
 
-  // Fable 走额外用量:不占 5h/7d,也不开启 5h/7d 计时;Fable 请求只看 Fable 窗口
-  const s5 = planWindowStatus(separate, '5h', deps)
-  assert.equal(s5.used, 2)
-  assert.equal(Date.parse(s5.reset_at), Date.parse(new Date(now - 30 * 60e3).toISOString()) + 5 * 3600e3)
-  assert.equal(assertPlanAvailable(separate, 'u1', { model: 'claude-fable-5-2', usageRepo: logs, plansRepo: s, accountsRepo, now }).ok, true)
-
-  // 推算总额同一口径:没有 Fable 周额度的号(Fable 走额外用量)5h/7d 不计 fable 花费,
-  // 有 Fable 周额度的号(Team 高级)计入
+  // 推算账号总额的口径不变:没有 Fable 周额度的号 5h/7d 不计 fable 花费,有的计入
   const spend = logs.listVmSpendRows('vm-02', new Date(now - 3 * 3600e3).toISOString())
   assert.deepEqual(spend.map((r) => r.cost).sort(), [2, 2, 2])
   const all = logs.listVmSpendRows('vm-02', new Date(now - 3 * 3600e3).toISOString(), { fable: 'include' })

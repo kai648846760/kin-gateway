@@ -416,16 +416,23 @@ export class UsageLogsRepo {
    * USD 花费聚合(套餐门控用):该用户 since 以来的 total_cost 之和。
    * opts.planId:只统计归属到该套餐的请求(多套餐排队);opts.fableOnly:只统计
    * claude-fable* 模型(fable 独立额度);opts.excludeFable:不含 fable 模型
-   * (套餐配了 Fable 窗口时,5h/7d 预算不承担 fable 花费)。
+   * (5h 预算不承担 fable 花费);opts.fableWeight:fable 模型的花费乘以这个倍数再加总
+   * (7d 预算 = 非 fable + fable × 倍数),一条查询算完。
    */
-  sumUserCost(userId, sinceIso, { planId = null, fableOnly = false, excludeFable = false } = {}) {
+  sumUserCost(userId, sinceIso, { planId = null, fableOnly = false, excludeFable = false, fableWeight = null } = {}) {
     const conds = ['user_id = ?', 'created_at >= ?']
     const args = [String(userId || ''), String(sinceIso || '')]
     if (planId) { conds.push('plan_id = ?'); args.push(String(planId)) }
     if (fableOnly) conds.push("lower(model) LIKE 'claude-fable%'")
     else if (excludeFable) conds.push("lower(COALESCE(model, '')) NOT LIKE 'claude-fable%'")
+    const weight = Number(fableWeight)
+    // 倍数是代码里的常量,校验成有限正数后直接写进 SQL(两种数据库的参数类型推断不用操心)。
+    const cost =
+      !fableOnly && !excludeFable && Number.isFinite(weight) && weight > 0 && weight !== 1
+        ? `COALESCE(total_cost, 0) * CASE WHEN lower(COALESCE(model, '')) LIKE 'claude-fable%' THEN ${weight} ELSE 1 END`
+        : 'COALESCE(total_cost, 0)'
     const row = this.db
-      .prepare(`SELECT COALESCE(SUM(COALESCE(total_cost, 0)), 0) AS s FROM usage_logs WHERE ${conds.join(' AND ')}`)
+      .prepare(`SELECT COALESCE(SUM(${cost}), 0) AS s FROM usage_logs WHERE ${conds.join(' AND ')}`)
       .get(...args)
     return Number(row?.s) || 0
   }

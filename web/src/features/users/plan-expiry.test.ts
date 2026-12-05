@@ -31,7 +31,7 @@ describe('plan expiry in Beijing calendar days', () => {
       '今天到期(2026-11-28)'
     )
     expect(planExpiryLabel('2026-11-27T15:59:59.000Z', NOW)).toBe(
-      '已到期(2026-11-27)'
+      '已过期(2026-11-27)'
     )
     expect(planExpiryLabel(null, NOW)).toBe('永久')
   })

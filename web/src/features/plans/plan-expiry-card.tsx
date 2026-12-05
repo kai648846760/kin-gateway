@@ -19,7 +19,7 @@ export function PlanExpiryBadge({ className }: { className?: string }) {
       ? 'border-[color:var(--status-warn)]/40 bg-[color:var(--status-warn)]/10 text-[color:var(--status-warn)]'
       : 'border-border bg-muted/40 text-muted-foreground'
   const label = expiry.expired
-    ? '套餐已到期'
+    ? '套餐已过期'
     : !expiry.next_expiry
       ? '套餐永久有效'
       : (() => {
@@ -38,12 +38,12 @@ export function PlanExpiryBadge({ className }: { className?: string }) {
   const allPlans = expiry.items
     .map((p) =>
       p.expired
-        ? `${p.name}:已到期(${planExpiryDate(p.expires_at)})`
+        ? `${p.name}:已过期(${planExpiryDate(p.expires_at)})`
         : `${p.name}:${p.expires_at ? `${planExpiryDate(p.expires_at)} 到期` : '永久'}`
     )
     .join('\n')
   const title = expiry.expired
-    ? `套餐已到期,请求会被拒绝,请联系管理员续期。\n${allPlans}`
+    ? `套餐已过期,所有 API Key 暂不可用,请联系管理员续期。\n${allPlans}`
     : expiry.next_expiry
       ? `${expiry.items.length > 1 ? `共 ${expiry.items.length} 个套餐,最早到期的是「${expiry.next_expiry.name}」` : `套餐「${expiry.next_expiry.name}」`}将于 ${planExpiryDate(expiry.next_expiry.expires_at)} 到期(北京时间)。\n${allPlans}`
       : '名下套餐没有到期时间。\n' + allPlans
@@ -82,7 +82,7 @@ export function PlanExpiryLine({
   const day = planExpiryDate(expiresAt)
   const left = days ?? planDaysLeft(expiresAt)
   const text = expired
-    ? `已到期(${day}),不再使用`
+    ? `已过期(${day}),不再使用`
     : left <= 0
       ? `今天到期(${day})`
       : `${day} 到期 · 还剩 ${left} 天`

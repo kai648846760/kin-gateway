@@ -79,7 +79,7 @@ import { ApiScheduler } from './lib/pool/api-scheduler.mjs'
 import { apiScheduleScope, resolveInferenceBackend } from './lib/pool/api-protocol.mjs'
 import { bootApiKernel, apiKernelSnapshot } from './lib/transport/api-kernel-client.mjs'
 import { PanelUserStore } from './lib/admin/panel-users.mjs'
-import { PlanStore, assertPlanAvailable, makePlanGateErrorBody, planExpiryNotifyMessage, plansForKey } from './lib/admin/plans.mjs'
+import { PlanStore, planExpiryNotifyMessage, userPlanGate } from './lib/admin/plans.mjs'
 import { RequestLogStore } from './lib/admin/request-log.mjs'
 import {
   bindVmProxy,
@@ -873,7 +873,7 @@ async function sendPlanExpiryReport({ force = false } = {}) {
   const result = await dispatchNotify(notify, message)
   return { ok: result.ok, users: report.length, results: result.results }
 }
-/** 到期套餐自动回收(60s,随校准循环);回收后用户名下没有套餐的,请求按「套餐已到期」拦截。 */
+/** 到期套餐自动回收(60s,随校准循环);回收后用户名下没有套餐的,请求按「套餐已过期」拦截。 */
 function reclaimExpiredPlansTick() {
   try {
     const out = plansStore.reclaimExpiredPlans()
@@ -1226,35 +1226,12 @@ const handleKeyLogs = createKeyLogsHandler({
  * 顺序排队,第一个适用窗口有剩余的套餐归属本次请求;全部打满返回 402 错误体。
  */
 function planQuotaGate(userId, model, keyRecord = null) {
-  const all = plansStore.listUserPlans(userId, { includeExpired: true })
-  let plans = all.filter((plan) => !plan.expired)
-  const bound = parseKeyPlanIds(keyRecord?.plan_ids)
-  // Plans were assigned but every one has expired (or was already reclaimed by the
-  // expiry sweep): no quota, not unlimited.
-  if ((all.length && !plans.length) || (!all.length && plansStore.isPlanLapsed(userId))) {
-    const gate = makePlanGateErrorBody({ message: '套餐已到期', limit_type: 'plan_expired', mode: null, remaining: 0 })
-    return { ok: false, status: gate.status, body: gate.body, message: '套餐已到期', limit_type: 'plan_expired' }
-  }
-  // No plans = unlimited, but only for a key that is not tied to plans: a key
-  // bound to plans the user no longer has must not gain access when the last
-  // plan is taken away (it already gets plan_unbound while any other plan remains).
-  if (!plans.length && !bound.length) return { ok: true, plan: null }
-  // A key bound to some of the user's plans draws only on those, still in the
-  // user's order (one plan per request, so nothing is charged twice).
-  plans = plansForKey(plans, bound)
-  if (!plans.length) {
-    const gate = makePlanGateErrorBody({ message: '当前额度不足', limit_type: 'plan_unbound', mode: null, remaining: 0 })
-    return { ok: false, status: gate.status, body: gate.body, message: '当前额度不足', limit_type: 'plan_unbound' }
-  }
-  const decision = assertPlanAvailable(plans, userId, {
+  return userPlanGate(plansStore, userId, {
     model,
+    keyPlanIds: parseKeyPlanIds(keyRecord?.plan_ids),
     usageRepo: requestLog.repo,
     accountsRepo: accountQuota.repo,
-    plansRepo: plansStore,
   })
-  if (decision.ok) return decision
-  const gate = makePlanGateErrorBody(decision)
-  return { ok: false, status: gate.status, body: gate.body, message: decision.message, limit_type: decision.limit_type }
 }
 /**
  * 套餐 auto 窗口校准循环(60s):记录被对齐账号的官方用量读数并重算总额。2.0 下

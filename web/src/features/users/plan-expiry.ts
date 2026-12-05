@@ -61,7 +61,7 @@ export function planExpiryLabel(
   const t = Date.parse(iso)
   if (!Number.isFinite(t)) return '永久'
   const day = planExpiryDate(iso)
-  if (t <= now) return `已到期(${day})`
+  if (t <= now) return `已过期(${day})`
   const days = planDaysLeft(iso, now)
   return days <= 0 ? `今天到期(${day})` : `剩 ${days} 天 · ${day} 到期`
 }

@@ -9,12 +9,19 @@
  *     (按那个账号自己的读数推算),升级时迁移成该账号的类型。
  *     每位成员在这个美元预算内各自计花费;总额不足 $5 或还没推算出来按 $5。
  * 任一窗口剩余不足 1% 即拒绝请求(“当前额度不足”)。
+ *
+ * 扣额度的规则(2.1.64,运营定):
+ *   非 Fable 模型 —— 扣 5h + 7d,门控只看 5h / 7d(Fable 用满不影响);
+ *   Fable 模型    —— 扣 Fable(1 倍)+ 7d(按 Fable 花费的 fable_7d_weight 倍,每个套餐自己设,默认 3),
+ *                   不扣 5h;
+ *                   门控看 Fable / 7d。7d 用满所有模型都不能用,Fable 用满只停 Fable。
+ *   Fable 窗口和 7d 窗口同一个起点、同一个刷新时间(没用过 Fable 也一样)。
  */
 
 import crypto from 'node:crypto'
 import { resolveStoreDb } from '../db/database.mjs'
-import { PlansRepo } from '../db/repos/plans-repo.mjs'
-import { WINDOW_5H_MS, WINDOW_7D_MS, WINDOW_FABLE_MS, parseResetMs } from '../pool/quota-window.mjs'
+import { DEFAULT_FABLE_7D_WEIGHT, PlansRepo, fableWeightOf } from '../db/repos/plans-repo.mjs'
+import { WINDOW_5H_MS, WINDOW_7D_MS, parseResetMs } from '../pool/quota-window.mjs'
 import { PlanCalibration, accountWindowNow, hasWeeklyFable, normUtil } from './plan-calibration.mjs'
 import { PLAN_TYPE_LABELS } from '../pool/quota-tiers.mjs'
 
@@ -30,16 +37,62 @@ export function planTypeLabel(type) {
 }
 
 export const PLAN_MODES = ['fixed', 'auto']
-// fable 模式额外支持的第三窗口;'off' = 未配置,fable 模型请求回退 5h/7d 门控。
+// fable 模式额外支持的第三窗口;'off' = 未配置,fable 模型请求只看 7d。
 export const PLAN_FABLE_MODES = ['off', 'fixed', 'auto']
 export const PLAN_WINDOWS = ['5h', '7d', 'fable']
 // Fable(usage-credits)模型按官方命名族识别。
 export function isFableModel(model) {
   return /^claude-fable\b/i.test(String(model || '').toLowerCase())
 }
-function windowMs(key, { weeklyFable = false } = {}) {
-  if (key === 'fable') return weeklyFable ? WINDOW_7D_MS : WINDOW_FABLE_MS
-  return key === '7d' ? WINDOW_7D_MS : WINDOW_5H_MS
+// Fable 窗口跟着 7d 窗口走,长度也是 7 天。
+function windowMs(key) {
+  return key === '5h' ? WINDOW_5H_MS : WINDOW_7D_MS
+}
+
+/**
+ * 同一个套餐可以给同一个用户绑多份(slot = 第几份,1 起),每份各自到期、各自的额度。
+ * 归属键(binding):第 1 份 = 套餐 id,第 n 份 = 「套餐 id#n」。请求花费
+ * (usage_logs.plan_id)和用户窗口(plan_user_windows.plan_id)都按归属键分开记,
+ * 所以第 1 份和以前的数据完全一样。管理端和接口里用户的套餐列表也用归属键标识每一份。
+ */
+export const PLAN_SLOT_MAX = 10
+export function planBindingKey(planId, slot = 1) {
+  const n = Math.trunc(Number(slot)) || 1
+  return n > 1 ? `${planId}#${n}` : String(planId || '')
+}
+/** 「套餐 id」/「套餐 id#n」→ { plan_id, slot, binding };格式不对返回 null。 */
+export function parsePlanBindingKey(key) {
+  const raw = String(key ?? '').trim()
+  if (!raw) return null
+  const m = /^(.+?)#(\d{1,3})$/.exec(raw)
+  if (!m) return raw.includes('#') ? null : { plan_id: raw, slot: 1, binding: raw }
+  const slot = Number(m[2])
+  if (!(slot >= 1 && slot <= PLAN_SLOT_MAX)) return null
+  return { plan_id: m[1], slot, binding: planBindingKey(m[1], slot) }
+}
+/** 给人看的名字:第 2 份起加「· 第 n 份」。 */
+export function planSlotName(name, slot = 1) {
+  const n = Math.trunc(Number(slot)) || 1
+  return n > 1 ? `${name} · 第 ${n} 份` : String(name ?? '')
+}
+/** 一个套餐条目的花费归属键:用户名下的条目带 binding,普通套餐对象就是 id。 */
+export function planAttributionKey(plan) {
+  return plan?.binding || plan?.id || null
+}
+/** Fable 花费在 7d 额度里按几倍扣:套餐没设时的默认值(套餐的 fable_7d_weight 可改,0–100)。 */
+export const PLAN_FABLE_7D_WEIGHT = DEFAULT_FABLE_7D_WEIGHT
+export { fableWeightOf }
+
+/** 管理员填的倍数:0–100(0 = Fable 不扣 7 天),两位小数;不合法报错,不静默改成默认值。 */
+function fableWeightInput(value) {
+  if (value === null || value === undefined || value === '') return DEFAULT_FABLE_7D_WEIGHT
+  const n = Number(value)
+  if (!Number.isFinite(n) || n < 0 || n > 100) {
+    const err = new Error('Fable 扣 7 天额度的倍数需在 0 到 100 之间')
+    err.code = 'invalid_fable_weight'
+    throw err
+  }
+  return Math.round(n * 100) / 100
 }
 export const PLAN_LOW_RATIO = 0.01 // 剩余低于 1% 直接拒绝
 /**
@@ -181,11 +234,11 @@ export class PlanStore {
    * 规则同官方 5 小时会话:用户在本套餐下第一笔有花费的请求开启窗口,窗口到期后
    * 下一笔请求再开启新窗口。起点由 usage_logs 推导,缓存在 plan_user_windows。
    */
-  userWindowStart(userId, planId, key, { usageRepo, now = Date.now(), excludeFable = false, weeklyFable = false } = {}) {
+  userWindowStart(userId, planId, key, { usageRepo, now = Date.now(), excludeFable = false } = {}) {
     const uid = String(userId || '')
     const pid = String(planId || '')
     if (!uid || !pid || typeof usageRepo?.firstUserPlanCostMs !== 'function') return null
-    const ms = windowMs(key, { weeklyFable })
+    const ms = windowMs(key)
     const row = this.db
       .prepare('SELECT started_at FROM plan_user_windows WHERE user_id = ? AND plan_id = ? AND window_key = ?')
       .get(uid, pid, key)
@@ -265,7 +318,7 @@ export class PlanStore {
     return this.repo.getById(id)
   }
 
-  create({ name, notes = '', mode_5h = 'fixed', limit_5h = 0, account_id_5h = '', mode_7d = 'fixed', limit_7d = 0, account_id_7d = '', mode_fable = 'off', limit_fable = 0, account_id_fable = '' } = {}) {
+  create({ name, notes = '', mode_5h = 'fixed', limit_5h = 0, account_id_5h = '', mode_7d = 'fixed', limit_7d = 0, account_id_7d = '', mode_fable = 'off', limit_fable = 0, account_id_fable = '', fable_7d_weight = DEFAULT_FABLE_7D_WEIGHT } = {}) {
     const clean = assertPlanName(name)
     if (this.repo.getByName(clean)) {
       const err = new Error('套餐名称已存在')
@@ -285,6 +338,7 @@ export class PlanStore {
       mode_fable: fableModeOf(mode_fable),
       limit_fable: clampLimit(limit_fable),
       account_id_fable: accountIdOf(account_id_fable),
+      fable_7d_weight: fableWeightInput(fable_7d_weight),
       created_at: nowIso(),
       updated_at: nowIso(),
     }
@@ -307,6 +361,7 @@ export class PlanStore {
       next.name = clean
     }
     if (patch.notes != null) next.notes = String(patch.notes || '').slice(0, 500)
+    if (patch.fable_7d_weight !== undefined) next.fable_7d_weight = fableWeightInput(patch.fable_7d_weight)
     for (const k of ['5h', '7d', 'fable']) {
       const modeKey = `mode_${k}`
       const limitKey = `limit_${k}`
@@ -330,7 +385,19 @@ export class PlanStore {
       .filter((r) => includeExpired || !r.expired)
       .map((r) => {
         const plan = this.get(r.plan_id)
-        return plan ? { ...plan, expires_at: r.expires_at, expired: r.expired, days_left: r.days_left } : null
+        if (!plan) return null
+        // id 仍是套餐 id(Key 绑定套餐按它筛,两份都算);binding 是这一份的归属键;
+        // name 第 2 份起带「· 第 n 份」,base_name 是套餐本名。
+        return {
+          ...plan,
+          base_name: plan.name,
+          name: planSlotName(plan.name, r.slot),
+          slot: r.slot,
+          binding: r.binding,
+          expires_at: r.expires_at,
+          expired: r.expired,
+          days_left: r.days_left,
+        }
       })
       .filter(Boolean)
     if (!includeStatus) return plans
@@ -342,16 +409,22 @@ export class PlanStore {
     }))
   }
 
-  /** 用户的套餐绑定行:{ plan_id, position, expires_at, expired, days_left(北京日历日之差) }。 */
+  /**
+   * 用户的套餐绑定行:{ plan_id, slot, binding, position, expires_at, expired,
+   * days_left(北京日历日之差) }。
+   */
   userPlanRows(userId, { now = Date.now() } = {}) {
     return this.db
-      .prepare('SELECT plan_id, position, expires_at FROM user_plans WHERE user_id = ? ORDER BY position, plan_id')
+      .prepare('SELECT plan_id, slot, position, expires_at FROM user_plans WHERE user_id = ? ORDER BY position, plan_id, slot')
       .all(String(userId || ''))
       .map((r) => {
         const exp = r.expires_at ? Date.parse(r.expires_at) : NaN
         const has = Number.isFinite(exp)
+        const slot = Math.trunc(Number(r.slot)) || 1
         return {
           plan_id: r.plan_id,
+          slot,
+          binding: planBindingKey(r.plan_id, slot),
           position: Number(r.position) || 0,
           expires_at: has ? new Date(exp).toISOString() : null,
           expired: has && exp <= now,
@@ -361,15 +434,31 @@ export class PlanStore {
   }
 
   /**
-   * 覆盖式绑定用户套餐列表;非法/已删除的套餐 id 忽略。
-   * expires:{ [planId]: ISO 时间 | null(永久) };没给的套餐保留原到期时间(新绑定 = 永久)。
+   * 覆盖式绑定用户套餐列表,按给的顺序排队。每项是归属键:「套餐 id」= 第 1 份,
+   * 「套餐 id#n」= 第 n 份(同一个套餐绑多份);非法/已删除的套餐忽略,重复的只留第一个。
+   * expires:{ [归属键]: ISO 时间 | null(永久) };没给的保留原到期时间(新绑定 = 永久)。
+   * 返回实际绑上的归属键。
    */
   setUserPlans(userId, ids, { expires, clearLapse = false } = {}) {
     const uid = String(userId || '')
-    const clean = [...new Set((Array.isArray(ids) ? ids : []).map((v) => String(v || '').trim()).filter(Boolean))]
-    const valid = clean.filter((id) => !!this.get(id))
-    const previous = new Map(this.userPlanRows(uid).map((r) => [r.plan_id, r.expires_at]))
-    const given = expires && typeof expires === 'object' && !Array.isArray(expires) ? expires : {}
+    const seen = new Set()
+    const entries = []
+    for (const raw of Array.isArray(ids) ? ids : []) {
+      const parsed = parsePlanBindingKey(raw)
+      if (!parsed || seen.has(parsed.binding) || !this.get(parsed.plan_id)) continue
+      seen.add(parsed.binding)
+      entries.push(parsed)
+    }
+    const valid = entries.map((e) => e.binding)
+    const previous = new Map(this.userPlanRows(uid).map((r) => [r.binding, r.expires_at]))
+    // 「套餐 id#1」和「套餐 id」是同一份。
+    const given = {}
+    if (expires && typeof expires === 'object' && !Array.isArray(expires)) {
+      for (const [k, v] of Object.entries(expires)) {
+        const parsed = parsePlanBindingKey(k)
+        if (parsed) given[parsed.binding] = v
+      }
+    }
     const expiryOf = (id) => {
       if (!Object.hasOwn(given, id)) return previous.get(id) ?? null
       const raw = given[id]
@@ -382,24 +471,63 @@ export class PlanStore {
       }
       return new Date(t).toISOString()
     }
-    const rows = valid.map((id) => [id, expiryOf(id)])
+    const rows = entries.map((e) => [e, expiryOf(e.binding)])
+    const now = Date.now()
+    const before = this.userPlanRows(uid, { now })
     const del = this.db.prepare('DELETE FROM user_plans WHERE user_id = ?')
-    const ins = this.db.prepare('INSERT INTO user_plans (user_id, plan_id, position, expires_at) VALUES (?, ?, ?, ?)')
+    const ins = this.db.prepare('INSERT INTO user_plans (user_id, plan_id, slot, position, expires_at) VALUES (?, ?, ?, ?, ?)')
     del.run(uid)
-    rows.forEach(([id, exp], i) => ins.run(uid, id, i, exp))
+    rows.forEach(([e, exp], i) => ins.run(uid, e.plan_id, e.slot, i, exp))
     // 重新分配了套餐(或管理员明确改为不限额)才解除到期拦截;只改别的字段、套餐仍为空时保持拦截。
-    if (valid.length || clearLapse) this.clearPlanLapse(uid)
+    if (valid.length || clearLapse) {
+      this.clearPlanLapse(uid)
+    } else {
+      // 把已过期的套餐取消勾选、名下一个不剩:等同到期回收,继续拦截 —— 不能因此变成不限额。
+      const dropped = before.filter((r) => r.expired)
+      if (dropped.length) {
+        this.recordPlanLapse(
+          uid,
+          dropped.map((r) => this.lapseEntry(r)),
+          now,
+        )
+      }
+    }
     return valid
+  }
+
+  /** 回收记录里的一条:{ plan_id, slot, name(第 2 份起带「· 第 n 份」), expires_at }。 */
+  lapseEntry(row) {
+    const slot = Math.trunc(Number(row.slot)) || 1
+    const exp = Date.parse(row.expires_at)
+    return {
+      plan_id: row.plan_id,
+      slot,
+      name: planSlotName(this.get(row.plan_id)?.name || row.plan_id, slot),
+      expires_at: Number.isFinite(exp) ? new Date(exp).toISOString() : null,
+    }
+  }
+
+  /** 写到期回收记录(和已有记录合并,同一份套餐只留最新一条,最多 20 条)。 */
+  recordPlanLapse(userId, reclaimed, now = Date.now()) {
+    const uid = String(userId || '')
+    const prev = this.planLapse(uid)
+    const keyOf = (p) => planBindingKey(p.plan_id, p.slot)
+    const merged = [...(prev?.plans || []).filter((p) => !reclaimed.some((x) => keyOf(x) === keyOf(p))), ...reclaimed]
+    this.db
+      .prepare(
+        `INSERT INTO user_plan_lapses (user_id, plans, reclaimed_at) VALUES (?, ?, ?)
+         ON CONFLICT (user_id) DO UPDATE SET plans = excluded.plans, reclaimed_at = excluded.reclaimed_at`,
+      )
+      .run(uid, JSON.stringify(merged.slice(-20)), new Date(now).toISOString())
   }
 
   /**
    * 回收到期套餐:删掉 expires_at 已过的绑定行,写回收记录。返回 [{ user_id, plans, blocked }],
-   * blocked = 回收后用户名下已没有套餐(之后的请求按「套餐已到期」拦截)。
+   * blocked = 回收后用户名下已没有套餐(之后的请求按「套餐已过期」拦截,用户所有 Key 都不能用)。
    */
   reclaimExpiredPlans({ now = Date.now() } = {}) {
-    const nowIso = new Date(now).toISOString()
     const rows = this.db
-      .prepare('SELECT user_id, plan_id, expires_at FROM user_plans WHERE expires_at IS NOT NULL ORDER BY user_id, position')
+      .prepare('SELECT user_id, plan_id, slot, expires_at FROM user_plans WHERE expires_at IS NOT NULL ORDER BY user_id, position')
       .all()
       .filter((r) => {
         const t = Date.parse(r.expires_at)
@@ -411,23 +539,12 @@ export class PlanStore {
       if (!byUser.has(r.user_id)) byUser.set(r.user_id, [])
       byUser.get(r.user_id).push(r)
     }
-    const del = this.db.prepare('DELETE FROM user_plans WHERE user_id = ? AND plan_id = ?')
+    const del = this.db.prepare('DELETE FROM user_plans WHERE user_id = ? AND plan_id = ? AND slot = ?')
     const out = []
     for (const [uid, list] of byUser) {
-      const reclaimed = list.map((r) => ({
-        plan_id: r.plan_id,
-        name: this.get(r.plan_id)?.name || r.plan_id,
-        expires_at: new Date(Date.parse(r.expires_at)).toISOString(),
-      }))
-      for (const r of list) del.run(uid, r.plan_id)
-      const prev = this.planLapse(uid)
-      const merged = [...(prev?.plans || []).filter((p) => !reclaimed.some((x) => x.plan_id === p.plan_id)), ...reclaimed]
-      this.db
-        .prepare(
-          `INSERT INTO user_plan_lapses (user_id, plans, reclaimed_at) VALUES (?, ?, ?)
-           ON CONFLICT (user_id) DO UPDATE SET plans = excluded.plans, reclaimed_at = excluded.reclaimed_at`,
-        )
-        .run(uid, JSON.stringify(merged.slice(-20)), nowIso)
+      const reclaimed = list.map((r) => this.lapseEntry(r))
+      for (const r of list) del.run(uid, r.plan_id, Math.trunc(Number(r.slot)) || 1)
+      this.recordPlanLapse(uid, reclaimed, now)
       const left = this.db.prepare('SELECT COUNT(*) AS n FROM user_plans WHERE user_id = ?').get(uid)
       out.push({ user_id: uid, plans: reclaimed, blocked: !(Number(left?.n) > 0) })
     }
@@ -466,7 +583,10 @@ export class PlanStore {
       const name = usernameOf(uid)
       if (!name) continue
       const plans = this.userPlanRows(uid, { now })
-        .map((r) => ({ ...r, name: this.get(r.plan_id)?.name || null }))
+        .map((r) => {
+          const base = this.get(r.plan_id)?.name
+          return { ...r, name: base ? planSlotName(base, r.slot) : null }
+        })
         .filter((r) => r.name)
       if (plans.length) out.push({ user_id: uid, username: name, plans })
     }
@@ -498,18 +618,21 @@ export class PlanStore {
     this.clearPlanLapse(userId)
   }
 
+  /** 绑了这个套餐的用户(绑了多份的只算一次)。 */
   assignedUserIds(planId) {
-    return this.db
-      .prepare('SELECT user_id FROM user_plans WHERE plan_id = ? ORDER BY position')
+    const ids = this.db
+      .prepare('SELECT user_id FROM user_plans WHERE plan_id = ? ORDER BY position, slot')
       .all(String(planId || ''))
       .map((r) => r.user_id)
+    return [...new Set(ids)]
   }
 
   remove(id) {
     const ok = this.repo.softDelete(id, nowIso())
     if (ok) {
       this.db.prepare('DELETE FROM user_plans WHERE plan_id = ?').run(String(id))
-      this.db.prepare('DELETE FROM plan_user_windows WHERE plan_id = ?').run(String(id))
+      // 每一份的窗口:第 1 份 = 套餐 id,第 n 份 = 套餐 id#n。
+      this.db.prepare('DELETE FROM plan_user_windows WHERE plan_id = ? OR plan_id LIKE ?').run(String(id), `${id}#%`)
     }
     return ok
   }
@@ -581,36 +704,35 @@ function fableCapUsd(fable) {
 /**
  * 用户自己的窗口:{ since, reset, idle }。有 plansRepo 时按用户在本套餐的使用计时
  * (idle = 没有进行中的窗口,已用按 0);没有时(单测/旧调用)退回滚动窗口。
+ *   5h    —— 只由非 Fable 请求开启(Fable 不扣 5h);
+ *   7d    —— 任何有花费的请求都开启(Fable 也扣 7d);
+ *   fable —— 就是 7d 窗口:同一个起点、同一个刷新时间,没用过 Fable 也一样。
  */
-/**
- * Fable 是不是独立预算(不占 5h/7d)。官方的 5 小时 / 7 天额度是全模型额度,Team 高级的
- * Fable 周额度是 7 天里的子额度:用 Fable 同时消耗 Fable 和 5h/7d。只有 Fable 走额外用量
- * (usage credits,按月计)的账号,Fable 不占 5h/7d —— 套餐的 Fable 窗口对齐到这种账号
- * (或这种账号类型)时才算独立。未配置 / 固定额度的 Fable 窗口都按子额度处理。
- * 推算总额时同一口径(plan-calibration:有 Fable 周额度的号 5h/7d 计入 fable 花费)。
- */
-function fableSeparateBudget(plan, { plansRepo = null, accountsRepo = null } = {}) {
-  if (fableModeOf(plan?.mode_fable) !== 'auto') return false
-  const target = alignTargetOf(plan?.account_id_fable)
-  if (target?.type) {
-    const members = plansRepo?.typeMembers?.(target.type, accountsRepo) || []
-    return members.length > 0 && !members.some(hasWeeklyFable)
-  }
-  const account = target?.account ? accountsRepo?.get?.(target.account) || null : null
-  return !!account && !hasWeeklyFable(account)
-}
-
-function userWindow(plan, key, { userId, usageRepo, plansRepo, now, weeklyFable = false, fableSeparate = false }) {
-  const ms = windowMs(key, { weeklyFable })
+function userWindow(plan, key, { userId, usageRepo, plansRepo, now }) {
+  const ms = windowMs(key)
   if (!userId) return { since: null, reset: null, idle: true }
   if (typeof plansRepo?.userWindowStart !== 'function' || typeof usageRepo?.firstUserPlanCostMs !== 'function') {
     return { since: new Date(now - ms).toISOString(), reset: null, idle: false }
   }
-  // Fable 是 5h/7d 的子额度时,Fable 请求也开启 5h/7d 计时。
-  const excludeFable = key !== 'fable' && fableSeparate
-  const start = plansRepo.userWindowStart(userId, plan?.id, key, { usageRepo, now, excludeFable, weeklyFable })
+  const timerKey = key === 'fable' ? '7d' : key
+  const start = plansRepo.userWindowStart(userId, planAttributionKey(plan), timerKey, { usageRepo, now, excludeFable: timerKey === '5h' })
   if (start == null) return { since: null, reset: null, idle: true }
   return { since: new Date(start).toISOString(), reset: new Date(start + ms).toISOString(), idle: false, startMs: start }
+}
+
+/**
+ * 窗口内归属本套餐的已扣金额(美元):5h 只算非 Fable;7d = 非 Fable + Fable × 套餐的倍数
+ * (倍数 0 = Fable 不扣 7d);Fable 只算 Fable。
+ */
+function windowSpendUsd(usageRepo, userId, sinceIso, planId, key, fableWeight = DEFAULT_FABLE_7D_WEIGHT) {
+  const weight = fableWeightOf(fableWeight)
+  const opts =
+    key === 'fable'
+      ? { fableOnly: true }
+      : key === '5h' || weight === 0
+        ? { excludeFable: true }
+        : { fableWeight: weight }
+  return Number(usageRepo?.sumUserCost?.(userId, sinceIso, { planId, ...opts })) || 0
 }
 
 /** 推算依据(管理员视图):正式/初步、累计跨度、期间花费、参与的窗口数与账号数。 */
@@ -663,7 +785,8 @@ function statusOf({ mode, state, usedUsd = null, cap = null, utilization = null,
  * 用户在某套餐某窗口的状态。窗口按**用户自己的使用**计时(第一笔有花费的请求开启,
  * 到期后下一笔请求再开启),reset_at 是用户自己的重置时间。总额:fixed = 美元上限;
  * auto = 对齐账号校准出的窗口总额(账号只决定总额,不决定用户的计时)。预算只统计
- * 归属到本套餐的花费(多套餐排队);fable 窗口只统计 claude-fable* 模型。
+ * 归属到本套餐的花费(多套餐排队);5h 不含 Fable,7d 含 Fable × 套餐的 fable_7d_weight,
+ * fable 窗口只统计 claude-fable* 模型、和 7d 同一个计时。
  * state:ok 正常(对齐账号的总额不足 $5 或还没推算出来时按 $5,floored=true)
  *   | unset 未配置 | missing 对齐账号失效 | fable_disabled 账号没开通 Fable 额度
  *   | none 套餐不含该额度(Fable 固定 0)。
@@ -680,17 +803,14 @@ export function planWindowStatus(plan, windowKey, { userId, usageRepo, accountsR
   const target = mode === 'auto' ? alignTargetOf(plan?.[`account_id_${key}`]) : null
   // 对齐套餐类型:同类当前的所有账号。
   const members = target?.type ? plansRepo?.typeMembers?.(target.type, accountsRepo) || [] : null
-  // Team 高级席位:有 Fable 7 天窗口 → 套餐的 Fable 窗口也按 7 天、按该窗口推算。
+  // Team 高级席位:有 Fable 7 天窗口 → 套餐的 Fable 总额按该窗口推算;没有的按官方额外用量。
   const fableAccount = key === 'fable' && target?.account ? accountsRepo?.get?.(target.account) || null : null
   const weeklyFable = key === 'fable' && (members ? members.some(hasWeeklyFable) : hasWeeklyFable(fableAccount))
-  const fableSeparate = key !== 'fable' && fableSeparateBudget(plan, { plansRepo, accountsRepo })
-  const win = userWindow(plan, key, { userId, usageRepo, plansRepo, now, weeklyFable, fableSeparate })
-  // 5h/7d 是全模型额度:Fable 花费照常计入(Fable 走额外用量的独立预算除外)。
-  const spendOpts = { planId: plan?.id || null, fableOnly: key === 'fable', excludeFable: fableSeparate }
+  const win = userWindow(plan, key, { userId, usageRepo, plansRepo, now })
   // 迁移结转:迁移前的花费由结转比例代表,只累加迁移之后的花费。
-  const carry = win.idle || !win.since ? null : plansRepo?.userWindowCarry?.(userId, plan?.id, key, win.startMs) || null
+  const carry = win.idle || !win.since ? null : plansRepo?.userWindowCarry?.(userId, planAttributionKey(plan), key, win.startMs) || null
   const spendSince = carry ? new Date(Math.max(Date.parse(win.since), carry.from)).toISOString() : win.since
-  const spentUsd = win.idle || !win.since ? 0 : Number(usageRepo?.sumUserCost?.(userId, spendSince, spendOpts)) || 0
+  const spentUsd = win.idle || !win.since ? 0 : windowSpendUsd(usageRepo, userId, spendSince, planAttributionKey(plan), key, plan?.fable_7d_weight)
   const ownFor = (cap) => {
     const carried = carry && cap > 0 ? carry.ratio * cap : 0
     return { usedUsd: spentUsd + carried, reset: win.reset, idle: win.idle && !!userId, carryRatio: carry && cap > 0 ? carry.ratio : 0 }
@@ -774,18 +894,24 @@ export function plansForKey(userPlans, keyPlanIds) {
 export function planExpirySummary(store, userId, { keyPlanIds = [], now = Date.now() } = {}) {
   if (!store || !userId) return null
   const rows = store.userPlanRows(userId, { now })
+  // Key 按套餐 id 绑定(同一个套餐的几份都算),筛完再把 id 换成每一份的归属键。
+  const perSlot = (p, slot) => ({ ...p, id: planBindingKey(p.id, slot), plan_id: p.id, slot })
   let items = plansForKey(
     rows
-      .map((r) => ({
-        id: r.plan_id,
-        name: store.get(r.plan_id)?.name || null,
-        expires_at: r.expires_at,
-        expired: r.expired,
-        days_left: r.days_left,
-      }))
+      .map((r) => {
+        const base = store.get(r.plan_id)?.name
+        return {
+          id: r.plan_id,
+          slot: r.slot,
+          name: base ? planSlotName(base, r.slot) : null,
+          expires_at: r.expires_at,
+          expired: r.expired,
+          days_left: r.days_left,
+        }
+      })
       .filter((p) => p.name),
     keyPlanIds,
-  )
+  ).map((p) => perSlot(p, p.slot))
   if (!rows.length) {
     if (!store.isPlanLapsed?.(userId)) return null
     items = plansForKey(
@@ -793,6 +919,7 @@ export function planExpirySummary(store, userId, { keyPlanIds = [], now = Date.n
         const exp = Date.parse(p.expires_at)
         return {
           id: p.plan_id || null,
+          slot: Math.trunc(Number(p.slot)) || 1,
           name: p.name,
           expires_at: Number.isFinite(exp) ? new Date(exp).toISOString() : null,
           expired: true,
@@ -800,7 +927,7 @@ export function planExpirySummary(store, userId, { keyPlanIds = [], now = Date.n
         }
       }),
       keyPlanIds,
-    )
+    ).map((p) => (p.id ? perSlot(p, p.slot) : p))
     return { items, expired: true, next_expiry: null }
   }
   const running = items.filter((p) => !p.expired)
@@ -815,9 +942,9 @@ export function planExpirySummary(store, userId, { keyPlanIds = [], now = Date.n
 
 /**
  * 多套餐排队门控:按绑定顺序找到第一个所有适用窗口剩余 ≥1% 的套餐并归属它;
- * 全部套餐打满才拒绝(报第一个套餐的拒绝原因)。fable 模型要过 Fable 窗口和 5h/7d
- * (Fable 是全模型额度的子额度;套餐未配置 fable 时只看 5h/7d;Fable 走额外用量的独立
- * 预算只看 Fable 窗口)。没有套餐不限。
+ * 全部套餐打满才拒绝(报第一个套餐的拒绝原因)。非 Fable 模型看 5h + 7d;Fable 模型看
+ * Fable + 7d(不看 5h;套餐未配置 Fable 窗口时只看 7d)。7d 用满所有模型都拒绝,Fable
+ * 用满只拒绝 Fable。没有套餐不限。
  */
 export function assertPlanAvailable(plans, userId, { model, usageRepo, accountsRepo, plansRepo = null, now = Date.now() } = {}) {
   const list = (Array.isArray(plans) ? plans : [plans]).filter(Boolean)
@@ -825,14 +952,10 @@ export function assertPlanAvailable(plans, userId, { model, usageRepo, accountsR
   const fableModel = isFableModel(model)
   let firstDeny = null
   for (const plan of list) {
-    // Fable 请求:先过 Fable 窗口(套餐不含 Fable 时报「不含」),再过 5h/7d —— Fable 用的是
-    // 全模型额度的一部分,7 天用满了 Fable 也不能用。Fable 走额外用量的独立预算只过 Fable。
+    // Fable 请求:先过 Fable 窗口(套餐不含 Fable 时报「不含」),再过 7d —— 7d 用满了 Fable
+    // 也不能用;Fable 不扣 5h,5h 用满不影响 Fable。非 Fable 请求不看 Fable 窗口。
     const hasFable = fableModel && plan.mode_fable && plan.mode_fable !== 'off'
-    const windows = !hasFable
-      ? ['5h', '7d']
-      : fableSeparateBudget(plan, { plansRepo, accountsRepo })
-        ? ['fable']
-        : ['fable', '5h', '7d']
+    const windows = !fableModel ? ['5h', '7d'] : hasFable ? ['fable', '7d'] : ['7d']
     let deny = null
     for (const key of windows) {
       const st = planWindowStatus(plan, key, { userId, usageRepo, accountsRepo, plansRepo, now })
@@ -844,6 +967,7 @@ export function assertPlanAvailable(plans, userId, { model, usageRepo, accountsR
           message: st.state === 'none' ? '当前套餐不含 Fable 额度' : '当前额度不足',
           excluded: st.state === 'none',
           plan_id: plan.id,
+          plan_key: planAttributionKey(plan),
           plan_name: plan.name,
           mode: st.mode,
           used: st.used,
@@ -856,12 +980,41 @@ export function assertPlanAvailable(plans, userId, { model, usageRepo, accountsR
         break
       }
     }
-    if (!deny) return { ok: true, plan }
+    if (!deny) return { ok: true, plan, plan_key: planAttributionKey(plan) }
     // 有套餐含 Fable 但已用满时,报「额度不足」,而不是排在前面的「不含 Fable」。
     if (!firstDeny || (firstDeny.excluded && !deny.excluded)) firstDeny = deny
   }
   const { excluded, ...out } = firstDeny
   return out
+}
+
+export const PLAN_EXPIRED_MESSAGE = '套餐已过期'
+
+/**
+ * 一个用户 + 一把 Key 的套餐门控(所有计费端点共用):
+ *   - 绑过套餐但全部过期(还没回收的、已回收的都算)→ 402 plan_expired,这个用户的所有 Key 都拦;
+ *   - 没有套餐 → 不限(但绑了套餐的 Key 不能因为用户套餐被收走就变成不限);
+ *   - Key 绑定的套餐都不在了 → 402 plan_unbound;
+ *   - 其余按 assertPlanAvailable 排队。
+ * 返回 { ok: true, plan } 或 { ok: false, status, body, message, limit_type }。
+ */
+export function userPlanGate(store, userId, { model, keyPlanIds = [], usageRepo, accountsRepo, now = Date.now() } = {}) {
+  if (!store || !userId) return { ok: true, plan: null }
+  const deny = (decision) => {
+    const gate = makePlanGateErrorBody(decision)
+    return { ok: false, status: gate.status, body: gate.body, message: decision.message, limit_type: decision.limit_type }
+  }
+  const all = store.listUserPlans(userId, { includeExpired: true, now })
+  let plans = all.filter((plan) => !plan.expired)
+  const bound = Array.isArray(keyPlanIds) ? keyPlanIds.map(String).filter(Boolean) : []
+  if ((all.length && !plans.length) || (!all.length && store.isPlanLapsed(userId))) {
+    return deny({ message: PLAN_EXPIRED_MESSAGE, limit_type: 'plan_expired', mode: null, remaining: 0 })
+  }
+  if (!plans.length && !bound.length) return { ok: true, plan: null }
+  plans = plansForKey(plans, bound)
+  if (!plans.length) return deny({ message: '当前额度不足', limit_type: 'plan_unbound', mode: null, remaining: 0 })
+  const decision = assertPlanAvailable(plans, userId, { model, usageRepo, accountsRepo, plansRepo: store, now })
+  return decision.ok ? decision : deny(decision)
 }
 
 /** auto 套餐编辑页/列表的账号额度:当前已用比例 + 校准出的窗口总额(未校准为 null)。 */
@@ -974,12 +1127,12 @@ function planExpiryLines(report, { now = Date.now(), timeZone = 'Asia/Shanghai' 
   rows.sort((a, b) => rank(a) - rank(b) || (a.days_left ?? 1e9) - (b.days_left ?? 1e9) || a.user.localeCompare(b.user))
   const expired = rows.filter((r) => r.expired).length
   const soon = rows.filter((r) => !r.expired && r.days_left != null && r.days_left <= 3).length
-  const summary = `${report?.length || 0} 位用户 · ${rows.length} 个套餐 · 已到期 ${expired} · 3 天内到期 ${soon}`
+  const summary = `${report?.length || 0} 位用户 · ${rows.length} 个套餐 · 已过期 ${expired} · 3 天内到期 ${soon}`
   const lines = rows.map((r) => {
     const when = r.reclaimed
-      ? `已到期回收(${day(r.expires_at)}),请求被拦截`
+      ? `已过期(${day(r.expires_at)}),所有 Key 不可用`
       : r.expired
-        ? `已到期(${day(r.expires_at)})`
+        ? `已过期(${day(r.expires_at)})`
         : r.expires_at
           ? r.days_left != null && r.days_left <= 0
             ? `今天到期(${day(r.expires_at)})`

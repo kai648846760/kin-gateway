@@ -2,8 +2,15 @@ import type { PanelRole } from './panel-auth'
 import type { PlanLapse, PlanWindowStatus } from './plans'
 
 export type PanelUserPlan = {
+  /** 这一份的归属键:第 1 份 = 套餐 id,同一个套餐的第 n 份 = 「套餐 id#n」。 */
   id: string
+  /** 套餐 id(同一个套餐的几份相同)。 */
+  plan_id?: string
+  /** 第几份(1 起)。 */
+  slot?: number
+  /** 名字:第 2 份起带「· 第 n 份」;base_name 是套餐本名。 */
   name: string
+  base_name?: string
   /** 到期时间(ISO);null = 永久。 */
   expires_at?: string | null
   expired?: boolean
@@ -20,7 +27,7 @@ export type PanelUser = {
   plan_ids?: string[]
   plan_name?: string | null
   plans?: PanelUserPlan[]
-  /** 套餐已全部到期被自动回收,请求按「套餐已到期」拦截;null = 没有。 */
+  /** 套餐已全部过期被自动回收,请求按「套餐已过期」拦截;null = 没有。 */
   plan_lapse?: PlanLapse | null
   /** 该用户所有 Key 的在途请求合计上限；管理员不受限。 */
   concurrency?: number

@@ -63,6 +63,7 @@ import {
   concurrencyLabel,
   parseConcurrency,
 } from '@/features/users/user-concurrency'
+import { UsersQuotaSummary } from '@/features/users/users-quota-summary'
 
 /** 管理员悬停看美元明细(用户侧只有百分比)。 */
 function planUsdTitle(
@@ -135,6 +136,7 @@ export function UsersPage() {
         error={q.error}
         skeleton={<TableSkeleton rows={8} columns={8} />}
       >
+        {me?.role === 'admin' ? <UsersQuotaSummary users={items} /> : null}
         <div className='overflow-x-auto rounded-md border'>
           <Table>
             <TableHeader>
@@ -231,7 +233,7 @@ export function UsersPage() {
                           title={`回收于 ${new Date(u.plan_lapse.reclaimed_at).toLocaleString()}`}
                         >
                           <div className='font-medium text-destructive'>
-                            套餐已到期回收 · 请求被拦截
+                            套餐已过期 · 所有 Key 不可用
                           </div>
                           <div className='text-muted-foreground'>
                             {planLapseText(u.plan_lapse)}
@@ -859,10 +861,10 @@ export function RoleFields({
             describedBy='user-plan-help'
           />
           <p id='user-plan-help' className='text-xs text-muted-foreground'>
-            可多选:请求花费按勾选顺序排队扣套餐,前面的打满后自动走下一个,全部打满才拒绝(当前额度不足)。勾选时默认
-            1
-            个月后到期,到期的套餐不再使用;全部到期后请求返回「套餐已到期」。Fable
-            模型只扣套餐的 Fable 额度。套餐在「套餐」页维护。
+            可多选:请求花费按勾选顺序排队扣套餐,前面的打满后自动走下一个,全部打满才拒绝(当前额度不足)。同一个套餐可以「再加一份」(比如两个高级版),每份各自的额度和到期日。勾选时默认
+            1 个月后到期,过期的那份不再使用;全部过期后这个用户的所有 Key
+            都不能用(返回「套餐已过期」)。其他模型扣 5 小时和 7 天;Fable 模型扣
+            Fable,同时按套餐设的倍数(默认 3 倍)扣 7 天。套餐在「套餐」页维护。
           </p>
         </div>
       </Field>

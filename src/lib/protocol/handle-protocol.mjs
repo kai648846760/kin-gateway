@@ -873,7 +873,7 @@ export function createHandleProtocol(deps) {
         logBag.error_message = planGate.message || '当前额度不足'
         return json(res, planGate.status || 402, planGate.body)
       }
-      req.planAttribution = planGate.plan ? { plan_id: planGate.plan.id } : null
+      req.planAttribution = planGate.plan ? { plan_id: planGate.plan_key || planGate.plan.id } : null
     }
     logBag.stream = isClientStream(inbound, req.headers)
     logBag.has_tools = Array.isArray(inbound?.tools) && inbound.tools.length > 0
@@ -2565,7 +2565,7 @@ export function createHandleProtocol(deps) {
         logBag.error_message = planGate.message || '当前额度不足'
         return json(res, planGate.status || 402, planGate.body)
       }
-      req.planAttribution = planGate.plan ? { plan_id: planGate.plan.id } : null
+      req.planAttribution = planGate.plan ? { plan_id: planGate.plan_key || planGate.plan.id } : null
     }
     logBag.inbound_summary = summarizeBody(body)
     if (rejectKeyModel(req, res, protocol, body?.model, logBag)) return
@@ -2791,7 +2791,7 @@ export function createHandleProtocol(deps) {
         logBag.error_message = planGate.message || '当前额度不足'
         return json(res, planGate.status || 402, planGate.body)
       }
-      req.planAttribution = planGate.plan ? { plan_id: planGate.plan.id } : null
+      req.planAttribution = planGate.plan ? { plan_id: planGate.plan_key || planGate.plan.id } : null
     }
     logBag.inbound_summary = summarizeImagesBody(body)
     // No model means the upstream default, which a limited key cannot name.

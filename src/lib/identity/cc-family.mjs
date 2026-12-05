@@ -187,6 +187,13 @@ const TOOL_NAME_SET = new Set(CLAUDE_CODE_TOOL_NAMES)
 const VERSIONED_SERVER_TOOL_TYPE_RE =
   /^(?:(?:web_search|web_fetch|code_execution|text_editor|computer|bash|memory|advisor)_\d+|tool_search_tool_[a-z0-9_]+|str_replace_based_edit_tool)$/
 const OFFICIAL_MCP_TOOL_RE = /^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_.:-]+$/
+/**
+ * An Anthropic server tool by family, whatever its version tag: `web_search`,
+ * `web_search_20250305`, a later `web_search_<tag>`. Only trusted when the
+ * billing block proves the binary (see isOfficialToolName).
+ */
+const SERVER_TOOL_FAMILY_RE =
+  /^(?:web_search|web_fetch|code_execution|text_editor|computer|bash|memory|advisor|tool_search_tool)(?:_[a-z0-9]+)*$/
 
 /** The first system block of an official request starts with one of these. */
 export const OFFICIAL_CC_IDENTITY_PREFIXES = Object.freeze([
@@ -741,13 +748,41 @@ function billingVerified(billing) {
   return !!(billing?.present && billing.valid && billing.fp3Verified)
 }
 
+/**
+ * A server tool as Claude Code declares it: no input_schema (the API runs it),
+ * named and typed by a server tool family. Custom tools always carry a schema,
+ * so another harness's own `web_search` function never matches.
+ */
+function isServerToolShape(name, tool) {
+  if (!tool || typeof tool !== 'object' || tool.input_schema !== undefined) return false
+  if (typeof name !== 'string' || !SERVER_TOOL_FAMILY_RE.test(name)) return false
+  return tool.type == null || (typeof tool.type === 'string' && SERVER_TOOL_FAMILY_RE.test(tool.type))
+}
+
 function isOfficialToolName(name, tool, { allowClassifierTool = false, allowUnlistedBuiltin = false } = {}) {
   if (typeof name === 'string' && TOOL_NAME_SET.has(name)) return true
   if (allowUnlistedBuiltin && typeof name === 'string' && !tool?.type && BUILTIN_TOOL_NAME_RE.test(name)) return true
+  // The web search side query (WebSearch tool) under a version tag or shape
+  // this list has not seen yet; the verified billing block proves the binary.
+  if (allowUnlistedBuiltin && isServerToolShape(name, tool)) return true
   if (typeof name === 'string' && OFFICIAL_MCP_TOOL_RE.test(name) && !name.startsWith('mcp__openclaw__')) return true
   if (typeof tool?.type === 'string' && VERSIONED_SERVER_TOOL_TYPE_RE.test(tool.type)) return true
   if (allowClassifierTool && name === 'classify_result') return true
   return false
+}
+
+/**
+ * `name` for an ordinary custom tool; `name[type]` or `name[no_schema]` when
+ * the tool is server-shaped, so a rejected request's log says which form it
+ * carried (the body itself is not kept in normal log mode).
+ */
+function toolShapeForReason(tool) {
+  const name = String(tool?.name || tool?.type || 'unknown').slice(0, 64)
+  if (!tool || typeof tool !== 'object') return name
+  const type = typeof tool.type === 'string' ? tool.type.slice(0, 48) : ''
+  if (type && type !== 'custom' && typeof tool.name === 'string') return `${name}[${type}]`
+  if (!type && tool.input_schema === undefined && tool.function === undefined) return `${name}[no_schema]`
+  return name
 }
 
 function isAnchoredOfficialPrefix(text, { allowChild = true, allowTitle = false } = {}) {
@@ -968,7 +1003,7 @@ export function classifyInboundFamily(reqOrHeaders = {}, body = {}, opts = {}) {
   const verified = billingVerified(billing)
   for (const tool of tools) {
     if (!isOfficialToolName(tool?.name, tool, { allowClassifierTool: isSecurityMonitor, allowUnlistedBuiltin: verified })) {
-      hardFails.push(`non_official_tool:${String(tool?.name || tool?.type || 'unknown').slice(0, 64)}`)
+      hardFails.push(`non_official_tool:${toolShapeForReason(tool)}`)
     }
   }
   if (billing.present && !billing.valid) hardFails.push(...billing.failReasons)

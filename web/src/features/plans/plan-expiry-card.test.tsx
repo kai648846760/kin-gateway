@@ -87,7 +87,7 @@ describe('tenant plan expiry', () => {
       expired: true,
       next_expiry: null,
     })
-    expect(render(<PlanExpiryBadge />)).toContain('套餐已到期')
+    expect(render(<PlanExpiryBadge />)).toContain('套餐已过期')
   })
 
   it('permanent plans and admins show nothing alarming', () => {

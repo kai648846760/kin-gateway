@@ -22,10 +22,20 @@ const COLUMNS = [
   'limit_fable',
   'account_id_fable',
   'cap_fable_usd',
+  'fable_7d_weight',
   'created_at',
   'updated_at',
   'deleted_at',
 ]
+
+/** Fable 花费在 7d 额度里的倍数:0–100(0 = 不扣 7d),缺省 / 非法按 3。 */
+export const DEFAULT_FABLE_7D_WEIGHT = 3
+export function fableWeightOf(value) {
+  if (value === null || value === undefined || value === '') return DEFAULT_FABLE_7D_WEIGHT
+  const n = Number(value)
+  if (!Number.isFinite(n) || n < 0 || n > 100) return DEFAULT_FABLE_7D_WEIGHT
+  return Math.round(n * 100) / 100
+}
 
 function rowToRec(row) {
   if (!row) return null
@@ -45,6 +55,7 @@ function rowToRec(row) {
     limit_fable: Number(row.limit_fable) || 0,
     account_id_fable: row.account_id_fable ?? '',
     cap_fable_usd: Number(row.cap_fable_usd) || 0,
+    fable_7d_weight: fableWeightOf(row.fable_7d_weight),
     created_at: row.created_at,
     updated_at: row.updated_at,
   }
@@ -83,6 +94,7 @@ export class PlansRepo {
         if (c === 'mode_5h' || c === 'mode_7d') return rec[c] === 'auto' ? 'auto' : 'fixed'
         if (c === 'limit_5h' || c === 'limit_7d' || c === 'limit_fable') return Number(rec[c]) || 0
         if (c.startsWith('account_id_')) return rec[c] ?? ''
+        if (c === 'fable_7d_weight') return fableWeightOf(rec[c])
         if (c.startsWith('cap_')) return rec[c] ?? 0
         if (c === 'deleted_at') return null
         return rec[c] ?? null
@@ -101,6 +113,7 @@ export class PlansRepo {
         if (c === 'mode_5h' || c === 'mode_7d') return rec[c] === 'auto' ? 'auto' : 'fixed'
         if (c === 'limit_5h' || c === 'limit_7d' || c === 'limit_fable') return Number(rec[c]) || 0
         if (c.startsWith('account_id_')) return rec[c] ?? ''
+        if (c === 'fable_7d_weight') return fableWeightOf(rec[c])
         if (c.startsWith('cap_')) return rec[c] ?? 0
         return rec[c] ?? null
       }),

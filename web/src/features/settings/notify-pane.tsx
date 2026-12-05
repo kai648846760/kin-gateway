@@ -379,7 +379,7 @@ export function NotifyPane({
           </SettingRow>
           <SettingRow
             label='每日套餐到期'
-            desc={`每天 ${planExpiry.hour}:00(${planExpiry.timezone})推送每个用户的套餐到期时间与剩余天数;已到期、3 天内到期的排在前面。需要先启用通知并配置至少一个渠道。`}
+            desc={`每天 ${planExpiry.hour}:00(${planExpiry.timezone})推送每个用户的套餐到期时间与剩余天数;已过期、3 天内到期的排在前面。需要先启用通知并配置至少一个渠道。`}
           >
             <div className='flex flex-wrap items-center justify-end gap-2'>
               <NumberField

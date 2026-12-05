@@ -10,6 +10,7 @@ import {
   formatPlanExpiryReport,
   planExpiryNotifyMessage,
   planExpirySummary,
+  userPlanGate,
 } from '../../src/lib/admin/plans.mjs'
 import { accountSupportedModels } from '../../src/lib/admin/catalog-monitor.mjs'
 import { slotAllowsModel } from '../../src/lib/pool/slot-model-gate.mjs'
@@ -56,9 +57,9 @@ test('daily expiry report lists every user plan, expired and expiring first', (t
   const report = s.planExpiryReport({ now, usernameOf: (id) => names[id] })
   const text = formatPlanExpiryReport(report, { now, timeZone: 'Asia/Shanghai' })
   const lines = text.split('\n')
-  assert.match(text, /3 位用户 · 3 个套餐 · 已到期 1 · 3 天内到期 1/)
-  const body = lines.filter((l) => / · /.test(l) && /(到期|永久)/.test(l) && !/位用户/.test(l))
-  assert.match(body[0], /bob · 高级 · 已到期\(2026\/11\/27\)/)
+  assert.match(text, /3 位用户 · 3 个套餐 · 已过期 1 · 3 天内到期 1/)
+  const body = lines.filter((l) => / · /.test(l) && /(到期|过期|永久)/.test(l) && !/位用户/.test(l))
+  assert.match(body[0], /bob · 高级 · 已过期\(2026\/11\/27\)/)
   assert.match(body[1], /alice · 标准 · 还剩 2 天\(2026\/11\/30 到期\)/)
   assert.match(body[2], /carol · 标准 · 永久/)
 })
@@ -147,7 +148,7 @@ test('the daily report lists users whose plans were all reclaimed', (t) => {
   assert.equal(report.length, 1)
   assert.equal(report[0].lapsed, true)
   const text = formatPlanExpiryReport(report, { now, timeZone: 'Asia/Shanghai' })
-  assert.match(text, /dave · 月卡 · 已到期回收\(2026\/11\/27\),请求被拦截/)
+  assert.match(text, /dave · 月卡 · 已过期\(2026\/11\/27\),所有 Key 不可用/)
 })
 
 test('the expiry report reaches Telegram / WeCom as the full per-user countdown, not a bare "KIN"', async (t) => {
@@ -250,4 +251,55 @@ test('plan expiry summary gives tenants names and dates only: soonest running pl
   assert.equal(lapsed.expired, true)
   assert.equal(lapsed.next_expiry, null)
   assert.deepEqual(lapsed.items.map((p) => p.name).sort(), ['标准', '高级'])
+})
+
+test('all plans expired: every key of the user gets 402 plan_expired, including keys bound to plans; unticking the expired plan keeps the block', (t) => {
+  const s = store(t)
+  const a = s.create({ name: 'A', ...FIXED })
+  const b = s.create({ name: 'B', ...FIXED })
+  const now = Date.now()
+  const past = new Date(now - 3600e3).toISOString()
+  const future = new Date(now + 5 * 864e5).toISOString()
+  const usageRepo = { sumUserCost: () => 0, firstUserPlanCostMs: () => null }
+  const gate = (uid, keyPlanIds = []) => userPlanGate(s, uid, { model: 'claude-opus-5-5', keyPlanIds, usageRepo })
+
+  // Expired but not yet swept: blocked for a plain key and for a key bound to the plan.
+  s.setUserPlans('u1', [a.id, b.id], { expires: { [a.id]: past, [b.id]: past } })
+  for (const keyPlans of [[], [a.id], [b.id]]) {
+    const d = gate('u1', keyPlans)
+    assert.equal(d.ok, false)
+    assert.equal(d.status, 402)
+    assert.equal(d.limit_type, 'plan_expired')
+    assert.equal(d.message, '套餐已过期')
+    assert.equal(d.body.error.limit_type, 'plan_expired')
+  }
+  // Swept by the expiry tick: still blocked.
+  s.reclaimExpiredPlans({ now })
+  assert.equal(s.isPlanLapsed('u1'), true)
+  assert.equal(gate('u1').limit_type, 'plan_expired')
+  assert.equal(gate('u1', [a.id]).limit_type, 'plan_expired')
+
+  // Admin unticks the expired plan before the sweep (saves with no plans): must not become unlimited.
+  s.setUserPlans('u2', [a.id], { expires: { [a.id]: past } })
+  s.setUserPlans('u2', [])
+  assert.equal(s.isPlanLapsed('u2'), true)
+  assert.equal(gate('u2').limit_type, 'plan_expired')
+  assert.deepEqual(s.planLapse('u2').plans.map((p) => p.name), ['A'])
+  // Only the explicit "改为不限额" (clearLapse) or a new plan lifts it.
+  s.setUserPlans('u2', [], { clearLapse: true })
+  assert.equal(gate('u2').ok, true)
+
+  // One plan still running: requests go to it.
+  s.setUserPlans('u3', [a.id, b.id], { expires: { [a.id]: past, [b.id]: future } })
+  const ok = gate('u3')
+  assert.equal(ok.ok, true)
+  assert.equal(ok.plan.id, b.id)
+  // A key bound only to the expired plan draws on nothing.
+  assert.equal(gate('u3', [a.id]).limit_type, 'plan_unbound')
+
+  // Removing running plans by hand is still "unlimited" (no expired plan was dropped).
+  s.setUserPlans('u4', [b.id], { expires: { [b.id]: future } })
+  s.setUserPlans('u4', [])
+  assert.equal(s.isPlanLapsed('u4'), false)
+  assert.equal(gate('u4').ok, true)
 })

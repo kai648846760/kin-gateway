@@ -1,5 +1,5 @@
 export type PlanMode = 'fixed' | 'auto'
-/** fable 窗口的模式;off = 未配置,fable 模型回退 5h/7d 门控。 */
+/** fable 窗口的模式;off = 未配置,fable 模型只看 7d(按套餐的 fable_7d_weight 倍扣)。 */
 export type PlanWindowMode = 'off' | 'fixed' | 'auto'
 
 export type PlanWindowKey = '5h' | '7d' | 'fable'
@@ -93,6 +93,8 @@ export type Plan = {
   mode_fable?: PlanWindowMode
   limit_fable?: number
   account_id_fable?: string
+  /** Fable 花费在 7 天额度里按几倍扣(0–100,0 = 不扣 7 天);老数据没有按 3。 */
+  fable_7d_weight?: number
   created_at?: string
   updated_at?: string
   windows?: Record<PlanWindowKey, PlanWindowStatus>
@@ -116,8 +118,14 @@ export type MyPlanWindow = {
 
 /** 租户视角的 GET /api/panel/plans:只有套餐名与用量百分比。 */
 export type MyPlan = {
+  /** 这一份的归属键:第 1 份 = 套餐 id,同一个套餐的第 n 份 = 「套餐 id#n」。 */
   id: string
+  /** 套餐 id(Key 按它绑定,同一个套餐的几份都算)。 */
+  plan_id?: string
+  slot?: number
+  /** 第 2 份起带「· 第 n 份」;base_name 是套餐本名。 */
   name: string
+  base_name?: string
   /** 到期时间(ISO);null = 永久。 */
   expires_at?: string | null
   expired?: boolean
@@ -125,7 +133,7 @@ export type MyPlan = {
   windows: Record<PlanWindowKey, MyPlanWindow>
 }
 
-/** 套餐全部到期被自动回收:请求按「套餐已到期」拦截,直到管理员重新分配。 */
+/** 套餐全部过期被自动回收:请求按「套餐已过期」拦截,直到管理员重新分配。 */
 export type PlanLapse = {
   reclaimed_at: string
   plans: { plan_id?: string; name: string; expires_at: string }[]

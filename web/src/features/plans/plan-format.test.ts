@@ -1,6 +1,8 @@
 import type { MyPlanWindow, PlanWindowStatus } from '@/types/plans'
 import { describe, expect, it } from 'vitest'
 import {
+  fableWeight,
+  fableWeightText,
   pct,
   remainingPctText,
   usd,
@@ -203,5 +205,19 @@ describe('plan-format', () => {
     expect(windowCellParts({ ...st, state: 'missing' }).sub).toBe(
       'Team 高级 账号已经没有了'
     )
+  })
+})
+
+describe('fable 7d weight', () => {
+  it('defaults to 3 for plans saved before the setting existed', () => {
+    expect(fableWeight({})).toBe(3)
+    expect(fableWeight(null)).toBe(3)
+    expect(fableWeight({ fable_7d_weight: 2 })).toBe(2)
+    expect(fableWeight({ fable_7d_weight: 0 })).toBe(0)
+  })
+  it('says how Fable spend counts toward the 7-day quota', () => {
+    expect(fableWeightText(3)).toBe('按 Fable 花费的 3 倍扣 7 天')
+    expect(fableWeightText(1.5)).toBe('按 Fable 花费的 1.5 倍扣 7 天')
+    expect(fableWeightText(0)).toBe('不扣 7 天')
   })
 })

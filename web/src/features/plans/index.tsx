@@ -56,6 +56,8 @@ import { QueryGate } from '@/components/query-gate'
 import { meQueryOptions } from '@/features/auth/queries'
 import { PlanExpiryLine } from '@/features/plans/plan-expiry-card'
 import {
+  fableWeight,
+  fableWeightText,
   pct,
   planLapseText,
   usd,
@@ -77,7 +79,7 @@ export function PlansPage() {
   return <AdminPlansPage />
 }
 
-function WindowCell({ st }: { st?: PlanWindowStatus }) {
+function WindowCell({ st, extra }: { st?: PlanWindowStatus; extra?: string }) {
   const c = windowCellParts(st)
   return (
     <TableCell className='align-top' title={windowSummary(st)}>
@@ -98,6 +100,11 @@ function WindowCell({ st }: { st?: PlanWindowStatus }) {
       {c.hint ? (
         <div className='max-w-[15rem] truncate text-[11px] text-[color:var(--text-tertiary)]'>
           {c.hint}
+        </div>
+      ) : null}
+      {extra ? (
+        <div className='max-w-[15rem] truncate text-[11px] text-muted-foreground'>
+          {extra}
         </div>
       ) : null}
     </TableCell>
@@ -190,7 +197,10 @@ function AdminPlansPage() {
                 </TableCell>
                 <WindowCell st={plan.windows?.['5h']} />
                 <WindowCell st={plan.windows?.['7d']} />
-                <WindowCell st={plan.windows?.fable} />
+                <WindowCell
+                  st={plan.windows?.fable}
+                  extra={fableWeightText(fableWeight(plan))}
+                />
                 <TableCell className='text-right tabular-nums'>
                   {plan.assigned_users ?? 0}
                 </TableCell>
@@ -383,10 +393,10 @@ function MyPlansPage() {
             role='alert'
             className='rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm'
           >
-            <p className='font-medium text-destructive'>套餐已到期</p>
+            <p className='font-medium text-destructive'>套餐已过期</p>
             <p className='mt-1 text-muted-foreground'>
               {planLapseText(lapse)}
-              ,目前请求会被拒绝。请联系管理员续期或分配新套餐。
+              ,所有 API Key 暂不可用。请联系管理员续期或分配新套餐。
             </p>
           </div>
         ) : items.length === 0 ? (
@@ -535,6 +545,17 @@ function PlanForm({
       account: plan?.account_id_fable ?? '',
     },
   }))
+  // Fable 花费在 7 天额度里按几倍扣(每个套餐自己设,默认 3)。
+  const [weight, setWeight] = useState(() => String(fableWeight(plan)))
+  const weightNum = Number(weight)
+  const weightOk =
+    weight.trim() !== '' &&
+    Number.isFinite(weightNum) &&
+    weightNum >= 0 &&
+    weightNum <= 100
+  const weightShown = fableWeightText(
+    weightOk ? Math.round(weightNum * 100) / 100 : fableWeight(plan)
+  )
   const setWin = (key: PlanWindowKey, patch: Partial<WindowDraft>) =>
     setW((prev) => ({ ...prev, [key]: { ...prev[key], ...patch } }))
   const anyAuto = (['5h', '7d', 'fable'] as const).some(
@@ -553,11 +574,14 @@ function PlanForm({
     mode_fable: w.fable.mode,
     limit_fable: Number(w.fable.limit) || 0,
     account_id_fable: w.fable.mode === 'auto' ? w.fable.account : '',
+    fable_7d_weight: Math.round(weightNum * 100) / 100,
   })
 
   const save = useMutation({
     mutationFn: async () => {
       if (!name.trim()) throw new Error('套餐名称必填')
+      if (!weightOk)
+        throw new Error('Fable 扣 7 天额度的倍数请填 0 到 100 之间的数')
       for (const key of ['5h', '7d', 'fable'] as const) {
         const f = WINDOW_FIELDS[key]
         if (w[key].mode === 'auto' && !w[key].account)
@@ -757,7 +781,8 @@ function PlanForm({
                     </>
                   ) : (
                     <p className='pt-2 text-xs text-muted-foreground'>
-                      Fable 模型的请求按本套餐的 5 小时 / 7 天额度判定
+                      Fable 模型的请求只看本套餐的 7 天额度({weightShown}
+                      ),不扣 5 小时
                     </p>
                   )}
                   {key === 'fable' &&
@@ -770,11 +795,37 @@ function PlanForm({
                     </p>
                   ) : key === 'fable' && mode !== 'off' ? (
                     <p className='text-xs text-muted-foreground'>
-                      Fable 额度是 5 小时 / 7 天全模型额度里的子额度:Fable
-                      请求同时计入 Fable 和 5 小时 / 7 天,任一用满都不能再用
-                      Fable(对齐到 Fable 走额外用量的号时只扣 Fable);不含 Fable
-                      的套餐填 0
+                      Fable 请求扣 Fable 额度,同时{weightShown}
+                      额度,不扣 5 小时;7 天用满所有模型都停,Fable 用满只停
+                      Fable。Fable 和 7 天同一个刷新时间。不含 Fable 的套餐填 0
                     </p>
+                  ) : null}
+                  {key === 'fable' ? (
+                    <div className='flex flex-wrap items-center gap-2 pt-1 text-xs text-muted-foreground'>
+                      <Label
+                        htmlFor='plan-fable-weight'
+                        className='text-xs font-normal text-muted-foreground'
+                      >
+                        扣 7 天额度的倍数
+                      </Label>
+                      <Input
+                        id='plan-fable-weight'
+                        type='number'
+                        min={0}
+                        max={100}
+                        step='0.1'
+                        inputMode='decimal'
+                        className='h-8 w-20'
+                        value={weight}
+                        onChange={(e) => setWeight(e.target.value)}
+                        aria-label='Fable 扣 7 天额度的倍数'
+                        aria-invalid={!weightOk}
+                      />
+                      <span>
+                        倍(Fable 花费 × 倍数 = 扣掉的 7 天额度;0 = 不扣 7
+                        天,默认 3)
+                      </span>
+                    </div>
                   ) : null}
                 </div>
               </div>

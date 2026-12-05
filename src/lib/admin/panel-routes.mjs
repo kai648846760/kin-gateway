@@ -160,6 +160,7 @@ import {
 import {
   accountWindowEstimate,
   alignTargetOf,
+  parsePlanBindingKey,
   planExpirySummary,
   planTypeLabel,
   planWindowStatus,
@@ -1984,8 +1985,12 @@ export function createPanelHandler(ctx) {
             const mine = (
               plansStore?.listUserPlans(req.panelUserId, { includeStatus: true, includeExpired: true, ...planDeps }) || []
             ).map((plan) => ({
-              id: plan.id,
+              // 每一份一个 id(同一个套餐绑多份时「套餐 id#n」),名字第 2 份起带「· 第 n 份」。
+              id: plan.binding || plan.id,
+              plan_id: plan.id,
+              slot: plan.slot ?? 1,
               name: plan.name,
+              base_name: plan.base_name || plan.name,
               expires_at: plan.expires_at || null,
               expired: !!plan.expired,
               days_left: plan.days_left ?? null,
@@ -2130,12 +2135,16 @@ export function createPanelHandler(ctx) {
               return {
                 ...item,
                 two_factor: !!twoFactor.get(item.username),
-                plan_ids: plans.map((p) => p.id),
-                plan_expires: Object.fromEntries(plans.map((p) => [p.id, p.expires_at || null])),
+                // 归属键:第 1 份 = 套餐 id,同一个套餐的第 n 份 = 「套餐 id#n」。
+                plan_ids: plans.map((p) => p.binding || p.id),
+                plan_expires: Object.fromEntries(plans.map((p) => [p.binding || p.id, p.expires_at || null])),
                 plan_name: plans.length ? plans.map((p) => p.name).join('、') : null,
                 plans: plans.map((p) => ({
-                  id: p.id,
+                  id: p.binding || p.id,
+                  plan_id: p.id,
+                  slot: p.slot ?? 1,
                   name: p.name,
+                  base_name: p.base_name || p.name,
                   expires_at: p.expires_at || null,
                   expired: !!p.expired,
                   days_left: p.days_left ?? null,
@@ -2152,7 +2161,9 @@ export function createPanelHandler(ctx) {
         const body = await readBody(req, 8192).catch(() => ({}))
         const planIds = Array.isArray(body.plan_ids) ? body.plan_ids : body.plan_id ? [body.plan_id] : []
         for (const id of planIds) {
-          if (!plansStore?.get(id)) return json(res, 400, { ok: false, error: { message: '套餐不存在', code: 'plan_not_found' } })
+          if (!plansStore?.get(parsePlanBindingKey(id)?.plan_id)) {
+            return json(res, 400, { ok: false, error: { message: '套餐不存在', code: 'plan_not_found' } })
+          }
         }
         try {
           const rec = panelUsers.create({
@@ -2177,7 +2188,9 @@ export function createPanelHandler(ctx) {
         const body = await readBody(req, 8192).catch(() => ({}))
         const patchPlans = Array.isArray(body.plan_ids) ? body.plan_ids : body.plan_id !== undefined ? [body.plan_id].filter(Boolean) : null
         for (const pid of patchPlans || []) {
-          if (!plansStore?.get(pid)) return json(res, 400, { ok: false, error: { message: '套餐不存在', code: 'plan_not_found' } })
+          if (!plansStore?.get(parsePlanBindingKey(pid)?.plan_id)) {
+            return json(res, 400, { ok: false, error: { message: '套餐不存在', code: 'plan_not_found' } })
+          }
         }
         try {
           const before = panelUsers.getById(id)
