@@ -1,9 +1,16 @@
 import type { MyPlanWindow, PlanWindowStatus } from '@/types/plans'
 import { describe, expect, it } from 'vitest'
 import {
+  DEFAULT_PLAN_WEIGHTS,
+  equivalentSpend,
   fableWeight,
   fableWeightText,
+  isDefaultWeight,
   pct,
+  planWeights,
+  weightRuleText,
+  weightText,
+  weightValue,
   remainingPctText,
   usd,
   usedRatio,
@@ -219,5 +226,64 @@ describe('fable 7d weight', () => {
     expect(fableWeightText(3)).toBe('按 Fable 花费的 3 倍扣 7 天')
     expect(fableWeightText(1.5)).toBe('按 Fable 花费的 1.5 倍扣 7 天')
     expect(fableWeightText(0)).toBe('不扣 7 天')
+  })
+})
+
+describe('model weights', () => {
+  it('defaults match the backend: Opus 1 / Sonnet 2 / Haiku 40 / Fable 3 / other 1', () => {
+    expect(DEFAULT_PLAN_WEIGHTS).toEqual({
+      opus: 1,
+      sonnet: 2,
+      haiku: 40,
+      fable: 3,
+      other: 1,
+    })
+    expect(planWeights(null)).toEqual(DEFAULT_PLAN_WEIGHTS)
+  })
+  it('reads the plan table; an old response with only fable_7d_weight keeps its Fable value', () => {
+    expect(
+      planWeights({
+        model_weights: { opus: 0.5, sonnet: 1.5, haiku: 20, fable: 2, other: 1 },
+        fable_7d_weight: 2,
+      })
+    ).toEqual({ opus: 0.5, sonnet: 1.5, haiku: 20, fable: 2, other: 1 })
+    expect(planWeights({ fable_7d_weight: 2 })).toEqual({
+      ...DEFAULT_PLAN_WEIGHTS,
+      fable: 2,
+    })
+    expect(fableWeight({ model_weights: { fable: 4 }, fable_7d_weight: 2 })).toBe(4)
+    // Bad cells fall back to the default, never to 0.
+    expect(
+      planWeights({ model_weights: { haiku: 101, sonnet: -1 } as never })
+    ).toEqual(DEFAULT_PLAN_WEIGHTS)
+  })
+  it('accepts 0–100 with two decimals, rejects blanks and junk', () => {
+    expect(weightValue('40')).toBe(40)
+    expect(weightValue('12.345')).toBe(12.35)
+    expect(weightValue('0')).toBe(0)
+    expect(weightValue('')).toBeNull()
+    expect(weightValue(' ')).toBeNull()
+    expect(weightValue('abc')).toBeNull()
+    expect(weightValue('100.5')).toBeNull()
+    expect(weightValue(true)).toBeNull()
+    expect(weightText(1.5)).toBe('1.5')
+    expect(weightText(40)).toBe('40')
+    expect(isDefaultWeight('haiku', 40)).toBe(true)
+    expect(isDefaultWeight('haiku', 20)).toBe(false)
+  })
+  it('turns a window budget into list-price spend per model', () => {
+    expect(equivalentSpend(100, 40)).toBe(2.5)
+    expect(equivalentSpend(100, 2)).toBe(50)
+    expect(equivalentSpend(100, 0)).toBeNull()
+  })
+  it('says which quotas each family uses', () => {
+    expect(weightRuleText('haiku', 40)).toBe('扣 5 小时、7 天各 × 40')
+    expect(weightRuleText('opus', 0)).toBe('不扣额度')
+    expect(weightRuleText('fable', 3)).toBe(
+      '扣 Fable 额度(原价)+ 7 天 × 3,不扣 5 小时'
+    )
+    expect(weightRuleText('fable', 0)).toBe(
+      '扣 Fable 额度(原价),不扣 7 天,不扣 5 小时'
+    )
   })
 })

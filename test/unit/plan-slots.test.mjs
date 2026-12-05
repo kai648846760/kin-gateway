@@ -7,6 +7,9 @@ import { createDatabase } from '../../src/lib/db/database.mjs'
 import {
   PLAN_SLOT_MAX,
   PlanStore,
+  keyBindsPlan,
+  keyPlanCopyId,
+  parseKeyPlanEntry,
   parsePlanBindingKey,
   planBindingKey,
   planExpirySummary,
@@ -111,6 +114,55 @@ test('requests queue onto the second copy once the first is used up, and are cha
   // Copy windows are timed separately.
   const status = s.listUserPlans('u1', { includeStatus: true, usageRepo, now })
   assert.deepEqual(status.map((p) => p.windows['5h'].used_usd), [10, 10])
+})
+
+test('a key can bind one copy: 「plan id#n」 draws on that copy only, the bare plan id on every copy', (t) => {
+  const { s } = store(t)
+  const a = s.create({ name: '高级版', ...FIXED })
+  const b = s.create({ name: '标准版', ...FIXED })
+  const now = Date.now()
+  s.setUserPlans('u1', [a.id, `${a.id}#2`, b.id])
+  const rows = []
+  const usageRepo = fakeUsage(rows)
+  const gate = (keyPlanIds) => userPlanGate(s, 'u1', { model: 'claude-opus-5-5', keyPlanIds, usageRepo, now })
+
+  assert.equal(keyPlanCopyId(a.id, 1), `${a.id}#1`, 'copy 1 is written with #1 in a key')
+  assert.deepEqual(parseKeyPlanEntry(a.id), { plan_id: a.id, slot: null })
+  assert.deepEqual(parseKeyPlanEntry(`${a.id}#2`), { plan_id: a.id, slot: 2 })
+  assert.equal(parseKeyPlanEntry(`${a.id}#0`), null)
+  assert.equal(keyBindsPlan([`${a.id}#2`], { id: a.id, slot: 1 }), false)
+  assert.equal(keyBindsPlan([`${a.id}#2`], { id: a.id, slot: 2 }), true)
+  assert.equal(keyBindsPlan([a.id], { id: a.id, slot: 2 }), true)
+
+  // One key on copy 1, another on copy 2.
+  assert.equal(gate([`${a.id}#1`]).plan_key, a.id)
+  assert.equal(gate([`${a.id}#2`]).plan_key, `${a.id}#2`)
+  // Copy 1's 5h window is full: the copy-1 key stops, the copy-2 key is untouched.
+  rows.push({ user_id: 'u1', plan_id: a.id, cost: 10, at: now - 60e3 })
+  const full = gate([`${a.id}#1`])
+  assert.equal(full.ok, false)
+  assert.equal(full.limit_type, 'plan_5h')
+  assert.equal(gate([`${a.id}#2`]).plan_key, `${a.id}#2`)
+  // A key bound the old way (bare plan id) still queues onto copy 2.
+  assert.equal(gate([a.id]).plan_key, `${a.id}#2`)
+  // Copy 1 + 标准版: copy 1 is full, so the request goes to 标准版, never to copy 2.
+  assert.equal(gate([`${a.id}#1`, b.id]).plan_key, b.id)
+
+  // The tenant expiry summary narrows the same way.
+  assert.deepEqual(
+    planExpirySummary(s, 'u1', { now, keyPlanIds: [`${a.id}#2`] }).items.map((p) => p.id),
+    [`${a.id}#2`],
+  )
+  assert.deepEqual(
+    planExpirySummary(s, 'u1', { now, keyPlanIds: [`${a.id}#1`, b.id] }).items.map((p) => p.id),
+    [a.id, b.id],
+  )
+
+  // A key bound only to a copy the user no longer holds gets nothing (never「all plans」).
+  s.setUserPlans('u1', [a.id, b.id])
+  const gone = gate([`${a.id}#2`])
+  assert.equal(gone.ok, false)
+  assert.equal(gone.limit_type, 'plan_unbound')
 })
 
 test('one copy expires and is reclaimed on its own; the other copy keeps serving', (t) => {

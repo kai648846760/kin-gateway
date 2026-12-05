@@ -698,3 +698,41 @@ test('active usage query enforces slot ownership before reading credentials', as
   const denied = await makeHandler(root, { ...TENANT, panelRole: 'super' }, {}).call('POST', url('vm-mine'))
   assert.equal(denied.status, 403)
 })
+
+test('tenant keys bind single copies of a plan; only copies the user holds, old whole-plan bindings may be narrowed', async (t) => {
+  const { PlanStore } = await import('../../src/lib/admin/plans.mjs')
+  const { parseKeyPlanIds } = await import('../../src/lib/admin/api-keys.mjs')
+  const bound = (id) => parseKeyPlanIds(store.getById(id).plan_ids)
+  const { root, store } = keyFixture(t)
+  const plans = new PlanStore({ dataDir: fs.mkdtempSync(path.join(root, 'plans-')) })
+  const fixed = { mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed', limit_7d: 100 }
+  const a = plans.create({ name: '高级版', ...fixed })
+  const b = plans.create({ name: '标准版', ...fixed })
+  plans.setUserPlans('u-1', [a.id, `${a.id}#2`])
+  const call = (body, method, url) =>
+    makeHandler(root, TENANT, body, { apiKeyStore: store, plansStore: plans }).call(method, url)
+
+  const created = await call({ name: 'copy2', plan_ids: [`${a.id}#2`] }, 'POST', '/api/panel/api-keys')
+  assert.equal(created.status, 201, JSON.stringify(created.body))
+  assert.deepEqual(bound(created.body.item.id), [`${a.id}#2`])
+  for (const bad of [[`${a.id}#3`], [b.id], [`${b.id}#1`], [`${a.id}#x`]]) {
+    const denied = await call({ name: 'bad', plan_ids: bad }, 'POST', '/api/panel/api-keys')
+    assert.equal(denied.status, 400, `${bad}: ${JSON.stringify(denied.body)}`)
+    assert.equal(denied.body.error.code, 'plan_not_owned')
+  }
+
+  // A key bound the old way to the whole plan; copy 1 has since expired.
+  const legacy = store.create({ name: 'legacy', user_id: 'u-1', plan_ids: [a.id] })
+  plans.setUserPlans('u-1', [a.id, `${a.id}#2`], {
+    expires: { [a.id]: new Date(Date.now() - 3600e3).toISOString(), [`${a.id}#2`]: null },
+  })
+  const url = `/api/panel/api-keys/${legacy.id}`
+  const narrowed = await call({ plan_ids: [`${a.id}#1`] }, 'PATCH', url)
+  assert.equal(narrowed.status, 200, JSON.stringify(narrowed.body))
+  assert.deepEqual(bound(legacy.id), [`${a.id}#1`], 'splitting the old whole-plan binding is allowed')
+  const kept = await call({ name: 'renamed', plan_ids: [`${a.id}#1`] }, 'PATCH', url)
+  assert.equal(kept.status, 200, 'an expired copy already on the key can stay')
+  const widened = await call({ plan_ids: [`${a.id}#1`, b.id] }, 'PATCH', url)
+  assert.equal(widened.status, 400)
+  assert.deepEqual(bound(legacy.id), [`${a.id}#1`])
+})

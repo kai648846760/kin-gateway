@@ -80,6 +80,15 @@ export type PlanEstimate = {
   accounts?: number
 }
 
+/** 模型家族(和后端 planModelFamily 同口径:claude-fable* / haiku / sonnet / opus / 其他)。 */
+export type PlanModelFamily = 'opus' | 'sonnet' | 'haiku' | 'fable' | 'other'
+
+/**
+ * 套餐的模型系数:请求花费 × 系数 = 扣掉的套餐额度(0–100,两位小数,0 = 不扣)。
+ * Opus / Sonnet / Haiku / 其他扣 5 小时 + 7 天;Fable 扣 Fable 额度(原价)+ 7 天(× 系数)。
+ */
+export type PlanModelWeights = Record<PlanModelFamily, number>
+
 export type Plan = {
   id: string
   name: string
@@ -93,8 +102,10 @@ export type Plan = {
   mode_fable?: PlanWindowMode
   limit_fable?: number
   account_id_fable?: string
-  /** Fable 花费在 7 天额度里按几倍扣(0–100,0 = 不扣 7 天);老数据没有按 3。 */
+  /** Fable 花费在 7 天额度里按几倍扣(0–100,0 = 不扣 7 天);老数据没有按 3。等于 model_weights.fable。 */
   fable_7d_weight?: number
+  /** 模型系数(2.1.65 起;老响应没有,按默认)。 */
+  model_weights?: PlanModelWeights
   created_at?: string
   updated_at?: string
   windows?: Record<PlanWindowKey, PlanWindowStatus>

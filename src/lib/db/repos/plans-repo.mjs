@@ -6,6 +6,8 @@
  * mirror that Claude account's live 5h/7d window). Soft delete keeps history.
  */
 
+import { planWeightsOf } from '../../admin/plan-weights.mjs'
+
 const COLUMNS = [
   'id',
   'name',
@@ -23,6 +25,7 @@ const COLUMNS = [
   'account_id_fable',
   'cap_fable_usd',
   'fable_7d_weight',
+  'model_weights',
   'created_at',
   'updated_at',
   'deleted_at',
@@ -35,6 +38,12 @@ export function fableWeightOf(value) {
   const n = Number(value)
   if (!Number.isFinite(n) || n < 0 || n > 100) return DEFAULT_FABLE_7D_WEIGHT
   return Math.round(n * 100) / 100
+}
+
+/** 存库:Opus / Sonnet / Haiku / 其他四格(Fable 一格存在 fable_7d_weight 列)。 */
+function modelWeightsColumn(rec) {
+  const { fable: _fable, ...rest } = planWeightsOf(rec.model_weights, { fable: rec.fable_7d_weight })
+  return JSON.stringify(rest)
 }
 
 function rowToRec(row) {
@@ -56,6 +65,8 @@ function rowToRec(row) {
     account_id_fable: row.account_id_fable ?? '',
     cap_fable_usd: Number(row.cap_fable_usd) || 0,
     fable_7d_weight: fableWeightOf(row.fable_7d_weight),
+    // 模型系数表(五类齐全);Fable 这一格就是 fable_7d_weight。
+    model_weights: planWeightsOf(row.model_weights, { fable: fableWeightOf(row.fable_7d_weight) }),
     created_at: row.created_at,
     updated_at: row.updated_at,
   }
@@ -95,6 +106,7 @@ export class PlansRepo {
         if (c === 'limit_5h' || c === 'limit_7d' || c === 'limit_fable') return Number(rec[c]) || 0
         if (c.startsWith('account_id_')) return rec[c] ?? ''
         if (c === 'fable_7d_weight') return fableWeightOf(rec[c])
+        if (c === 'model_weights') return modelWeightsColumn(rec)
         if (c.startsWith('cap_')) return rec[c] ?? 0
         if (c === 'deleted_at') return null
         return rec[c] ?? null
@@ -114,6 +126,7 @@ export class PlansRepo {
         if (c === 'limit_5h' || c === 'limit_7d' || c === 'limit_fable') return Number(rec[c]) || 0
         if (c.startsWith('account_id_')) return rec[c] ?? ''
         if (c === 'fable_7d_weight') return fableWeightOf(rec[c])
+        if (c === 'model_weights') return modelWeightsColumn(rec)
         if (c.startsWith('cap_')) return rec[c] ?? 0
         return rec[c] ?? null
       }),

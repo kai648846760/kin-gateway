@@ -117,7 +117,7 @@ import {
   syncPrices,
 } from './price-catalog.mjs'
 import { buildPricing } from './pricing-view.mjs'
-import { normalizeKeyPlanIds, publicKeyView } from './api-keys.mjs'
+import { normalizeKeyPlanIds, parseKeyPlanIds, publicKeyView } from './api-keys.mjs'
 import { PENALTY_CODES, banActive } from './key-penalty.mjs'
 import {
   assertKeyResourceOwnership,
@@ -160,6 +160,8 @@ import {
 import {
   accountWindowEstimate,
   alignTargetOf,
+  keyPlanCopyId,
+  parseKeyPlanEntry,
   parsePlanBindingKey,
   planExpirySummary,
   planTypeLabel,
@@ -924,11 +926,26 @@ export function createPanelHandler(ctx) {
   }
 
   /** A key may only bind plans its owner has; empty = all of the owner's plans. */
-  function validKeyPlanIds(value, ownerUserId) {
+  /**
+   * Key 能绑的:用户名下还在用的套餐(套餐 id = 每一份)或其中某一份(「套餐 id#n」)。
+   * Key 上原来就有的绑定可以原样留着(那一份过期了也一样),把原来的「整个套餐」
+   * 拆成其中几份也可以 —— 只是不能新绑用户没有的套餐。
+   */
+  function validKeyPlanIds(value, ownerUserId, current = []) {
     const ids = normalizeKeyPlanIds(value)
     if (!ids.length) return []
-    const owned = new Set((plansStore?.listUserPlans(ownerUserId) || []).map((plan) => plan.id))
-    if (ids.some((id) => !owned.has(id))) {
+    const owned = new Set()
+    for (const plan of plansStore?.listUserPlans(ownerUserId) || []) {
+      owned.add(plan.id)
+      owned.add(keyPlanCopyId(plan.id, plan.slot))
+    }
+    const kept = new Set(normalizeKeyPlanIds(current))
+    const allowed = (id) => {
+      const entry = parseKeyPlanEntry(id)
+      if (!entry) return false
+      return owned.has(id) || kept.has(id) || (entry.slot != null && kept.has(entry.plan_id))
+    }
+    if (ids.some((id) => !allowed(id))) {
       throw Object.assign(new Error('只能绑定该用户已有的套餐'), { status: 400, code: 'plan_not_owned' })
     }
     return ids
@@ -2555,7 +2572,9 @@ export function createPanelHandler(ctx) {
               })
             }
           }
-          if (Object.hasOwn(body || {}, 'plan_ids')) input.plan_ids = validKeyPlanIds(body.plan_ids, currentRec?.user_id)
+          if (Object.hasOwn(body || {}, 'plan_ids')) {
+            input.plan_ids = validKeyPlanIds(body.plan_ids, currentRec?.user_id, parseKeyPlanIds(currentRec?.plan_ids))
+          }
           const rec = apiKeyStore.update(id, input)
           if (!rec) {
             return json(res, 404, { ok: false, error: { message: 'api key not found' } })

@@ -24,6 +24,7 @@ import { enqueueWrite, writeBehindArmed } from '../db/write-behind.mjs'
 import { UsageLogsRepo } from '../db/repos/usage-logs-repo.mjs'
 import { classifyRequestError, resolveMutedErrorClasses } from './error-class.mjs'
 import { logCliCalls } from './cli-calls.mjs'
+import { planWeightForModel } from './plan-weights.mjs'
 import { costColumnsFromUsage, normalizeUsage } from './pricing.mjs'
 import { disjointOpenaiUsage } from '../protocol/openai-usage.mjs'
 import { REASONING_EFFORTS, modelMismatch, sessionIdForLog } from '../protocol/log-fields.mjs'
@@ -892,6 +893,8 @@ export class RequestLogStore {
       api_key_id: extra.api_key_id || null,
       // 套餐门控归属:花费统计按套餐切片时读这列。
       plan_id: extra.plan_id ?? null,
+      // 这条请求扣套餐时乘的系数(请求当时套餐的模型系数,按本行的 model 取)。
+      plan_weight: extra.plan_id ? planWeightForModel(extra.plan_weights, extra.model) : null,
       vm_id: extra.vm_id || null,
       account_id: extra.account_id || null,
       workspace: extra.workspace || null,

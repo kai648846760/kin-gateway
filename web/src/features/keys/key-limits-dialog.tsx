@@ -22,6 +22,12 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import type { KeyGroupType, KeyLimitsDraft } from './key-payload'
+import {
+  isKeyPlanChecked,
+  type KeyPlanOption,
+  toggleKeyPlan,
+  visibleKeyPlanOptions,
+} from './key-plans'
 import { keyVmSelection, vmsInGroup } from './key-vm-selection'
 
 const CONC = [0, 1, 2, 4, 8, 16, 20, 32, 64]
@@ -118,8 +124,8 @@ export function KeyLimitsDialog({
   channels?: ApiEndpoint[]
   channelsLoading?: boolean
   channelsError?: boolean
-  /** The key owner's plans. Given → the key can be bound to some of them. */
-  plans?: { id: string; name: string }[]
+  /** Every copy of the owner's plans. Given → the key can be bound to some of them. */
+  plans?: KeyPlanOption[]
   /** 租户：没有平台分组 / 可用 VM 这些槽位概念，密钥固定为全局（按套餐计量）。 */
   tenant?: boolean
 }) {
@@ -159,6 +165,9 @@ export function KeyLimitsDialog({
     // pools is only the option list. Reloading it must not wipe an open form.
   }, [open, mode, initial])
 
+  const planChoices = plans
+    ? visibleKeyPlanOptions(draft.plan_ids || [], plans)
+    : []
   const quotaOpts = mode === 'edit' ? QUOTA_EDIT : QUOTA_CREATE
   const rpmOpts = mode === 'edit' ? RPM_EDIT : RPM_CREATE
   const isApi = draft.category === 'api'
@@ -484,12 +493,12 @@ export function KeyLimitsDialog({
                 </Field>
               </div>
             ))}
-          {plans && plans.length > 0 ? (
+          {planChoices.length > 0 ? (
             <div className='space-y-2 sm:col-span-2'>
               <Label>可用套餐</Label>
               <div className='flex flex-wrap gap-x-5 gap-y-2 rounded-md border p-3'>
-                {plans.map((plan) => {
-                  const checked = (draft.plan_ids || []).includes(plan.id)
+                {planChoices.map((plan) => {
+                  const checked = isKeyPlanChecked(draft.plan_ids || [], plan)
                   return (
                     <label
                       key={plan.id}
@@ -497,19 +506,25 @@ export function KeyLimitsDialog({
                     >
                       <Checkbox
                         checked={checked}
+                        aria-label={plan.name}
                         onCheckedChange={(on) =>
-                          setDraft((d) => {
-                            const cur = d.plan_ids || []
-                            return {
-                              ...d,
-                              plan_ids: on
-                                ? [...cur, plan.id]
-                                : cur.filter((id) => id !== plan.id),
-                            }
-                          })
+                          setDraft((d) => ({
+                            ...d,
+                            plan_ids: toggleKeyPlan(
+                              d.plan_ids || [],
+                              plans || [],
+                              plan,
+                              on === true
+                            ),
+                          }))
                         }
                       />
-                      {plan.name}
+                      <span
+                        className={plan.expired ? 'text-muted-foreground' : ''}
+                      >
+                        {plan.name}
+                        {plan.expired ? '（已过期）' : ''}
+                      </span>
                     </label>
                   )
                 })}
@@ -517,7 +532,7 @@ export function KeyLimitsDialog({
               <p className='text-xs text-muted-foreground'>
                 {(draft.plan_ids || []).length === 0
                   ? '不选 = 这个密钥可用你的全部套餐。'
-                  : '这个密钥只消耗所选套餐的额度；选了多个时按套餐顺序依次使用，前一个用完才用下一个，不会重复扣费。'}
+                  : '这个密钥只消耗勾选的那几份套餐；同一个套餐的几份分开列出，勾哪份用哪份。勾了多份时按套餐顺序依次使用，前一份用完才用下一份，不会重复扣费。'}
               </p>
             </div>
           ) : null}

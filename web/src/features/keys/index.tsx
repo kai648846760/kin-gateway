@@ -41,6 +41,7 @@ import {
 } from './key-format'
 import { KeyLimitsDialog } from './key-limits-dialog'
 import { keyLimitsPayload, type KeyLimitsDraft } from './key-payload'
+import { keyPlanOptions, keyPlansLabel } from './key-plans'
 import { KeyRevealDialog, type RevealedKey } from './key-reveal-dialog'
 import { VmPoolsCard, vmPoolsQueryOptions } from './vm-pools-card'
 
@@ -60,16 +61,11 @@ export function KeysPage() {
     ...plansQueryOptions(),
     enabled: me.isSuccess && !isAdmin,
   })
-  // Keys bind to a plan, not to one copy of it: a user holding the same plan
-  // twice sees it once here, and a key bound to it draws on every copy.
-  const planName = new Map<string, string>()
-  for (const p of (myPlans.data?.items || []) as unknown as MyPlan[]) {
-    const id = p.plan_id || p.id
-    if (!planName.has(id)) planName.set(id, p.base_name || p.name)
-  }
+  // Every copy the tenant holds is its own option: a key can draw on one copy
+  // of a plan while another key draws on the other.
   const planOptions = isAdmin
     ? undefined
-    : [...planName].map(([id, name]) => ({ id, name }))
+    : keyPlanOptions((myPlans.data?.items || []) as unknown as MyPlan[])
   const vms = useQuery(vmsListQueryOptions())
   const vmItems = vms.data?.items || []
   const [createOpen, setCreateOpen] = useState(false)
@@ -229,7 +225,7 @@ export function KeysPage() {
       description={
         isAdmin
           ? '发给客户端的 sk-vm- 密钥。请求走这张密钥，不要把主控密钥写进环境变量。'
-          : '发给客户端的 sk-vm- 密钥。生成或编辑时可以选它消耗哪些套餐，不选就按顺序用你的全部套餐。'
+          : '发给客户端的 sk-vm- 密钥。生成或编辑时可以选它消耗哪几份套餐（同一个套餐的几份分开选），不选就按顺序用你的全部套餐。'
       }
       extra={<Button onClick={() => setCreateOpen(true)}>生成</Button>}
     >
@@ -269,7 +265,7 @@ export function KeysPage() {
                     isAdmin
                       ? undefined
                       : (k.plan_ids || []).length
-                        ? `套餐：${(k.plan_ids || []).map((id) => planName.get(id) || '已移除的套餐').join('、')}`
+                        ? `套餐：${keyPlansLabel(k.plan_ids || [], planOptions || [])}`
                         : '可用全部套餐'
                   }
                   busy={

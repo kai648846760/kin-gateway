@@ -149,6 +149,7 @@ const SUMMARY_COLUMNS = [
   'price_version',
   'user_id',
   'plan_id',
+  'plan_weight',
   'group_id',
   'actual_cost',
   'rate_multiplier',
@@ -413,11 +414,12 @@ export class UsageLogsRepo {
   }
 
   /**
-   * USD 花费聚合(套餐门控用):该用户 since 以来的 total_cost 之和。
+   * 套餐门控用:该用户 since 以来扣掉的套餐额度(美元)。
    * opts.planId:只统计归属到该套餐的请求(多套餐排队);opts.fableOnly:只统计
-   * claude-fable* 模型(fable 独立额度);opts.excludeFable:不含 fable 模型
-   * (5h 预算不承担 fable 花费);opts.fableWeight:fable 模型的花费乘以这个倍数再加总
-   * (7d 预算 = 非 fable + fable × 倍数),一条查询算完。
+   * claude-fable* 模型的原价花费(Fable 独立额度不乘系数);opts.excludeFable:不含 fable 模型
+   * (5h 预算不承担 fable 花费)。
+   * 其余情况每条按 total_cost × plan_weight(请求当时套餐的模型系数)加总;plan_weight 为空的
+   * 旧行按上线前的规则:Fable × opts.fableWeight(没给按 1),其他 × 1。
    */
   sumUserCost(userId, sinceIso, { planId = null, fableOnly = false, excludeFable = false, fableWeight = null } = {}) {
     const conds = ['user_id = ?', 'created_at >= ?']
@@ -425,12 +427,14 @@ export class UsageLogsRepo {
     if (planId) { conds.push('plan_id = ?'); args.push(String(planId)) }
     if (fableOnly) conds.push("lower(model) LIKE 'claude-fable%'")
     else if (excludeFable) conds.push("lower(COALESCE(model, '')) NOT LIKE 'claude-fable%'")
-    const weight = Number(fableWeight)
-    // 倍数是代码里的常量,校验成有限正数后直接写进 SQL(两种数据库的参数类型推断不用操心)。
-    const cost =
-      !fableOnly && !excludeFable && Number.isFinite(weight) && weight > 0 && weight !== 1
-        ? `COALESCE(total_cost, 0) * CASE WHEN lower(COALESCE(model, '')) LIKE 'claude-fable%' THEN ${weight} ELSE 1 END`
-        : 'COALESCE(total_cost, 0)'
+    const fw = Number(fableWeight)
+    // 倍数是代码里的常量,校验成有限非负数后直接写进 SQL(两种数据库的参数类型推断不用操心)。
+    const legacyFable = Number.isFinite(fw) && fw >= 0 ? fw : 1
+    const legacy =
+      excludeFable || legacyFable === 1
+        ? '1'
+        : `CASE WHEN lower(COALESCE(model, '')) LIKE 'claude-fable%' THEN ${legacyFable} ELSE 1 END`
+    const cost = fableOnly ? 'COALESCE(total_cost, 0)' : `COALESCE(total_cost, 0) * COALESCE(plan_weight, ${legacy})`
     const row = this.db
       .prepare(`SELECT COALESCE(SUM(${cost}), 0) AS s FROM usage_logs WHERE ${conds.join(' AND ')}`)
       .get(...args)

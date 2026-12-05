@@ -2,7 +2,7 @@
  * Claude 套餐(plan)store + 请求门控。
  *
  * 套餐给用户三个窗口上限:5 小时、7 天、Fable。每个窗口二选一:
- *   fixed —— limit 是美元花费上限(滚动窗口,按 usage_logs.total_cost 聚合);
+ *   fixed —— limit 是美元花费上限(滚动窗口,按 usage_logs.total_cost × 模型系数聚合,见下);
  *   auto  —— 对齐一种账号套餐类型(Team 高级 / Team 标准 / Max 5x …,存为
  *     account_id_* = 'tier:<类型>'):同类所有账号的读数一起推算一份窗口总额
  *     (plan-calibration,先剪掉网关看不全花费的段,再取加权中位斜率;每个号取中位数,同类账号再取中位数)。旧套餐里的单个账号 id 仍可用
@@ -10,11 +10,12 @@
  *     每位成员在这个美元预算内各自计花费;总额不足 $5 或还没推算出来按 $5。
  * 任一窗口剩余不足 1% 即拒绝请求(“当前额度不足”)。
  *
- * 扣额度的规则(2.1.64,运营定):
- *   非 Fable 模型 —— 扣 5h + 7d,门控只看 5h / 7d(Fable 用满不影响);
- *   Fable 模型    —— 扣 Fable(1 倍)+ 7d(按 Fable 花费的 fable_7d_weight 倍,每个套餐自己设,默认 3),
- *                   不扣 5h;
- *                   门控看 Fable / 7d。7d 用满所有模型都不能用,Fable 用满只停 Fable。
+ * 扣额度的规则(2.1.64 / 2.1.65,运营定):请求花费 × 套餐的模型系数 = 扣掉的额度(plan-weights.mjs)。
+ *   Opus / Sonnet / Haiku / 其他 —— 扣 5h + 7d(同一个系数,默认 1 / 2 / 40 / 1),门控只看 5h / 7d
+ *                                  (Fable 用满不影响);
+ *   Fable 模型                   —— 扣 Fable(原价)+ 7d(× Fable 系数,即 fable_7d_weight,默认 3),
+ *                                  不扣 5h;门控看 Fable / 7d。7d 用满所有模型都不能用,Fable 用满只停 Fable。
+ *   系数在请求时定下来(usage_logs.plan_weight),改系数只影响之后的请求。
  *   Fable 窗口和 7d 窗口同一个起点、同一个刷新时间(没用过 Fable 也一样)。
  */
 
@@ -24,6 +25,9 @@ import { DEFAULT_FABLE_7D_WEIGHT, PlansRepo, fableWeightOf } from '../db/repos/p
 import { WINDOW_5H_MS, WINDOW_7D_MS, parseResetMs } from '../pool/quota-window.mjs'
 import { PlanCalibration, accountWindowNow, hasWeeklyFable, normUtil } from './plan-calibration.mjs'
 import { PLAN_TYPE_LABELS } from '../pool/quota-tiers.mjs'
+import { DEFAULT_PLAN_WEIGHTS, PLAN_WEIGHT_FAMILIES, PLAN_WEIGHT_MAX, planWeightValue, planWeightsOf } from './plan-weights.mjs'
+
+export { DEFAULT_PLAN_WEIGHTS, PLAN_WEIGHT_FAMILIES, planModelFamily, planWeightForModel } from './plan-weights.mjs'
 
 /** auto 窗口的对齐目标:'tier:<类型>' = 套餐类型,其余 = 单个账号 id(旧套餐)。 */
 export const PLAN_TYPE_PREFIX = 'tier:'
@@ -94,6 +98,33 @@ function fableWeightInput(value) {
   }
   return Math.round(n * 100) / 100
 }
+const PLAN_WEIGHT_LABELS = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku', fable: 'Fable', other: '其他模型' }
+
+/**
+ * 管理员填的模型系数(可只给几格):0–100,两位小数;不认识的格子忽略,数不合法报错,
+ * 不静默改成默认值。base = 没给的格子沿用的值。
+ */
+function modelWeightsInput(raw, base) {
+  if (raw === undefined || raw === null) return { ...base }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    const err = new Error('模型系数格式不对')
+    err.code = 'invalid_model_weight'
+    throw err
+  }
+  const out = { ...base }
+  for (const family of PLAN_WEIGHT_FAMILIES) {
+    if (!Object.hasOwn(raw, family)) continue
+    const w = planWeightValue(raw[family])
+    if (w == null) {
+      const err = new Error(`${PLAN_WEIGHT_LABELS[family]} 的系数需在 0 到 ${PLAN_WEIGHT_MAX} 之间`)
+      err.code = 'invalid_model_weight'
+      throw err
+    }
+    out[family] = w
+  }
+  return out
+}
+
 export const PLAN_LOW_RATIO = 0.01 // 剩余低于 1% 直接拒绝
 /**
  * 对齐账号的窗口总额下限(美元)。读数不够、推算偏低或还没推算出来时按这个金额,
@@ -318,7 +349,7 @@ export class PlanStore {
     return this.repo.getById(id)
   }
 
-  create({ name, notes = '', mode_5h = 'fixed', limit_5h = 0, account_id_5h = '', mode_7d = 'fixed', limit_7d = 0, account_id_7d = '', mode_fable = 'off', limit_fable = 0, account_id_fable = '', fable_7d_weight = DEFAULT_FABLE_7D_WEIGHT } = {}) {
+  create({ name, notes = '', mode_5h = 'fixed', limit_5h = 0, account_id_5h = '', mode_7d = 'fixed', limit_7d = 0, account_id_7d = '', mode_fable = 'off', limit_fable = 0, account_id_fable = '', fable_7d_weight = DEFAULT_FABLE_7D_WEIGHT, model_weights } = {}) {
     const clean = assertPlanName(name)
     if (this.repo.getByName(clean)) {
       const err = new Error('套餐名称已存在')
@@ -338,10 +369,12 @@ export class PlanStore {
       mode_fable: fableModeOf(mode_fable),
       limit_fable: clampLimit(limit_fable),
       account_id_fable: accountIdOf(account_id_fable),
-      fable_7d_weight: fableWeightInput(fable_7d_weight),
       created_at: nowIso(),
       updated_at: nowIso(),
     }
+    // 模型系数:Fable 一格和 fable_7d_weight 是同一个数(两种写法都收,model_weights 优先)。
+    rec.model_weights = modelWeightsInput(model_weights, { ...DEFAULT_PLAN_WEIGHTS, fable: fableWeightInput(fable_7d_weight) })
+    rec.fable_7d_weight = rec.model_weights.fable
     assertPlanShape(rec)
     return this.repo.insert(rec)
   }
@@ -361,7 +394,10 @@ export class PlanStore {
       next.name = clean
     }
     if (patch.notes != null) next.notes = String(patch.notes || '').slice(0, 500)
-    if (patch.fable_7d_weight !== undefined) next.fable_7d_weight = fableWeightInput(patch.fable_7d_weight)
+    const weights = planWeightsOf(rec.model_weights, { fable: rec.fable_7d_weight })
+    if (patch.fable_7d_weight !== undefined) weights.fable = fableWeightInput(patch.fable_7d_weight)
+    next.model_weights = modelWeightsInput(patch.model_weights, weights)
+    next.fable_7d_weight = next.model_weights.fable
     for (const k of ['5h', '7d', 'fable']) {
       const modeKey = `mode_${k}`
       const limitKey = `limit_${k}`
@@ -386,7 +422,7 @@ export class PlanStore {
       .map((r) => {
         const plan = this.get(r.plan_id)
         if (!plan) return null
-        // id 仍是套餐 id(Key 绑定套餐按它筛,两份都算);binding 是这一份的归属键;
+        // id 仍是套餐 id,slot 是第几份(Key 的绑定按这两项筛,见 keyBindsPlan);binding 是这一份的归属键;
         // name 第 2 份起带「· 第 n 份」,base_name 是套餐本名。
         return {
           ...plan,
@@ -721,17 +757,15 @@ function userWindow(plan, key, { userId, usageRepo, plansRepo, now }) {
 }
 
 /**
- * 窗口内归属本套餐的已扣金额(美元):5h 只算非 Fable;7d = 非 Fable + Fable × 套餐的倍数
- * (倍数 0 = Fable 不扣 7d);Fable 只算 Fable。
+ * 窗口内归属本套餐的已扣金额(美元):每条请求花费 × 它当时的系数(usage_logs.plan_weight)。
+ *   5h    —— 只算非 Fable;
+ *   7d    —— 全部模型(Fable 的系数就是扣 7 天的倍数,0 = 不扣);
+ *   fable —— 只算 Fable,原价。
+ * 没记系数的旧行按上线前的规则:非 Fable × 1,Fable × 套餐当前的 fable_7d_weight。
  */
 function windowSpendUsd(usageRepo, userId, sinceIso, planId, key, fableWeight = DEFAULT_FABLE_7D_WEIGHT) {
-  const weight = fableWeightOf(fableWeight)
   const opts =
-    key === 'fable'
-      ? { fableOnly: true }
-      : key === '5h' || weight === 0
-        ? { excludeFable: true }
-        : { fableWeight: weight }
+    key === 'fable' ? { fableOnly: true } : key === '5h' ? { excludeFable: true } : { fableWeight: fableWeightOf(fableWeight) }
   return Number(usageRepo?.sumUserCost?.(userId, sinceIso, { planId, ...opts })) || 0
 }
 
@@ -873,15 +907,47 @@ export function planWindowStatus(plan, windowKey, { userId, usageRepo, accountsR
 }
 
 /**
+ * Key 的套餐绑定写法(api_keys.plan_ids 里的每一项):
+ *   「套餐 id」   —— 这个套餐的每一份(2.1.64 及以前的写法,也是以后再加的份自动算进来);
+ *   「套餐 id#n」 —— 只用第 n 份,第 1 份写「套餐 id#1」(和花费归属键不同:归属键第 1 份不带 #)。
+ */
+export function keyPlanCopyId(planId, slot = 1) {
+  const n = Math.trunc(Number(slot)) || 1
+  return `${planId}#${n}`
+}
+
+/** Key 的一项绑定 → { plan_id, slot };slot = null 表示这个套餐的每一份。格式不对返回 null。 */
+export function parseKeyPlanEntry(entry) {
+  const raw = String(entry ?? '').trim()
+  if (!raw) return null
+  const m = /^(.+?)#(\d{1,3})$/.exec(raw)
+  if (!m) return raw.includes('#') ? null : { plan_id: raw, slot: null }
+  const slot = Number(m[2])
+  if (!(slot >= 1 && slot <= PLAN_SLOT_MAX)) return null
+  return { plan_id: m[1], slot }
+}
+
+/** 用户名下的一份套餐(id = 套餐 id,slot = 第几份)是否在 Key 的绑定里。 */
+export function keyBindsPlan(keyPlanIds, plan) {
+  if (!plan?.id) return false
+  const slot = Math.trunc(Number(plan.slot)) || 1
+  return (Array.isArray(keyPlanIds) ? keyPlanIds : []).some((entry) => {
+    const e = parseKeyPlanEntry(entry)
+    return !!e && e.plan_id === plan.id && (e.slot == null || e.slot === slot)
+  })
+}
+
+/**
  * The plans one API key may draw on: the user's plans in the user's order,
- * narrowed to the key's bound plan ids when it has any. Each request is still
- * attributed to exactly one of them (assertPlanAvailable), so a key bound to
- * several plans uses them one after another and never charges twice.
+ * narrowed to the key's bindings when it has any (a whole plan or single
+ * copies, see keyPlanCopyId). Each request is still attributed to exactly one
+ * of them (assertPlanAvailable), so a key bound to several uses them one after
+ * another and never charges twice.
  */
 export function plansForKey(userPlans, keyPlanIds) {
   const list = Array.isArray(userPlans) ? userPlans.filter(Boolean) : []
-  const bound = Array.isArray(keyPlanIds) ? keyPlanIds.map(String) : []
-  return bound.length ? list.filter((plan) => bound.includes(plan.id)) : list
+  const bound = Array.isArray(keyPlanIds) ? keyPlanIds.map(String).filter(Boolean) : []
+  return bound.length ? list.filter((plan) => keyBindsPlan(bound, plan)) : list
 }
 
 /**
@@ -894,7 +960,7 @@ export function plansForKey(userPlans, keyPlanIds) {
 export function planExpirySummary(store, userId, { keyPlanIds = [], now = Date.now() } = {}) {
   if (!store || !userId) return null
   const rows = store.userPlanRows(userId, { now })
-  // Key 按套餐 id 绑定(同一个套餐的几份都算),筛完再把 id 换成每一份的归属键。
+  // 先按 Key 的绑定筛(套餐 id = 每一份,「套餐 id#n」= 那一份),再把 id 换成每一份的归属键。
   const perSlot = (p, slot) => ({ ...p, id: planBindingKey(p.id, slot), plan_id: p.id, slot })
   let items = plansForKey(
     rows

@@ -6,6 +6,8 @@ import type {
   MyPlanWindow,
   Plan,
   PlanEstimate,
+  PlanModelFamily,
+  PlanModelWeights,
   PlanWindowKey,
   PlanWindowMode,
   PlanWindowStatus,
@@ -42,26 +44,28 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { EmptyState } from '@/components/empty-state'
 import { PageHeader } from '@/components/page-header'
 import { QueryGate } from '@/components/query-gate'
 import { meQueryOptions } from '@/features/auth/queries'
 import { PlanExpiryLine } from '@/features/plans/plan-expiry-card'
 import {
+  DEFAULT_PLAN_WEIGHTS,
+  equivalentSpend,
   fableWeight,
   fableWeightText,
+  isDefaultWeight,
   pct,
+  PLAN_WEIGHT_MAX,
+  PLAN_WEIGHT_ROWS,
   planLapseText,
+  planWeights,
   usd,
   usedRatio,
+  weightRuleText,
+  weightText,
+  weightValue,
   windowCellParts,
   windowNote,
   windowState,
@@ -79,13 +83,32 @@ export function PlansPage() {
   return <AdminPlansPage />
 }
 
-function WindowCell({ st, extra }: { st?: PlanWindowStatus; extra?: string }) {
+/** 窗口这一格能折合多少原价花费:只在总额已知时(固定额度,或对齐后已推算 / 按下限)。 */
+function windowLimit(st?: PlanWindowStatus): number | null {
+  const state = windowState(st)
+  if (state !== 'ok' && state !== 'fresh') return null
+  const n = Number(st?.limit)
+  return n > 0 ? n : null
+}
+
+/** 管理员卡片里的一个额度:窗口名、总额、对齐与用量、推算依据。 */
+function AdminWindowBlock({
+  label,
+  st,
+}: {
+  label: string
+  st?: PlanWindowStatus
+}) {
   const c = windowCellParts(st)
   return (
-    <TableCell className='align-top' title={windowSummary(st)}>
+    <div
+      className='min-w-0 rounded-md border bg-muted/30 px-3 py-2.5'
+      title={windowSummary(st)}
+    >
+      <div className='text-xs font-medium text-muted-foreground'>{label}</div>
       <div
         className={cn(
-          'text-sm font-medium tabular-nums',
+          'mt-0.5 text-base font-semibold tabular-nums',
           c.muted && 'font-normal text-muted-foreground',
           c.warn && 'text-[color:var(--status-warn)]'
         )}
@@ -93,27 +116,254 @@ function WindowCell({ st, extra }: { st?: PlanWindowStatus; extra?: string }) {
         {c.main}
       </div>
       {c.sub ? (
-        <div className='max-w-[15rem] truncate text-xs text-muted-foreground'>
-          {c.sub}
-        </div>
+        <div className='truncate text-xs text-muted-foreground'>{c.sub}</div>
       ) : null}
       {c.hint ? (
-        <div className='max-w-[15rem] truncate text-[11px] text-[color:var(--text-tertiary)]'>
+        <div className='truncate text-[11px] text-[color:var(--text-tertiary)]'>
           {c.hint}
         </div>
       ) : null}
-      {extra ? (
-        <div className='max-w-[15rem] truncate text-[11px] text-muted-foreground'>
-          {extra}
+    </div>
+  )
+}
+
+/** 一个系数小标签;和默认值不同的加底色,鼠标悬停说明扣哪些额度。 */
+function WeightChip({
+  family,
+  label,
+  weight,
+}: {
+  family: PlanModelFamily
+  label: string
+  weight: number
+}) {
+  const changed = !isDefaultWeight(family, weight)
+  return (
+    <span
+      className={cn(
+        'inline-flex items-baseline gap-1 rounded-md border px-2 py-0.5 text-xs',
+        changed && 'border-primary/40 bg-primary/5'
+      )}
+      title={`${label}:${weightRuleText(family, weight)}${changed ? `(默认 ${weightText(DEFAULT_PLAN_WEIGHTS[family])})` : ''}`}
+    >
+      <span className='text-muted-foreground'>{label}</span>
+      <span
+        className={cn(
+          'font-mono font-semibold tabular-nums',
+          weight === 0 && 'text-muted-foreground line-through'
+        )}
+      >
+        ×{weightText(weight)}
+      </span>
+    </span>
+  )
+}
+
+/** 卡片下半部分:两组系数(扣 5 小时 + 7 天 / 扣 Fable + 7 天)与 5 小时额度折合的原价。 */
+function PlanWeightStrip({ plan }: { plan: Plan }) {
+  const weights = planWeights(plan)
+  const limit5h = windowLimit(plan.windows?.['5h'])
+  const shared = PLAN_WEIGHT_ROWS.filter((r) => r.family !== 'fable')
+  const fable = PLAN_WEIGHT_ROWS.find((r) => r.family === 'fable')!
+  const equiv = limit5h
+    ? shared
+        .filter((r) => r.family !== 'other')
+        .map((r) => {
+          const n = equivalentSpend(limit5h, weights[r.family])
+          return `${r.label} ${n == null ? '不扣' : usd(n)}`
+        })
+        .join(' · ')
+    : ''
+  return (
+    <div className='space-y-2 rounded-md border border-dashed px-3 py-2.5'>
+      <div className='flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5'>
+        <span className='text-xs font-medium text-muted-foreground'>
+          模型系数
+        </span>
+        <span className='text-[11px] text-[color:var(--text-tertiary)]'>
+          花费 × 系数 = 扣掉的额度
+        </span>
+      </div>
+      <div className='grid grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-x-2 gap-y-1.5'>
+        <span className='text-[11px] text-muted-foreground'>
+          扣 5 小时 + 7 天
+        </span>
+        <div className='flex flex-wrap gap-1.5'>
+          {shared.map((r) => (
+            <WeightChip
+              key={r.family}
+              family={r.family}
+              label={r.label}
+              weight={weights[r.family]}
+            />
+          ))}
         </div>
+        <span className='text-[11px] text-muted-foreground'>
+          扣 Fable + 7 天
+        </span>
+        <div className='flex flex-wrap items-baseline gap-1.5'>
+          <WeightChip
+            family='fable'
+            label={fable.label}
+            weight={weights.fable}
+          />
+          <span className='text-[11px] text-[color:var(--text-tertiary)]'>
+            {weights.fable === 0
+              ? 'Fable 额度按原价扣,不扣 7 天'
+              : '系数只乘 7 天,Fable 额度按原价扣'}
+          </span>
+        </div>
+      </div>
+      {equiv ? (
+        <p
+          className='truncate text-[11px] text-muted-foreground'
+          title={`5 小时额度 ${usd(limit5h!)} 用满时,各模型的原价花费`}
+        >
+          5 小时 {usd(limit5h!)} 折合原价:{equiv}
+        </p>
       ) : null}
-    </TableCell>
+    </div>
+  )
+}
+
+/** 页面顶部的扣额度规则:哪类模型扣哪些额度。 */
+function WeightRuleCard() {
+  const cell = 'py-1.5 pr-4'
+  const off = 'text-[color:var(--text-tertiary)]'
+  return (
+    <div className='rounded-lg border bg-muted/30 px-4 py-3 text-xs'>
+      <div className='flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1'>
+        <p className='text-sm font-medium'>扣额度规则</p>
+        <p className='text-muted-foreground'>
+          请求花费 × 套餐的模型系数 =
+          扣掉的额度;系数在请求时定下来,改系数只影响之后的请求
+        </p>
+      </div>
+      <table className='mt-2 w-full max-w-2xl text-left tabular-nums'>
+        <thead className='text-muted-foreground'>
+          <tr>
+            <th className={cn(cell, 'font-normal')}>模型</th>
+            <th className={cn(cell, 'font-normal')}>5 小时</th>
+            <th className={cn(cell, 'font-normal')}>7 天</th>
+            <th className={cn(cell, 'font-normal')}>Fable 额度</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr className='border-t'>
+            <td className={cell}>Opus · Sonnet · Haiku · 其他</td>
+            <td className={cell}>× 系数</td>
+            <td className={cell}>× 系数</td>
+            <td className={cn(cell, off)}>不扣</td>
+          </tr>
+          <tr className='border-t'>
+            <td className={cell}>Fable</td>
+            <td className={cn(cell, off)}>不扣</td>
+            <td className={cell}>× 系数</td>
+            <td className={cell}>原价</td>
+          </tr>
+        </tbody>
+      </table>
+      <p className='mt-2 text-muted-foreground'>
+        默认系数 Opus 1 · Sonnet 2 · Haiku 40 · Fable 3 · 其他 1(按官方单价折成
+        Opus 等价金额),每个套餐可以自己改,0 = 这一类不扣。7
+        天用满所有模型都停,Fable 额度用满只停 Fable。
+      </p>
+    </div>
+  )
+}
+
+function AdminPlanCard({
+  plan,
+  onEdit,
+  onRecalibrate,
+  onRemove,
+}: {
+  plan: Plan
+  onEdit: () => void
+  onRecalibrate: () => void
+  onRemove: () => void
+}) {
+  const auto =
+    plan.mode_5h === 'auto' ||
+    plan.mode_7d === 'auto' ||
+    plan.mode_fable === 'auto'
+  return (
+    <Card className='gap-3 py-4'>
+      <CardHeader className='flex items-start justify-between gap-3 px-4'>
+        <div className='min-w-0'>
+          <CardTitle className='truncate text-base' title={plan.name}>
+            {plan.name}
+          </CardTitle>
+          <p className='mt-0.5 text-xs text-muted-foreground'>
+            {plan.assigned_users ?? 0} 位成员 · 创建于{' '}
+            {fmtAgo(plan.created_at) || '--'}
+          </p>
+          {plan.notes ? (
+            <p
+              className='mt-0.5 truncate text-xs text-muted-foreground'
+              title={plan.notes}
+            >
+              {plan.notes}
+            </p>
+          ) : null}
+        </div>
+        <div className='-mt-1 -mr-2 flex shrink-0 items-center'>
+          <Button
+            size='icon'
+            variant='ghost'
+            className='size-8'
+            title='编辑'
+            aria-label={`编辑 ${plan.name}`}
+            onClick={onEdit}
+          >
+            <Pencil className='size-4' />
+          </Button>
+          {auto ? (
+            <Button
+              size='icon'
+              variant='ghost'
+              className='size-8'
+              title='重新推算对齐总额'
+              aria-label={`重新校准 ${plan.name}`}
+              onClick={onRecalibrate}
+            >
+              <RotateCcw className='size-4' />
+            </Button>
+          ) : null}
+          <Button
+            size='icon'
+            variant='ghost'
+            className='size-8 text-muted-foreground hover:text-destructive'
+            title='删除'
+            aria-label={`删除 ${plan.name}`}
+            onClick={onRemove}
+          >
+            <Trash2 className='size-4' />
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent className='space-y-3 px-4'>
+        <div className='grid gap-2 sm:grid-cols-3'>
+          {(['5h', '7d', 'fable'] as const).map((key) => (
+            <AdminWindowBlock
+              key={key}
+              label={
+                key === 'fable' ? 'Fable 额度' : `${WINDOW_LABELS[key]}额度`
+              }
+              st={plan.windows?.[key]}
+            />
+          ))}
+        </div>
+        <PlanWeightStrip plan={plan} />
+      </CardContent>
+    </Card>
   )
 }
 
 function AdminPlansPage() {
   const queryClient = useQueryClient()
   const plans = useQuery(plansQueryOptions())
+  const items = plans.data?.items || []
   const [editing, setEditing] = useState<Plan | null>(null)
   const [creating, setCreating] = useState(false)
   const [removing, setRemoving] = useState<Plan | null>(null)
@@ -164,7 +414,7 @@ function AdminPlansPage() {
   return (
     <PageHeader
       title='套餐'
-      description='5 小时 / 7 天 / Fable 三个额度:固定美元上限,或对齐一种账号套餐类型(同类账号的读数一起推算)。多套餐按顺序排队扣减,用户侧只显示百分比。'
+      description='5 小时 / 7 天 / Fable 三个额度:固定美元上限,或对齐一种账号套餐类型(同类账号的读数一起推算)。不同模型按套餐的系数折算扣减,多套餐按顺序排队,用户侧只显示百分比。'
       extra={
         <Button onClick={() => setCreating(true)}>
           <Plus className='size-4' /> 新建套餐
@@ -172,86 +422,32 @@ function AdminPlansPage() {
       }
     >
       <QueryGate loading={plans.isPending} error={plans.error}>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>名称</TableHead>
-              <TableHead>5 小时额度</TableHead>
-              <TableHead>7 天额度</TableHead>
-              <TableHead>Fable 额度</TableHead>
-              <TableHead className='text-right'>成员</TableHead>
-              <TableHead>创建</TableHead>
-              <TableHead className='text-end'>操作</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {(plans.data?.items || []).map((plan) => (
-              <TableRow key={plan.id}>
-                <TableCell className='font-medium'>
-                  {plan.name}
-                  {plan.notes ? (
-                    <p className='text-xs font-normal text-muted-foreground'>
-                      {plan.notes}
-                    </p>
-                  ) : null}
-                </TableCell>
-                <WindowCell st={plan.windows?.['5h']} />
-                <WindowCell st={plan.windows?.['7d']} />
-                <WindowCell
-                  st={plan.windows?.fable}
-                  extra={fableWeightText(fableWeight(plan))}
+        <div className='space-y-4'>
+          <WeightRuleCard />
+          {items.length === 0 ? (
+            <EmptyState
+              reason='还没有套餐。'
+              actionLabel='新建套餐'
+              onAction={() => setCreating(true)}
+            />
+          ) : (
+            <div className='grid gap-4 xl:grid-cols-2'>
+              {items.map((plan) => (
+                <AdminPlanCard
+                  key={plan.id}
+                  plan={plan}
+                  onEdit={() => setEditing(plan)}
+                  onRecalibrate={() => setRecalibrating(plan)}
+                  onRemove={() => setRemoving(plan)}
                 />
-                <TableCell className='text-right tabular-nums'>
-                  {plan.assigned_users ?? 0}
-                </TableCell>
-                <TableCell className='text-muted-foreground'>
-                  {fmtAgo(plan.created_at) || '--'}
-                </TableCell>
-                {/* 图标按钮:三个文字按钮在 1440 宽下会把操作列挤出表格。 */}
-                <TableCell className='text-end whitespace-nowrap'>
-                  <Button
-                    size='icon'
-                    variant='ghost'
-                    className='size-8'
-                    title='编辑'
-                    aria-label={`编辑 ${plan.name}`}
-                    onClick={() => setEditing(plan)}
-                  >
-                    <Pencil className='size-4' />
-                  </Button>
-                  {plan.mode_5h === 'auto' ||
-                  plan.mode_7d === 'auto' ||
-                  plan.mode_fable === 'auto' ? (
-                    <Button
-                      size='icon'
-                      variant='ghost'
-                      className='size-8'
-                      title='重新推算对齐总额'
-                      aria-label={`重新校准 ${plan.name}`}
-                      onClick={() => setRecalibrating(plan)}
-                    >
-                      <RotateCcw className='size-4' />
-                    </Button>
-                  ) : null}
-                  <Button
-                    size='icon'
-                    variant='ghost'
-                    className='size-8 text-muted-foreground hover:text-destructive'
-                    title='删除'
-                    aria-label={`删除 ${plan.name}`}
-                    onClick={() => setRemoving(plan)}
-                  >
-                    <Trash2 className='size-4' />
-                  </Button>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+              ))}
+            </div>
+          )}
+        </div>
       </QueryGate>
 
       <Dialog open={creating} onOpenChange={setCreating}>
-        <DialogContent className='sm:max-w-2xl'>
+        <DialogContent className='max-h-[92vh] overflow-y-auto sm:max-w-2xl'>
           <PlanForm
             plan={null}
             onClose={() => setCreating(false)}
@@ -263,7 +459,7 @@ function AdminPlansPage() {
         open={!!editing}
         onOpenChange={(open) => !open && setEditing(null)}
       >
-        <DialogContent className='sm:max-w-2xl'>
+        <DialogContent className='max-h-[92vh] overflow-y-auto sm:max-w-2xl'>
           {editing ? (
             <PlanForm
               plan={editing}
@@ -508,6 +704,47 @@ function accountEstimateText(
   return `账号已用 ${pct(est.utilization)} · ${total}`
 }
 
+/** 系数表单里的输入草稿:一律显示成去掉多余 0 的字符串。 */
+function weightDraft(w: PlanModelWeights): Record<PlanModelFamily, string> {
+  return Object.fromEntries(
+    PLAN_WEIGHT_ROWS.map((r) => [r.family, weightText(w[r.family])])
+  ) as Record<PlanModelFamily, string>
+}
+
+/** 「5 小时 ×40」「Fable 原价」「7 天 不扣」这样的小标签。 */
+function WeightWindowPill({
+  window: key,
+  family,
+  weight,
+}: {
+  window: PlanWindowKey
+  family: PlanModelFamily
+  weight: number | null
+}) {
+  // Fable 额度按原价扣,不乘系数。
+  const raw = family === 'fable' && key === 'fable'
+  const off = !raw && weight === 0
+  return (
+    <span
+      className={cn(
+        'inline-flex items-baseline gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px]',
+        off && 'text-[color:var(--text-tertiary)]'
+      )}
+    >
+      {key === 'fable' ? 'Fable 额度' : WINDOW_LABELS[key]}
+      <span className='font-mono font-semibold text-foreground tabular-nums'>
+        {raw
+          ? '原价'
+          : weight == null
+            ? '?'
+            : off
+              ? '不扣'
+              : `×${weightText(weight)}`}
+      </span>
+    </span>
+  )
+}
+
 function PlanForm({
   plan,
   onClose,
@@ -545,22 +782,48 @@ function PlanForm({
       account: plan?.account_id_fable ?? '',
     },
   }))
-  // Fable 花费在 7 天额度里按几倍扣(每个套餐自己设,默认 3)。
-  const [weight, setWeight] = useState(() => String(fableWeight(plan)))
-  const weightNum = Number(weight)
-  const weightOk =
-    weight.trim() !== '' &&
-    Number.isFinite(weightNum) &&
-    weightNum >= 0 &&
-    weightNum <= 100
-  const weightShown = fableWeightText(
-    weightOk ? Math.round(weightNum * 100) / 100 : fableWeight(plan)
+  // 模型系数(花费 × 系数 = 扣掉的额度),输入框里是字符串,保存时校验。
+  const [weights, setWeights] = useState<Record<PlanModelFamily, string>>(() =>
+    weightDraft(planWeights(plan))
   )
+  const parsed = Object.fromEntries(
+    PLAN_WEIGHT_ROWS.map((r) => [r.family, weightValue(weights[r.family])])
+  ) as Record<PlanModelFamily, number | null>
+  const allDefault = PLAN_WEIGHT_ROWS.every(
+    (r) => parsed[r.family] === DEFAULT_PLAN_WEIGHTS[r.family]
+  )
+  const fableShown = fableWeightText(parsed.fable ?? fableWeight(plan))
   const setWin = (key: PlanWindowKey, patch: Partial<WindowDraft>) =>
     setW((prev) => ({ ...prev, [key]: { ...prev[key], ...patch } }))
   const anyAuto = (['5h', '7d', 'fable'] as const).some(
     (key) => w[key].mode === 'auto'
   )
+  /** 对齐目标的推算(类型优先;旧套餐按单个账号对齐时是那个账号)。 */
+  const alignOf = (key: PlanWindowKey) => {
+    const account = w[key].account
+    const typeOpt = typeItems.find((t) => t.value === account)
+    // 旧套餐按单个账号对齐(升级时会自动迁移成类型,这里只做兜底展示)。
+    const legacy = account.startsWith(PLAN_TYPE_PREFIX)
+      ? null
+      : accountItems.find((a) => a.account_id === account)
+    const est = typeOpt ? typeOpt.windows?.[key] : legacy?.windows?.[key]
+    return { typeOpt, legacy, est }
+  }
+  /** 草稿里这个窗口的总额(美元);未知为 null。用来把系数折成原价花费。 */
+  const draftLimit = (key: '5h' | '7d'): number | null => {
+    const d = w[key]
+    if (d.mode === 'fixed') {
+      const n = Number(d.limit)
+      return n > 0 ? n : null
+    }
+    if (d.mode !== 'auto' || !d.account) return null
+    const est = alignOf(key).est
+    if (!est) return null
+    const min = est.min_usd ?? 5
+    return est.effective ?? Math.max(est.estimate ?? 0, min)
+  }
+  const limit5h = draftLimit('5h')
+  const limit7d = draftLimit('7d')
 
   const body = () => ({
     name: name.trim(),
@@ -574,14 +837,17 @@ function PlanForm({
     mode_fable: w.fable.mode,
     limit_fable: Number(w.fable.limit) || 0,
     account_id_fable: w.fable.mode === 'auto' ? w.fable.account : '',
-    fable_7d_weight: Math.round(weightNum * 100) / 100,
+    model_weights: Object.fromEntries(
+      PLAN_WEIGHT_ROWS.map((r) => [r.family, parsed[r.family]])
+    ),
   })
 
   const save = useMutation({
     mutationFn: async () => {
       if (!name.trim()) throw new Error('套餐名称必填')
-      if (!weightOk)
-        throw new Error('Fable 扣 7 天额度的倍数请填 0 到 100 之间的数')
+      for (const r of PLAN_WEIGHT_ROWS)
+        if (parsed[r.family] == null)
+          throw new Error(`${r.label} 的系数请填 0 到 100 之间的数`)
       for (const key of ['5h', '7d', 'fable'] as const) {
         const f = WINDOW_FIELDS[key]
         if (w[key].mode === 'auto' && !w[key].account)
@@ -626,7 +892,7 @@ function PlanForm({
       <DialogHeader>
         <DialogTitle>{plan ? `编辑「${plan.name}」` : '新建套餐'}</DialogTitle>
         <DialogDescription>
-          每个额度可以填固定美元上限,也可以对齐一种账号套餐类型自动推算。
+          每个额度可以填固定美元上限,也可以对齐一种账号套餐类型自动推算;不同模型按下方系数折算扣减。
         </DialogDescription>
       </DialogHeader>
 
@@ -658,14 +924,7 @@ function PlanForm({
           {(['5h', '7d', 'fable'] as const).map((key) => {
             const f = WINDOW_FIELDS[key]
             const { mode, limit, account } = w[key]
-            const typeOpt = typeItems.find((t) => t.value === account)
-            // 旧套餐按单个账号对齐(升级时会自动迁移成类型,这里只做兜底展示)。
-            const legacy = account.startsWith(PLAN_TYPE_PREFIX)
-              ? null
-              : accountItems.find((a) => a.account_id === account)
-            const est = typeOpt
-              ? typeOpt.windows?.[key]
-              : legacy?.windows?.[key]
+            const { typeOpt, legacy, est } = alignOf(key)
             return (
               <div
                 key={key}
@@ -781,8 +1040,8 @@ function PlanForm({
                     </>
                   ) : (
                     <p className='pt-2 text-xs text-muted-foreground'>
-                      Fable 模型的请求只看本套餐的 7 天额度({weightShown}
-                      ),不扣 5 小时
+                      Fable 请求只看本套餐的 7 天额度({fableShown}
+                      ),不扣 5 小时。倍数在下方「模型系数」里改
                     </p>
                   )}
                   {key === 'fable' &&
@@ -795,37 +1054,111 @@ function PlanForm({
                     </p>
                   ) : key === 'fable' && mode !== 'off' ? (
                     <p className='text-xs text-muted-foreground'>
-                      Fable 请求扣 Fable 额度,同时{weightShown}
-                      额度,不扣 5 小时;7 天用满所有模型都停,Fable 用满只停
+                      Fable 请求扣 Fable 额度(原价),同时{fableShown}
+                      ,不扣 5 小时;7 天用满所有模型都停,Fable 用满只停
                       Fable。Fable 和 7 天同一个刷新时间。不含 Fable 的套餐填 0
                     </p>
                   ) : null}
-                  {key === 'fable' ? (
-                    <div className='flex flex-wrap items-center gap-2 pt-1 text-xs text-muted-foreground'>
-                      <Label
-                        htmlFor='plan-fable-weight'
-                        className='text-xs font-normal text-muted-foreground'
-                      >
-                        扣 7 天额度的倍数
-                      </Label>
-                      <Input
-                        id='plan-fable-weight'
-                        type='number'
-                        min={0}
-                        max={100}
-                        step='0.1'
-                        inputMode='decimal'
-                        className='h-8 w-20'
-                        value={weight}
-                        onChange={(e) => setWeight(e.target.value)}
-                        aria-label='Fable 扣 7 天额度的倍数'
-                        aria-invalid={!weightOk}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+
+      <div className='space-y-1.5'>
+        <div className='flex items-end justify-between gap-3'>
+          <div className='space-y-0.5'>
+            <Label>模型系数</Label>
+            <p className='text-xs text-muted-foreground'>
+              请求花费 × 系数 = 扣掉的额度;0 =
+              这一类不扣。改动只影响之后的请求。
+            </p>
+          </div>
+          <Button
+            type='button'
+            variant='ghost'
+            size='sm'
+            className='shrink-0'
+            disabled={allDefault}
+            onClick={() => setWeights(weightDraft(DEFAULT_PLAN_WEIGHTS))}
+          >
+            <RotateCcw className='size-3.5' /> 恢复默认
+          </Button>
+        </div>
+        <div className='divide-y rounded-md border'>
+          {PLAN_WEIGHT_ROWS.map(({ family, label, windows }) => {
+            const v = parsed[family]
+            const base = family === 'fable' ? limit7d : limit5h
+            const eq = v != null && base ? equivalentSpend(base, v) : null
+            return (
+              <div
+                key={family}
+                className='grid grid-cols-[5rem_6.5rem_minmax(0,1fr)] items-center gap-3 px-3 py-2'
+              >
+                <Label
+                  htmlFor={`plan-weight-${family}`}
+                  className='text-sm font-medium'
+                >
+                  {label}
+                </Label>
+                <div className='relative'>
+                  <span className='pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-sm text-muted-foreground'>
+                    ×
+                  </span>
+                  <Input
+                    id={`plan-weight-${family}`}
+                    type='number'
+                    min={0}
+                    max={PLAN_WEIGHT_MAX}
+                    step='0.1'
+                    inputMode='decimal'
+                    className='h-8 pl-6 tabular-nums'
+                    value={weights[family]}
+                    onChange={(e) =>
+                      setWeights((prev) => ({
+                        ...prev,
+                        [family]: e.target.value,
+                      }))
+                    }
+                    aria-label={`${label} 系数`}
+                    aria-invalid={v == null}
+                  />
+                </div>
+                <div className='min-w-0 space-y-0.5 text-xs text-muted-foreground'>
+                  <div className='flex flex-wrap items-center gap-1'>
+                    {windows.map((k) => (
+                      <WeightWindowPill
+                        key={k}
+                        window={k}
+                        family={family}
+                        weight={v}
                       />
-                      <span>
-                        倍(Fable 花费 × 倍数 = 扣掉的 7 天额度;0 = 不扣 7
-                        天,默认 3)
+                    ))}
+                    {family !== 'fable' ? (
+                      <span className='text-[11px] text-[color:var(--text-tertiary)]'>
+                        不扣 Fable
                       </span>
-                    </div>
+                    ) : (
+                      <span className='text-[11px] text-[color:var(--text-tertiary)]'>
+                        不扣 5 小时
+                      </span>
+                    )}
+                    {v != null && !isDefaultWeight(family, v) ? (
+                      <span className='text-[11px] text-[color:var(--text-tertiary)]'>
+                        · 默认 {weightText(DEFAULT_PLAN_WEIGHTS[family])}
+                      </span>
+                    ) : null}
+                  </div>
+                  {v == null ? (
+                    <p className='text-[11px] text-destructive'>
+                      请填 0 到 {PLAN_WEIGHT_MAX} 之间的数
+                    </p>
+                  ) : eq != null && base ? (
+                    <p className='truncate text-[11px]'>
+                      {family === 'fable' ? '7 天' : '5 小时'} {usd(base)} 用满
+                      ≈ {label} 原价 {usd(eq)}
+                    </p>
                   ) : null}
                 </div>
               </div>

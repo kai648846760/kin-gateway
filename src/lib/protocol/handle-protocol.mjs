@@ -211,6 +211,16 @@ export function refusalSessionBlockDecision(reason, classifier = null) {
   return { block: true }
 }
 
+/**
+ * 套餐门控放行后,这次请求归属的套餐:归属键(「套餐 id」或「套餐 id#n」)+ 那个套餐此刻的
+ * 模型系数表。日志行按自己的 model 从系数表里取系数写进 usage_logs.plan_weight,
+ * 之后改系数不影响这条请求。
+ */
+export function planAttributionOf(planGate) {
+  if (!planGate?.plan) return null
+  return { plan_id: planGate.plan_key || planGate.plan.id, plan_weights: planGate.plan.model_weights || null }
+}
+
 function authenticatedTenant(req) {
   if (req.apiKeyRecord?.id != null) return `key:${req.apiKeyRecord.id}`
   if (req.apiKeyKind === 'master') return 'master'
@@ -307,6 +317,7 @@ export function createHandleProtocol(deps) {
       // alone, as the request row's own plan attribution is
       user_id: billableCliCall(parent) ? (parent.user_id ?? null) : null,
       plan_id: billableCliCall(parent) ? (parent.plan_id ?? null) : null,
+      plan_weights: billableCliCall(parent) ? (parent.plan_weights ?? null) : null,
       group_id: parent.group_id,
       // the row is the caller's own, at its key's rate and plan, priced on
       // the model the turn ran: as any other row of the request is billed
@@ -795,6 +806,9 @@ export function createHandleProtocol(deps) {
       get plan_id() {
         return req.planAttribution?.plan_id ?? null
       },
+      get plan_weights() {
+        return req.planAttribution?.plan_weights ?? null
+      },
       get group_id() {
         return req.apiKeyRecord?.group_id ?? 1
       },
@@ -826,6 +840,7 @@ export function createHandleProtocol(deps) {
           api_key_id: req.apiKeyRecord?.id || null,
           user_id: req.apiKeyRecord?.user_id ?? null,
           plan_id: req.planAttribution?.plan_id ?? null,
+          plan_weights: req.planAttribution?.plan_weights ?? null,
           group_id: groupId,
           rate_multiplier: deps.groupsRepo.rateMultiplier(groupId),
           ...logBag,
@@ -873,7 +888,7 @@ export function createHandleProtocol(deps) {
         logBag.error_message = planGate.message || '当前额度不足'
         return json(res, planGate.status || 402, planGate.body)
       }
-      req.planAttribution = planGate.plan ? { plan_id: planGate.plan_key || planGate.plan.id } : null
+      req.planAttribution = planAttributionOf(planGate)
     }
     logBag.stream = isClientStream(inbound, req.headers)
     logBag.has_tools = Array.isArray(inbound?.tools) && inbound.tools.length > 0
@@ -2526,6 +2541,7 @@ export function createHandleProtocol(deps) {
           api_key_id: req.apiKeyRecord?.id || null,
           user_id: req.apiKeyRecord?.user_id ?? null,
           plan_id: req.planAttribution?.plan_id ?? null,
+          plan_weights: req.planAttribution?.plan_weights ?? null,
           group_id: groupId,
           rate_multiplier: deps.groupsRepo.rateMultiplier(groupId),
           ...logBag,
@@ -2565,7 +2581,7 @@ export function createHandleProtocol(deps) {
         logBag.error_message = planGate.message || '当前额度不足'
         return json(res, planGate.status || 402, planGate.body)
       }
-      req.planAttribution = planGate.plan ? { plan_id: planGate.plan_key || planGate.plan.id } : null
+      req.planAttribution = planAttributionOf(planGate)
     }
     logBag.inbound_summary = summarizeBody(body)
     if (rejectKeyModel(req, res, protocol, body?.model, logBag)) return
@@ -2729,6 +2745,7 @@ export function createHandleProtocol(deps) {
           api_key_id: req.apiKeyRecord?.id || null,
           user_id: req.apiKeyRecord?.user_id ?? null,
           plan_id: req.planAttribution?.plan_id ?? null,
+          plan_weights: req.planAttribution?.plan_weights ?? null,
           group_id: groupId,
           rate_multiplier: deps.groupsRepo.rateMultiplier(groupId),
           ...logBag,
@@ -2791,7 +2808,7 @@ export function createHandleProtocol(deps) {
         logBag.error_message = planGate.message || '当前额度不足'
         return json(res, planGate.status || 402, planGate.body)
       }
-      req.planAttribution = planGate.plan ? { plan_id: planGate.plan_key || planGate.plan.id } : null
+      req.planAttribution = planAttributionOf(planGate)
     }
     logBag.inbound_summary = summarizeImagesBody(body)
     // No model means the upstream default, which a limited key cannot name.

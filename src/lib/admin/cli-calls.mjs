@@ -15,6 +15,7 @@
 
 import crypto from 'node:crypto'
 import { costColumnsFromUsage } from './pricing.mjs'
+import { planWeightForModel } from './plan-weights.mjs'
 
 /** The via of a CLI internal call's row. */
 export const CLI_INTERNAL_VIA = 'cli-internal'
@@ -126,6 +127,7 @@ export function logCliCalls({ repo, parent = {}, calls = [], seq = 0, now = new 
       api_key_id: parent.api_key_id || null,
       user_id: parent.user_id ?? null,
       plan_id: parent.plan_id ?? null,
+      plan_weight: parent.plan_id ? planWeightForModel(parent.plan_weights, model) : null,
       group_id: parent.group_id ?? 1,
       rate_multiplier: Number.isFinite(Number(parent.rate_multiplier)) ? Number(parent.rate_multiplier) : 1,
       vm_id: parent.vm_id || null,

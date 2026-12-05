@@ -36,7 +36,7 @@ const FIXED = { name: '基础', mode_5h: 'fixed', limit_5h: 10, mode_7d: 'fixed'
 function splitCost(fable, others) {
   return {
     sumUserCost: (uid, since, opts = {}) =>
-      opts.fableOnly ? fable : opts.excludeFable ? others : others + (opts.fableWeight || 1) * fable,
+      opts.fableOnly ? fable : opts.excludeFable ? others : others + (opts.fableWeight ?? 1) * fable,
     sumVmCost: () => 0,
   }
 }

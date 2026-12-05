@@ -1,4 +1,11 @@
-import type { MyPlanWindow, PlanLapse, PlanWindowStatus } from '@/types/plans'
+import type {
+  MyPlanWindow,
+  PlanLapse,
+  PlanModelFamily,
+  PlanModelWeights,
+  PlanWindowKey,
+  PlanWindowStatus,
+} from '@/types/plans'
 
 export function usd(n: number): string {
   const v = Number(n)
@@ -214,13 +221,102 @@ export function planLapseText(lapse: PlanLapse | null | undefined): string {
 
 /** 套餐没设时的默认倍数(和后端 DEFAULT_FABLE_7D_WEIGHT 一致)。 */
 export const DEFAULT_FABLE_7D_WEIGHT = 3
+export const PLAN_WEIGHT_MAX = 100
+
+/** 合法的系数:0–100 的有限数,两位小数;否则 null(和后端 planWeightValue 一致)。 */
+export function weightValue(value: unknown): number | null {
+  if (value === null || value === undefined || typeof value === 'boolean')
+    return null
+  if (typeof value === 'string' && value.trim() === '') return null
+  const n = Number(value)
+  if (!Number.isFinite(n) || n < 0 || n > PLAN_WEIGHT_MAX) return null
+  return Math.round(n * 100) / 100
+}
 
 /** 套餐的 Fable 扣 7 天倍数;缺省 / 非法按 3。 */
 export function fableWeight(
-  plan?: { fable_7d_weight?: number } | null
+  plan?: {
+    fable_7d_weight?: number
+    model_weights?: Partial<PlanModelWeights> | null
+  } | null
 ): number {
-  const n = Number(plan?.fable_7d_weight)
-  return Number.isFinite(n) && n >= 0 && n <= 100 ? n : DEFAULT_FABLE_7D_WEIGHT
+  return (
+    weightValue(plan?.model_weights?.fable) ??
+    weightValue(plan?.fable_7d_weight) ??
+    DEFAULT_FABLE_7D_WEIGHT
+  )
+}
+
+/** 默认系数(和后端 DEFAULT_PLAN_WEIGHTS 一致):按官方单价折成 Opus 等价金额。 */
+export const DEFAULT_PLAN_WEIGHTS: PlanModelWeights = {
+  opus: 1,
+  sonnet: 2,
+  haiku: 40,
+  fable: 3,
+  other: 1,
+}
+
+/**
+ * 展示顺序:先是扣 5 小时 + 7 天的四类,最后是 Fable(扣 Fable 额度 + 7 天)。
+ * windows 是这一类扣哪些额度;fable 额度按原价扣,不乘系数。
+ */
+export const PLAN_WEIGHT_ROWS: {
+  family: PlanModelFamily
+  label: string
+  windows: PlanWindowKey[]
+}[] = [
+  { family: 'opus', label: 'Opus', windows: ['5h', '7d'] },
+  { family: 'sonnet', label: 'Sonnet', windows: ['5h', '7d'] },
+  { family: 'haiku', label: 'Haiku', windows: ['5h', '7d'] },
+  { family: 'other', label: '其他模型', windows: ['5h', '7d'] },
+  { family: 'fable', label: 'Fable', windows: ['fable', '7d'] },
+]
+
+/** 套餐的系数表(五类齐全):缺的、不合法的按默认;Fable 一格兼容只有 fable_7d_weight 的老响应。 */
+export function planWeights(
+  plan?: {
+    fable_7d_weight?: number
+    model_weights?: Partial<PlanModelWeights> | null
+  } | null
+): PlanModelWeights {
+  const src = plan?.model_weights || {}
+  const out = { ...DEFAULT_PLAN_WEIGHTS }
+  for (const { family } of PLAN_WEIGHT_ROWS)
+    out[family] = weightValue(src[family]) ?? DEFAULT_PLAN_WEIGHTS[family]
+  out.fable = fableWeight(plan)
+  return out
+}
+
+/** 系数的显示:去掉多余的 0(1.50 → 1.5)。 */
+export function weightText(n: number): string {
+  return String(Math.round(n * 100) / 100)
+}
+
+/** 和默认值不同的系数。 */
+export function isDefaultWeight(family: PlanModelFamily, n: number): boolean {
+  return DEFAULT_PLAN_WEIGHTS[family] === n
+}
+
+/**
+ * 额度折成这一类模型的原价花费:$100 额度、Haiku 系数 40 → US$2.50。
+ * 系数 0 = 不扣(null)。
+ */
+export function equivalentSpend(limit: number, weight: number): number | null {
+  if (!(weight > 0) || !Number.isFinite(limit)) return null
+  return limit / weight
+}
+
+/** 一行话说清这一类扣什么:「每 $1 花费扣 5 小时、7 天各 $40」。 */
+export function weightRuleText(
+  family: PlanModelFamily,
+  weight: number
+): string {
+  const w = weightText(weight)
+  if (family === 'fable')
+    return weight === 0
+      ? '扣 Fable 额度(原价),不扣 7 天,不扣 5 小时'
+      : `扣 Fable 额度(原价)+ 7 天 × ${w},不扣 5 小时`
+  return weight === 0 ? '不扣额度' : `扣 5 小时、7 天各 × ${w}`
 }
 
 /** 「按 Fable 花费的 3 倍扣 7 天」;倍数 0 时「不扣 7 天」。 */
