@@ -466,11 +466,10 @@ test('an unlisted PascalCase tool passes only when the billing block proves the 
 })
 
 test('the WebSearch side query passes with any server-tool form of web_search once billing proves the binary', () => {
-  // 2026-12-05: an official 2.1.334 Agent SDK session's web search side query
-  // was rejected as non_official_tool:web_search. The CLI declares the server
-  // tool as {type: web_search_20250305, name: web_search}; the form that
-  // arrived was not that one. Any server-shaped web_search is fine when the
-  // billing block's fp3 verifies.
+  // The CLI declares the server tool as {type: web_search_20250305, name:
+  // web_search}. Any server-shaped web_search is fine when the billing
+  // block's fp3 verifies. (The 2026-12-05 rejection that prompted this was
+  // a local router's own search function; see the next test.)
   const firstUser = 'Perform a web search for the query: claude usage limits'
   const sideQuery = (tool, fp3) => {
     const body = ownPromptBody({
@@ -510,6 +509,78 @@ test('the WebSearch side query passes with any server-tool form of web_search on
   // A non-server name without a schema is still not a server tool.
   const odd = classifyInboundFamily(cliHeaders(), sideQuery({ name: 'search_files' }))
   assert.equal(odd.family, 'third-party')
+})
+
+test("a local router's web_search(query) function passes on the WebSearch side query alone", () => {
+  // 2026-12-05: Claude Code 2.1.334 behind a local router. The router answers
+  // the WebSearch side query with its own search: it takes the server tool
+  // off, offers the model this function, runs the searches the model asks
+  // for and asks again with the results. The CLI's billing block and messages
+  // are untouched (no cch on this entrypoint).
+  const firstUser = 'Perform a web search for the query: claude usage limits'
+  const routerSearch = (name = 'web_search') => ({
+    name,
+    description:
+      'Search the web for current information: news, releases, documentation, prices, anything after your training or that you are unsure of. Returns what the pages found say, with their URLs. Cite the URLs you use.',
+    input_schema: {
+      type: 'object',
+      properties: { query: { type: 'string', description: 'What to search for' } },
+      required: ['query'],
+    },
+  })
+  const body = ({ tool = routerSearch(), first = firstUser, fp3 } = {}) => {
+    const b = ownPromptBody({
+      prompt: 'You run a web search for another Claude model, which is waiting on the result and can search again.',
+      firstUser: first,
+      tools: [tool],
+      fp3,
+    })
+    b.tool_choice = { type: 'auto' }
+    return b
+  }
+  const headers = cliHeaders()
+  const admitted = (b, what) => {
+    const verdict = classifyInboundFamily(headers, b)
+    assert.equal(verdict.family, 'claude-code', `${what}: ${verdict.failReasons.join(',')}`)
+  }
+  const rejected = (b, what) => {
+    const verdict = classifyInboundFamily(headers, b)
+    assert.equal(verdict.family, 'third-party', what)
+    assert.ok(verdict.failReasons.some((r) => r.startsWith('non_official_tool:')), `${what}: ${verdict.failReasons.join(',')}`)
+  }
+
+  admitted(body(), 'first round')
+  admitted(body({ tool: routerSearch('router_web_search') }), 'renamed when the client used web_search')
+  admitted(body({ tool: { ...routerSearch(), type: 'custom' } }), 'type custom')
+  // The next round carries the model's call and the router's results.
+  const second = body()
+  second.messages.push(
+    {
+      role: 'assistant',
+      content: [{ type: 'tool_use', id: 'toolu_1', name: 'web_search', input: { query: 'claude usage limits' } }],
+    },
+    {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'Usage limits — https://example.com/limits' }],
+    },
+  )
+  admitted(second, 'second round')
+
+  // Only with a verified fingerprint, only on the side query, only this shape.
+  rejected(body({ fp3: '000' }), 'fp3 does not verify')
+  rejected(body({ first: 'Run the migration and report what changed.' }), 'in a conversation, not the side query')
+  const extra = routerSearch()
+  extra.input_schema = {
+    ...extra.input_schema,
+    properties: { ...extra.input_schema.properties, path: { type: 'string' } },
+  }
+  rejected(body({ tool: extra }), 'a second parameter')
+  rejected(
+    body({ tool: { ...routerSearch(), input_schema: { type: 'object', properties: { query: { type: 'array' } } } } }),
+    'query is not a string',
+  )
+  rejected(body({ tool: routerSearch('search') }), 'another name')
+  rejected(body({ tool: { ...routerSearch(), type: 'function' } }), 'another type')
 })
 
 test('tools seen in Claude Code 2.1.334 sessions are on the list', () => {

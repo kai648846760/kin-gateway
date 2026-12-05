@@ -759,12 +759,52 @@ function isServerToolShape(name, tool) {
   return tool.type == null || (typeof tool.type === 'string' && SERVER_TOOL_FAMILY_RE.test(tool.type))
 }
 
-function isOfficialToolName(name, tool, { allowClassifierTool = false, allowUnlistedBuiltin = false } = {}) {
+/** The only user turn of Claude Code's WebSearch side query starts with this. */
+const WEB_SEARCH_SIDE_QUERY_PREFIX = 'Perform a web search for the query:'
+/** `web_search`, or with the prefix a router puts on it when the name is taken. */
+const RELAY_SEARCH_TOOL_NAME_RE = /^(?:[a-z0-9]+_)*web_search$/
+
+/**
+ * Claude Code's WebSearch side query: its first message is the user turn the
+ * CLI writes for the search. A relay that runs the search itself may have
+ * appended rounds after it.
+ */
+function isWebSearchSideQuery(body) {
+  const first = Array.isArray(body?.messages) ? body.messages[0] : null
+  if (first?.role !== 'user') return false
+  return textOfContent(first.content).trimStart().startsWith(WEB_SEARCH_SIDE_QUERY_PREFIX)
+}
+
+/**
+ * A local router's stand-in for the web search server tool. A router in front
+ * of an upstream it does not know to search by itself may take the server
+ * tool off Claude Code's WebSearch side query and offer the model a plain
+ * `web_search(query)` function instead (prefixed when the name is taken),
+ * run the searches the model asks for and ask again with their results. The
+ * CLI's billing block and messages go through as written, so the binary is
+ * still proven; only this one function is the router's. Trusted on that side
+ * query alone, never in a conversation's tool list.
+ */
+function isRelaySearchTool(name, tool) {
+  if (typeof name !== 'string' || !RELAY_SEARCH_TOOL_NAME_RE.test(name)) return false
+  if (!tool || typeof tool !== 'object' || (tool.type != null && tool.type !== 'custom')) return false
+  const props = tool.input_schema?.properties
+  if (!props || typeof props !== 'object' || Array.isArray(props)) return false
+  const keys = Object.keys(props)
+  return keys.length === 1 && keys[0] === 'query' && props.query?.type === 'string'
+}
+
+function isOfficialToolName(
+  name,
+  tool,
+  { allowClassifierTool = false, allowUnlistedBuiltin = false, allowRelaySearchTool = false } = {},
+) {
   if (typeof name === 'string' && TOOL_NAME_SET.has(name)) return true
   if (allowUnlistedBuiltin && typeof name === 'string' && !tool?.type && BUILTIN_TOOL_NAME_RE.test(name)) return true
   // The web search side query (WebSearch tool) under a version tag or shape
   // this list has not seen yet; the verified billing block proves the binary.
   if (allowUnlistedBuiltin && isServerToolShape(name, tool)) return true
+  if (allowRelaySearchTool && isRelaySearchTool(name, tool)) return true
   if (typeof name === 'string' && OFFICIAL_MCP_TOOL_RE.test(name) && !name.startsWith('mcp__openclaw__')) return true
   if (typeof tool?.type === 'string' && VERSIONED_SERVER_TOOL_TYPE_RE.test(tool.type)) return true
   if (allowClassifierTool && name === 'classify_result') return true
@@ -1001,8 +1041,15 @@ export function classifyInboundFamily(reqOrHeaders = {}, body = {}, opts = {}) {
   const cloneId = detectCloneHarness(h, safeBody)
   if (cloneId) hardFails.push(`clone:${cloneId}`)
   const verified = billingVerified(billing)
+  const allowRelaySearchTool = verified && isWebSearchSideQuery(safeBody)
   for (const tool of tools) {
-    if (!isOfficialToolName(tool?.name, tool, { allowClassifierTool: isSecurityMonitor, allowUnlistedBuiltin: verified })) {
+    if (
+      !isOfficialToolName(tool?.name, tool, {
+        allowClassifierTool: isSecurityMonitor,
+        allowUnlistedBuiltin: verified,
+        allowRelaySearchTool,
+      })
+    ) {
       hardFails.push(`non_official_tool:${toolShapeForReason(tool)}`)
     }
   }
